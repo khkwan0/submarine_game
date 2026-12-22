@@ -1,0 +1,6 @@
+mesh: "/vasub_body.glb"
+name: "submarine"
+materials {
+  name: "default"
+  material: "/main/submarine.material"
+}

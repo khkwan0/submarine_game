@@ -1,0 +1,1144 @@
+script: "/main/ui.gui_script"
+fonts {
+  name: "default"
+  font: "/builtins/fonts/default.font"
+}
+nodes {
+  position {
+    x: 110.0
+    y: 44.0
+    z: 0.0
+    w: 1.0
+  }
+  scale {
+    x: 1.0
+    y: 1.0
+    z: 1.0
+    w: 1.0
+  }
+  size {
+    x: 160.0
+    y: 44.0
+    z: 0.0
+    w: 1.0
+  }
+  color {
+    x: 0.08
+    y: 0.25
+    z: 0.38
+    w: 0.9
+  }
+  type: TYPE_BOX
+  blend_mode: BLEND_MODE_ALPHA
+  id: "mast_btn"
+  inherit_alpha: true
+  alpha: 0.9
+}
+nodes {
+  position {
+    x: 0.0
+    y: 0.0
+    z: 0.0
+    w: 1.0
+  }
+  scale {
+    x: 1.0
+    y: 1.0
+    z: 1.0
+    w: 1.0
+  }
+  size {
+    x: 160.0
+    y: 44.0
+    z: 0.0
+    w: 1.0
+  }
+  color {
+    x: 0.85
+    y: 0.95
+    z: 1.0
+    w: 1.0
+  }
+  type: TYPE_TEXT
+  blend_mode: BLEND_MODE_ALPHA
+  text: "RAISE MAST"
+  font: "default"
+  id: "mast_label"
+  parent: "mast_btn"
+  inherit_alpha: true
+}
+nodes {
+  position {
+    x: 286.0
+    y: 44.0
+    z: 0.0
+    w: 1.0
+  }
+  scale {
+    x: 1.0
+    y: 1.0
+    z: 1.0
+    w: 1.0
+  }
+  size {
+    x: 160.0
+    y: 44.0
+    z: 0.0
+    w: 1.0
+  }
+  color {
+    x: 0.08
+    y: 0.25
+    z: 0.38
+    w: 0.9
+  }
+  type: TYPE_BOX
+  blend_mode: BLEND_MODE_ALPHA
+  id: "reset_cam_btn"
+  inherit_alpha: true
+  alpha: 0.9
+}
+nodes {
+  position {
+    x: 0.0
+    y: 0.0
+    z: 0.0
+    w: 1.0
+  }
+  scale {
+    x: 1.0
+    y: 1.0
+    z: 1.0
+    w: 1.0
+  }
+  size {
+    x: 160.0
+    y: 44.0
+    z: 0.0
+    w: 1.0
+  }
+  color {
+    x: 0.85
+    y: 0.95
+    z: 1.0
+    w: 1.0
+  }
+  type: TYPE_TEXT
+  blend_mode: BLEND_MODE_ALPHA
+  text: "RESET CAMERA"
+  font: "default"
+  id: "reset_cam_label"
+  parent: "reset_cam_btn"
+  inherit_alpha: true
+}
+nodes {
+  position {
+    x: 462.0
+    y: 44.0
+    z: 0.0
+    w: 1.0
+  }
+  scale {
+    x: 1.0
+    y: 1.0
+    z: 1.0
+    w: 1.0
+  }
+  size {
+    x: 160.0
+    y: 44.0
+    z: 0.0
+    w: 1.0
+  }
+  color {
+    x: 0.08
+    y: 0.25
+    z: 0.38
+    w: 0.9
+  }
+  type: TYPE_BOX
+  blend_mode: BLEND_MODE_ALPHA
+  id: "quality_btn"
+  inherit_alpha: true
+  alpha: 0.9
+}
+nodes {
+  position {
+    x: 0.0
+    y: 0.0
+    z: 0.0
+    w: 1.0
+  }
+  scale {
+    x: 1.0
+    y: 1.0
+    z: 1.0
+    w: 1.0
+  }
+  size {
+    x: 160.0
+    y: 44.0
+    z: 0.0
+    w: 1.0
+  }
+  color {
+    x: 0.85
+    y: 0.95
+    z: 1.0
+    w: 1.0
+  }
+  type: TYPE_TEXT
+  blend_mode: BLEND_MODE_ALPHA
+  text: "GFX: ULTRA"
+  font: "default"
+  id: "quality_label"
+  parent: "quality_btn"
+  inherit_alpha: true
+}
+nodes {
+  position {
+    x: 780.0
+    y: 44.0
+    z: 0.0
+    w: 1.0
+  }
+  scale {
+    x: 1.0
+    y: 1.0
+    z: 1.0
+    w: 1.0
+  }
+  size {
+    x: 240.0
+    y: 24.0
+    z: 0.0
+    w: 1.0
+  }
+  color {
+    x: 0.04
+    y: 0.14
+    z: 0.22
+    w: 0.85
+  }
+  type: TYPE_BOX
+  blend_mode: BLEND_MODE_ALPHA
+  id: "rudder_track"
+  inherit_alpha: true
+  alpha: 0.85
+}
+nodes {
+  position {
+    x: 0.0
+    y: 0.0
+    z: 0.0
+    w: 1.0
+  }
+  scale {
+    x: 1.0
+    y: 1.0
+    z: 1.0
+    w: 1.0
+  }
+  size {
+    x: 26.0
+    y: 46.0
+    z: 0.0
+    w: 1.0
+  }
+  color {
+    x: 0.20
+    y: 0.58
+    z: 0.78
+    w: 0.95
+  }
+  type: TYPE_BOX
+  blend_mode: BLEND_MODE_ALPHA
+  id: "rudder_handle"
+  parent: "rudder_track"
+  inherit_alpha: true
+  alpha: 0.95
+}
+nodes {
+  position {
+    x: 0.0
+    y: 34.0
+    z: 0.0
+    w: 1.0
+  }
+  scale {
+    x: 1.0
+    y: 1.0
+    z: 1.0
+    w: 1.0
+  }
+  size {
+    x: 200.0
+    y: 24.0
+    z: 0.0
+    w: 1.0
+  }
+  color {
+    x: 0.85
+    y: 0.95
+    z: 1.0
+    w: 1.0
+  }
+  type: TYPE_TEXT
+  blend_mode: BLEND_MODE_ALPHA
+  text: "RUDDER: AMIDSHIPS"
+  font: "default"
+  id: "rudder_label"
+  parent: "rudder_track"
+  inherit_alpha: true
+}
+nodes {
+  position {
+    x: 480.0
+    y: 604.0
+    z: 0.0
+    w: 1.0
+  }
+  scale {
+    x: 1.0
+    y: 1.0
+    z: 1.0
+    w: 1.0
+  }
+  size {
+    x: 270.0
+    y: 36.0
+    z: 0.0
+    w: 1.0
+  }
+  color {
+    x: 0.03
+    y: 0.11
+    z: 0.18
+    w: 0.82
+  }
+  type: TYPE_BOX
+  blend_mode: BLEND_MODE_ALPHA
+  id: "compass_bg"
+  inherit_alpha: true
+  alpha: 0.82
+}
+nodes {
+  position {
+    x: 0.0
+    y: 0.0
+    z: 0.0
+    w: 1.0
+  }
+  scale {
+    x: 1.0
+    y: 1.0
+    z: 1.0
+    w: 1.0
+  }
+  size {
+    x: 260.0
+    y: 28.0
+    z: 0.0
+    w: 1.0
+  }
+  color {
+    x: 0.85
+    y: 0.96
+    z: 1.0
+    w: 1.0
+  }
+  type: TYPE_TEXT
+  blend_mode: BLEND_MODE_ALPHA
+  text: "HDG 000 N | +0.0 /s"
+  font: "default"
+  id: "compass_label"
+  parent: "compass_bg"
+  inherit_alpha: true
+}
+nodes {
+  position {
+    x: 0.0
+    y: -30.0
+    z: 0.0
+    w: 1.0
+  }
+  scale {
+    x: 1.0
+    y: 1.0
+    z: 1.0
+    w: 1.0
+  }
+  size {
+    x: 340.0
+    y: 24.0
+    z: 0.0
+    w: 1.0
+  }
+  color {
+    x: 0.65
+    y: 0.90
+    z: 0.98
+    w: 1.0
+  }
+  type: TYPE_TEXT
+  blend_mode: BLEND_MODE_ALPHA
+  text: "LEG 1/4: HDG 000 N  150 yd  (45 m)"
+  font: "default"
+  id: "leg_label"
+  parent: "compass_bg"
+  inherit_alpha: true
+}
+nodes {
+  position {
+    x: 825.0
+    y: 560.0
+    z: 0.0
+    w: 1.0
+  }
+  scale {
+    x: 1.0
+    y: 1.0
+    z: 1.0
+    w: 1.0
+  }
+  size {
+    x: 230.0
+    y: 134.0
+    z: 0.0
+    w: 1.0
+  }
+  color {
+    x: 0.03
+    y: 0.11
+    z: 0.18
+    w: 0.82
+  }
+  type: TYPE_BOX
+  blend_mode: BLEND_MODE_ALPHA
+  id: "timer_bg"
+  inherit_alpha: true
+  alpha: 0.82
+}
+nodes {
+  position {
+    x: -102.0
+    y: 34.0
+    z: 0.0
+    w: 1.0
+  }
+  scale {
+    x: 1.0
+    y: 1.0
+    z: 1.0
+    w: 1.0
+  }
+  size {
+    x: 210.0
+    y: 24.0
+    z: 0.0
+    w: 1.0
+  }
+  color {
+    x: 0.85
+    y: 0.96
+    z: 1.0
+    w: 1.0
+  }
+  type: TYPE_TEXT
+  blend_mode: BLEND_MODE_ALPHA
+  text: "TIMER: 00:00.0"
+  font: "default"
+  id: "timer_time_label"
+  parent: "timer_bg"
+  pivot: PIVOT_W
+  inherit_alpha: true
+}
+nodes {
+  position {
+    x: -102.0
+    y: 10.0
+    z: 0.0
+    w: 1.0
+  }
+  scale {
+    x: 1.0
+    y: 1.0
+    z: 1.0
+    w: 1.0
+  }
+  size {
+    x: 210.0
+    y: 24.0
+    z: 0.0
+    w: 1.0
+  }
+  color {
+    x: 0.72
+    y: 0.92
+    z: 1.0
+    w: 1.0
+  }
+  type: TYPE_TEXT
+  blend_mode: BLEND_MODE_ALPHA
+  text: "DIST: 0 yd (0.00 nm)"
+  font: "default"
+  id: "timer_dist_label"
+  parent: "timer_bg"
+  pivot: PIVOT_W
+  inherit_alpha: true
+}
+nodes {
+  position {
+    x: -54.0
+    y: -28.0
+    z: 0.0
+    w: 1.0
+  }
+  scale {
+    x: 1.0
+    y: 1.0
+    z: 1.0
+    w: 1.0
+  }
+  size {
+    x: 98.0
+    y: 32.0
+    z: 0.0
+    w: 1.0
+  }
+  color {
+    x: 0.08
+    y: 0.25
+    z: 0.38
+    w: 0.95
+  }
+  type: TYPE_BOX
+  blend_mode: BLEND_MODE_ALPHA
+  id: "timer_toggle_btn"
+  parent: "timer_bg"
+  inherit_alpha: true
+  alpha: 0.95
+}
+nodes {
+  position {
+    x: 0.0
+    y: 0.0
+    z: 0.0
+    w: 1.0
+  }
+  scale {
+    x: 1.0
+    y: 1.0
+    z: 1.0
+    w: 1.0
+  }
+  size {
+    x: 94.0
+    y: 28.0
+    z: 0.0
+    w: 1.0
+  }
+  color {
+    x: 0.85
+    y: 0.96
+    z: 1.0
+    w: 1.0
+  }
+  type: TYPE_TEXT
+  blend_mode: BLEND_MODE_ALPHA
+  text: "STOP"
+  font: "default"
+  id: "timer_toggle_label"
+  parent: "timer_toggle_btn"
+  inherit_alpha: true
+}
+nodes {
+  position {
+    x: 54.0
+    y: -28.0
+    z: 0.0
+    w: 1.0
+  }
+  scale {
+    x: 1.0
+    y: 1.0
+    z: 1.0
+    w: 1.0
+  }
+  size {
+    x: 98.0
+    y: 32.0
+    z: 0.0
+    w: 1.0
+  }
+  color {
+    x: 0.14
+    y: 0.38
+    z: 0.52
+    w: 0.95
+  }
+  type: TYPE_BOX
+  blend_mode: BLEND_MODE_ALPHA
+  id: "timer_mark_btn"
+  parent: "timer_bg"
+  inherit_alpha: true
+  alpha: 0.95
+}
+nodes {
+  position {
+    x: 0.0
+    y: 0.0
+    z: 0.0
+    w: 1.0
+  }
+  scale {
+    x: 1.0
+    y: 1.0
+    z: 1.0
+    w: 1.0
+  }
+  size {
+    x: 94.0
+    y: 28.0
+    z: 0.0
+    w: 1.0
+  }
+  color {
+    x: 0.85
+    y: 0.96
+    z: 1.0
+    w: 1.0
+  }
+  type: TYPE_TEXT
+  blend_mode: BLEND_MODE_ALPHA
+  text: "MARK"
+  font: "default"
+  id: "timer_mark_label"
+  parent: "timer_mark_btn"
+  inherit_alpha: true
+}
+nodes {
+  position {
+    x: 135.0
+    y: 448.0
+    z: 0.0
+    w: 1.0
+  }
+  scale {
+    x: 1.0
+    y: 1.0
+    z: 1.0
+    w: 1.0
+  }
+  size {
+    x: 230.0
+    y: 74.0
+    z: 0.0
+    w: 1.0
+  }
+  color {
+    x: 0.03
+    y: 0.11
+    z: 0.18
+    w: 0.82
+  }
+  type: TYPE_BOX
+  blend_mode: BLEND_MODE_ALPHA
+  id: "sonar_bg"
+  inherit_alpha: true
+  alpha: 0.82
+}
+nodes {
+  position {
+    x: -102.0
+    y: 0.0
+    z: 0.0
+    w: 1.0
+  }
+  scale {
+    x: 1.0
+    y: 1.0
+    z: 1.0
+    w: 1.0
+  }
+  size {
+    x: 145.0
+    y: 54.0
+    z: 0.0
+    w: 1.0
+  }
+  color {
+    x: 0.55
+    y: 0.92
+    z: 0.78
+    w: 1.0
+  }
+  type: TYPE_TEXT
+  blend_mode: BLEND_MODE_ALPHA
+  text: "KEEL: -- ft\nBOW: --- yd\nP:--- S:---"
+  font: "default"
+  id: "sonar_label"
+  parent: "sonar_bg"
+  pivot: PIVOT_W
+  inherit_alpha: true
+}
+nodes {
+  position {
+    x: 72.0
+    y: 0.0
+    z: 0.0
+    w: 1.0
+  }
+  scale {
+    x: 1.0
+    y: 1.0
+    z: 1.0
+    w: 1.0
+  }
+  size {
+    x: 68.0
+    y: 32.0
+    z: 0.0
+    w: 1.0
+  }
+  color {
+    x: 0.10
+    y: 0.36
+    z: 0.44
+    w: 0.95
+  }
+  type: TYPE_BOX
+  blend_mode: BLEND_MODE_ALPHA
+  id: "ping_btn"
+  parent: "sonar_bg"
+  inherit_alpha: true
+  alpha: 0.95
+}
+nodes {
+  position {
+    x: 0.0
+    y: 0.0
+    z: 0.0
+    w: 1.0
+  }
+  scale {
+    x: 1.0
+    y: 1.0
+    z: 1.0
+    w: 1.0
+  }
+  size {
+    x: 64.0
+    y: 28.0
+    z: 0.0
+    w: 1.0
+  }
+  color {
+    x: 0.85
+    y: 1.0
+    z: 0.94
+    w: 1.0
+  }
+  type: TYPE_TEXT
+  blend_mode: BLEND_MODE_ALPHA
+  text: "PING"
+  font: "default"
+  id: "ping_label"
+  parent: "ping_btn"
+  inherit_alpha: true
+}
+nodes {
+  position {
+    x: 890.0
+    y: 260.0
+    z: 0.0
+    w: 1.0
+  }
+  scale {
+    x: 1.0
+    y: 1.0
+    z: 1.0
+    w: 1.0
+  }
+  size {
+    x: 24.0
+    y: 280.0
+    z: 0.0
+    w: 1.0
+  }
+  color {
+    x: 0.04
+    y: 0.14
+    z: 0.22
+    w: 0.85
+  }
+  type: TYPE_BOX
+  blend_mode: BLEND_MODE_ALPHA
+  id: "throttle_track"
+  inherit_alpha: true
+  alpha: 0.85
+}
+nodes {
+  position {
+    x: 0.0
+    y: 0.0
+    z: 0.0
+    w: 1.0
+  }
+  scale {
+    x: 1.0
+    y: 1.0
+    z: 1.0
+    w: 1.0
+  }
+  size {
+    x: 56.0
+    y: 26.0
+    z: 0.0
+    w: 1.0
+  }
+  color {
+    x: 0.20
+    y: 0.58
+    z: 0.78
+    w: 0.95
+  }
+  type: TYPE_BOX
+  blend_mode: BLEND_MODE_ALPHA
+  id: "throttle_handle"
+  parent: "throttle_track"
+  inherit_alpha: true
+  alpha: 0.95
+}
+nodes {
+  position {
+    x: 0.0
+    y: -168.0
+    z: 0.0
+    w: 1.0
+  }
+  scale {
+    x: 1.0
+    y: 1.0
+    z: 1.0
+    w: 1.0
+  }
+  size {
+    x: 140.0
+    y: 30.0
+    z: 0.0
+    w: 1.0
+  }
+  color {
+    x: 0.85
+    y: 0.95
+    z: 1.0
+    w: 1.0
+  }
+  type: TYPE_TEXT
+  blend_mode: BLEND_MODE_ALPHA
+  text: "AHEAD FULL"
+  font: "default"
+  id: "throttle_label"
+  parent: "throttle_track"
+  inherit_alpha: true
+}
+nodes {
+  position {
+    x: 70.0
+    y: 260.0
+    z: 0.0
+    w: 1.0
+  }
+  scale {
+    x: 1.0
+    y: 1.0
+    z: 1.0
+    w: 1.0
+  }
+  size {
+    x: 24.0
+    y: 280.0
+    z: 0.0
+    w: 1.0
+  }
+  color {
+    x: 0.04
+    y: 0.14
+    z: 0.22
+    w: 0.85
+  }
+  type: TYPE_BOX
+  blend_mode: BLEND_MODE_ALPHA
+  id: "depth_track"
+  inherit_alpha: true
+  alpha: 0.85
+}
+nodes {
+  position {
+    x: 0.0
+    y: 0.0
+    z: 0.0
+    w: 1.0
+  }
+  scale {
+    x: 1.0
+    y: 1.0
+    z: 1.0
+    w: 1.0
+  }
+  size {
+    x: 56.0
+    y: 26.0
+    z: 0.0
+    w: 1.0
+  }
+  color {
+    x: 0.18
+    y: 0.52
+    z: 0.68
+    w: 0.95
+  }
+  type: TYPE_BOX
+  blend_mode: BLEND_MODE_ALPHA
+  id: "depth_handle"
+  parent: "depth_track"
+  inherit_alpha: true
+  alpha: 0.95
+}
+nodes {
+  position {
+    x: 0.0
+    y: -168.0
+    z: 0.0
+    w: 1.0
+  }
+  scale {
+    x: 1.0
+    y: 1.0
+    z: 1.0
+    w: 1.0
+  }
+  size {
+    x: 140.0
+    y: 30.0
+    z: 0.0
+    w: 1.0
+  }
+  color {
+    x: 0.85
+    y: 0.95
+    z: 1.0
+    w: 1.0
+  }
+  type: TYPE_TEXT
+  blend_mode: BLEND_MODE_ALPHA
+  text: "DEPTH 150 ft"
+  font: "default"
+  id: "depth_label"
+  parent: "depth_track"
+  inherit_alpha: true
+}
+nodes {
+  position {
+    x: 135.0
+    y: 560.0
+    z: 0.0
+    w: 1.0
+  }
+  scale {
+    x: 1.0
+    y: 1.0
+    z: 1.0
+    w: 1.0
+  }
+  size {
+    x: 230.0
+    y: 134.0
+    z: 0.0
+    w: 1.0
+  }
+  color {
+    x: 0.03
+    y: 0.11
+    z: 0.18
+    w: 0.82
+  }
+  type: TYPE_BOX
+  blend_mode: BLEND_MODE_ALPHA
+  id: "telemetry_bg"
+  inherit_alpha: true
+  alpha: 0.82
+}
+nodes {
+  position {
+    x: -102.0
+    y: 34.0
+    z: 0.0
+    w: 1.0
+  }
+  scale {
+    x: 1.0
+    y: 1.0
+    z: 1.0
+    w: 1.0
+  }
+  size {
+    x: 210.0
+    y: 24.0
+    z: 0.0
+    w: 1.0
+  }
+  color {
+    x: 0.80
+    y: 0.94
+    z: 1.0
+    w: 1.0
+  }
+  type: TYPE_TEXT
+  blend_mode: BLEND_MODE_ALPHA
+  text: "DEPTH: 150 ft"
+  font: "default"
+  id: "hud_depth"
+  parent: "telemetry_bg"
+  pivot: PIVOT_W
+  inherit_alpha: true
+}
+nodes {
+  position {
+    x: -102.0
+    y: 10.0
+    z: 0.0
+    w: 1.0
+  }
+  scale {
+    x: 1.0
+    y: 1.0
+    z: 1.0
+    w: 1.0
+  }
+  size {
+    x: 210.0
+    y: 24.0
+    z: 0.0
+    w: 1.0
+  }
+  color {
+    x: 0.80
+    y: 0.94
+    z: 1.0
+    w: 1.0
+  }
+  type: TYPE_TEXT
+  blend_mode: BLEND_MODE_ALPHA
+  text: "PRESSURE: 80.4 psi"
+  font: "default"
+  id: "hud_pressure"
+  parent: "telemetry_bg"
+  pivot: PIVOT_W
+  inherit_alpha: true
+}
+nodes {
+  position {
+    x: -102.0
+    y: -14.0
+    z: 0.0
+    w: 1.0
+  }
+  scale {
+    x: 1.0
+    y: 1.0
+    z: 1.0
+    w: 1.0
+  }
+  size {
+    x: 210.0
+    y: 24.0
+    z: 0.0
+    w: 1.0
+  }
+  color {
+    x: 0.80
+    y: 0.94
+    z: 1.0
+    w: 1.0
+  }
+  type: TYPE_TEXT
+  blend_mode: BLEND_MODE_ALPHA
+  text: "SPEED: 20.0 kts"
+  font: "default"
+  id: "hud_speed"
+  parent: "telemetry_bg"
+  pivot: PIVOT_W
+  inherit_alpha: true
+}
+nodes {
+  position {
+    x: -102.0
+    y: -38.0
+    z: 0.0
+    w: 1.0
+  }
+  scale {
+    x: 1.0
+    y: 1.0
+    z: 1.0
+    w: 1.0
+  }
+  size {
+    x: 210.0
+    y: 24.0
+    z: 0.0
+    w: 1.0
+  }
+  color {
+    x: 0.45
+    y: 0.85
+    z: 0.65
+    w: 1.0
+  }
+  type: TYPE_TEXT
+  blend_mode: BLEND_MODE_ALPHA
+  text: "CAVITATION: NONE"
+  font: "default"
+  id: "hud_cavitation"
+  parent: "telemetry_bg"
+  pivot: PIVOT_W
+  inherit_alpha: true
+}
+nodes {
+  position {
+    x: -102.0
+    y: -58.0
+    z: 0.0
+    w: 1.0
+  }
+  scale {
+    x: 1.0
+    y: 1.0
+    z: 1.0
+    w: 1.0
+  }
+  size {
+    x: 210.0
+    y: 22.0
+    z: 0.0
+    w: 1.0
+  }
+  color {
+    x: 0.45
+    y: 0.85
+    z: 0.65
+    w: 1.0
+  }
+  type: TYPE_TEXT
+  blend_mode: BLEND_MODE_ALPHA
+  text: "HULL: 100%"
+  font: "default"
+  id: "hud_hull"
+  parent: "telemetry_bg"
+  pivot: PIVOT_W
+  inherit_alpha: true
+}
+material: "/builtins/materials/gui.material"
+adjust_reference: ADJUST_REFERENCE_PARENT

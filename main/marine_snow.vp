@@ -1,0 +1,55 @@
+uniform mediump mat4 mtx_view;
+uniform mediump mat4 mtx_proj;
+uniform mediump vec4 snow_offset; // y: downward drift
+uniform mediump vec4 box_size;
+uniform mediump vec4 snow_quality; // x: density [0..1], y: max_dist
+
+attribute mediump vec4 position;
+attribute mediump vec3 normal; // x: per-speck random seed [0..1], y: size variance
+attribute mediump vec2 texcoord0;
+
+varying mediump vec2 var_texcoord0;
+varying mediump float var_depth;
+
+void main()
+{
+    var_texcoord0 = texcoord0;
+
+    // GPU quality density culling
+    float speck_seed = normal.x / 0.95;
+    if (speck_seed > snow_quality.x) {
+        var_depth = 999.0;
+        gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+        return;
+    }
+
+    // Exact camera world position straight from the render view matrix (zero 1-frame Lua lag!)
+    mat3 view_rot = mat3(mtx_view);
+    vec3 cam_world = -(vec3(
+        dot(view_rot[0], mtx_view[3].xyz),
+        dot(view_rot[1], mtx_view[3].xyz),
+        dot(view_rot[2], mtx_view[3].xyz)
+    ));
+
+    // Wrap particles seamlessly in world space around the exact current camera position
+    vec3 offset = vec3(-cam_world.x, -cam_world.y - snow_offset.y, -cam_world.z);
+    vec3 wrapped = mod(position.xyz + offset + box_size.xyz * 0.5, box_size.xyz) - box_size.xyz * 0.5;
+    vec3 world_pos = cam_world + wrapped;
+    vec4 mv_pos = mtx_view * vec4(world_pos, 1.0);
+
+    // Cull specks behind camera, too close to lens, or beyond draw distance
+    float z_dist = -mv_pos.z;
+    if (z_dist < 3.0 || z_dist > snow_quality.y) {
+        var_depth = 999.0;
+        gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+        return;
+    }
+
+    // Expand corner in view space -> true camera-facing billboard
+    float size_var = 0.7 + (normal.y / 0.25) * 0.7;
+    vec2 corner = (texcoord0 - vec2(0.5)) * (0.15 * size_var);
+    mv_pos.xy += corner;
+
+    var_depth = length(mv_pos.xyz);
+    gl_Position = mtx_proj * mv_pos;
+}

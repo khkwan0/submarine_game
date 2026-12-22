@@ -1,0 +1,32 @@
+mouse_trigger {
+  input: MOUSE_BUTTON_1
+  action: "touch"
+}
+mouse_trigger {
+  input: MOUSE_WHEEL_UP
+  action: "zoom_in"
+}
+mouse_trigger {
+  input: MOUSE_WHEEL_DOWN
+  action: "zoom_out"
+}
+key_trigger {
+  input: KEY_SPACE
+  action: "pause"
+}
+key_trigger {
+  input: KEY_W
+  action: "rise"
+}
+key_trigger {
+  input: KEY_S
+  action: "dive"
+}
+key_trigger {
+  input: KEY_A
+  action: "turn_left"
+}
+key_trigger {
+  input: KEY_D
+  action: "turn_right"
+}

@@ -1,0 +1,14 @@
+uniform mediump mat4 mtx_view;
+uniform mediump mat4 mtx_proj;
+
+attribute mediump vec4 position;
+
+varying mediump vec3 var_dir;
+
+void main()
+{
+    var_dir = normalize(position.xyz);
+    // Apply only camera rotation (w = 0 strips translation) so dome stays infinitely distant
+    vec3 view_dir = (mtx_view * vec4(var_dir, 0.0)).xyz;
+    gl_Position = mtx_proj * vec4(view_dir * 10.0, 1.0);
+}

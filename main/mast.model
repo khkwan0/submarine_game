@@ -1,0 +1,6 @@
+mesh: "/vasub_mast.glb"
+name: "mast"
+materials {
+  name: "default"
+  material: "/main/submarine.material"
+}

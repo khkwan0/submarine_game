@@ -1,0 +1,19 @@
+uniform mediump mat4 mtx_worldview;
+uniform mediump mat4 mtx_proj;
+
+attribute mediump vec4 position;
+attribute mediump vec2 texcoord0;
+
+varying mediump vec2 var_texcoord0;
+varying mediump float var_depth;
+
+void main()
+{
+    var_texcoord0 = texcoord0;
+    vec4 mv_center = mtx_worldview * vec4(0.0, 0.0, 0.0, 1.0);
+    // Extract uniform game-object scale so go.set_scale() controls bubble diameter
+    float size = length(mtx_worldview[0].xyz);
+    mv_center.xy += (texcoord0 - vec2(0.5)) * size;
+    var_depth = length(mv_center.xyz);
+    gl_Position = mtx_proj * mv_center;
+}

@@ -1,0 +1,83 @@
+local quality = require("main.quality")
+
+_G.paused = false
+
+function init(self)
+    msg.post(".", "acquire_input_focus")
+    msg.post("@render:", "clear_color", { color = vmath.vector4(0.018, 0.095, 0.175, 1.0) })
+    self.elapsed = 0.0
+    self.rising = false
+    self.diving = false
+    self.turn_left = false
+    self.turn_right = false
+    _G.rudder_order = 0.0
+
+    -- Pre-allocate reusable vectors to avoid per-frame GC churn
+    self.t_vec = vmath.vector4(0, 0, 0, 0)
+    self.cp_vec = vmath.vector4(0, 0, 0, 1)
+    self.dl_vec = vmath.vector4(1, 0, 0, 0)
+end
+
+function update(self, dt)
+    if not _G.paused then
+        self.elapsed = self.elapsed + dt
+        local d = _G.target_depth_m or 45.0
+        if self.rising then
+            _G.target_depth_m = math.max(15.0, d - 35.0 * dt)
+        elseif self.diving then
+            _G.target_depth_m = math.min(200.0, d + 35.0 * dt)
+        end
+    end
+
+    local cp = go.get_world_position("/camera")
+    local dl = _G.depth_light or 1.0
+    local q = quality.current()
+
+    self.t_vec.x = self.elapsed
+    self.cp_vec.x, self.cp_vec.y, self.cp_vec.z = cp.x, cp.y, cp.z
+    self.dl_vec.x = dl
+    self.dl_vec.y = q.caustics_detail
+    self.dl_vec.z = self.elapsed
+
+    go.set("/submarine#model", "time", self.t_vec)
+    go.set("/submarine#model", "cam_pos", self.cp_vec)
+    go.set("/submarine#model", "depth_light", self.dl_vec)
+
+    go.set("/rotor#model", "time", self.t_vec)
+    go.set("/rotor#model", "cam_pos", self.cp_vec)
+    go.set("/rotor#model", "depth_light", self.dl_vec)
+
+    for _, url in ipairs({ "/bow_plane#model", "/stern_planes#model", "/rudder_top#model", "/rudder_bottom#model" }) do
+        go.set(url, "time", self.t_vec)
+        go.set(url, "cam_pos", self.cp_vec)
+        go.set(url, "depth_light", self.dl_vec)
+    end
+
+    if _G.mast_visible then
+        go.set("/mast#model", "time", self.t_vec)
+        go.set("/mast#model", "cam_pos", self.cp_vec)
+        go.set("/mast#model", "depth_light", self.dl_vec)
+    end
+
+    go.set("/ocean_bg#model", "depth_light", self.dl_vec)
+end
+
+function on_input(self, action_id, action)
+    if action_id == hash("pause") and action.pressed then
+        _G.paused = not _G.paused
+    elseif action_id == hash("rise") then
+        if action.pressed then self.rising = true
+        elseif action.released then self.rising = false end
+    elseif action_id == hash("dive") then
+        if action.pressed then self.diving = true
+        elseif action.released then self.diving = false end
+    elseif action_id == hash("turn_left") then
+        if action.pressed then self.turn_left = true
+        elseif action.released then self.turn_left = false end
+        _G.rudder_order = (self.turn_left and 1.0 or 0.0) - (self.turn_right and 1.0 or 0.0)
+    elseif action_id == hash("turn_right") then
+        if action.pressed then self.turn_right = true
+        elseif action.released then self.turn_right = false end
+        _G.rudder_order = (self.turn_left and 1.0 or 0.0) - (self.turn_right and 1.0 or 0.0)
+    end
+end

@@ -1,0 +1,294 @@
+name: "main"
+scale_along_z: 0
+embedded_instances {
+  id: "submarine"
+  children: "rotor"
+  children: "mast"
+  children: "bow_plane"
+  children: "stern_planes"
+  children: "rudder_top"
+  children: "rudder_bottom"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/submarine.model\"\n"
+  "}\n"
+  "components {\n"
+  "  id: \"underwater\"\n"
+  "  component: \"/main/underwater.script\"\n"
+  "}\n"
+  "components {\n"
+  "  id: \"flyby\"\n"
+  "  component: \"/main/flyby.script\"\n"
+  "}\n"
+  ""
+  position {
+    x: 0.0
+    y: 0.0
+    z: -220.0
+  }
+  rotation {
+    x: 0.0
+    y: 1.0
+    z: 0.0
+    w: 0.0
+  }
+}
+embedded_instances {
+  id: "rotor"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/rotor.model\"\n"
+  "}\n"
+  "components {\n"
+  "  id: \"script\"\n"
+  "  component: \"/main/rotor.script\"\n"
+  "}\n"
+  ""
+  position {
+    x: 0.0
+    y: 0.0
+    z: 0.0
+  }
+  rotation {
+    x: 0.0
+    y: 0.0
+    z: 0.0
+    w: 1.0
+  }
+}
+embedded_instances {
+  id: "mast"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/mast.model\"\n"
+  "}\n"
+  "components {\n"
+  "  id: \"script\"\n"
+  "  component: \"/main/mast.script\"\n"
+  "}\n"
+  ""
+  position {
+    x: 0.0
+    y: -4.2
+    z: 0.0
+  }
+  rotation {
+    x: 0.0
+    y: 0.0
+    z: 0.0
+    w: 1.0
+  }
+}
+embedded_instances {
+  id: "bow_plane"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/bow_plane.model\"\n"
+  "}\n"
+  ""
+  position {
+    x: 0.0
+    y: 1.0391
+    z: -54.2658
+  }
+  rotation {
+    x: 0.0
+    y: 0.0
+    z: 0.0
+    w: 1.0
+  }
+}
+embedded_instances {
+  id: "stern_planes"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/stern_planes.model\"\n"
+  "}\n"
+  ""
+  position {
+    x: 0.0
+    y: 1.0392
+    z: 73.4056
+  }
+  rotation {
+    x: 0.0
+    y: 0.0
+    z: 0.0
+    w: 1.0
+  }
+}
+embedded_instances {
+  id: "rudder_top"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/rudder_top.model\"\n"
+  "}\n"
+  ""
+  position {
+    x: 0.0
+    y: 5.9626
+    z: 73.1363
+  }
+  rotation {
+    x: 0.0
+    y: 0.0
+    z: 0.0
+    w: 1.0
+  }
+}
+embedded_instances {
+  id: "rudder_bottom"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/rudder_bottom.model\"\n"
+  "}\n"
+  ""
+  position {
+    x: 0.0
+    y: -4.6185
+    z: 73.2173
+  }
+  rotation {
+    x: 0.0
+    y: 0.0
+    z: 0.0
+    w: 1.0
+  }
+}
+embedded_instances {
+  id: "ui"
+  data: "components {\n"
+  "  id: \"gui\"\n"
+  "  component: \"/main/ui.gui\"\n"
+  "}\n"
+  ""
+  position {
+    x: 0.0
+    y: 0.0
+    z: 0.0
+  }
+  rotation {
+    x: 0.0
+    y: 0.0
+    z: 0.0
+    w: 1.0
+  }
+}
+embedded_instances {
+  id: "marine_snow"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/marine_snow.model\"\n"
+  "}\n"
+  "components {\n"
+  "  id: \"script\"\n"
+  "  component: \"/main/marine_snow.script\"\n"
+  "}\n"
+  ""
+  position {
+    x: 0.0
+    y: 0.0
+    z: 0.0
+  }
+  rotation {
+    x: 0.0
+    y: 0.0
+    z: 0.0
+    w: 1.0
+  }
+}
+embedded_instances {
+  id: "camera"
+  data: "components {\n"
+  "  id: \"track\"\n"
+  "  component: \"/main/camera_track.script\"\n"
+  "}\n"
+  "embedded_components {\n"
+  "  id: \"camera\"\n"
+  "  type: \"camera\"\n"
+  "  data: \"aspect_ratio: 1.0\\n\"\n"
+  "  \"fov: 0.7854\\n\"\n"
+  "  \"near_z: 0.1\\n\"\n"
+  "  \"far_z: 1000.0\\n\"\n"
+  "  \"auto_aspect_ratio: 1\\n\"\n"
+  "  \"orthographic_projection: 0\\n\"\n"
+  "  \"\"\n"
+  "}\n"
+  ""
+  position {
+    x: 35.0
+    y: 12.0
+    z: 0.0
+  }
+  rotation {
+    x: 0.0
+    y: 0.0
+    z: 0.0
+    w: 1.0
+  }
+}
+embedded_instances {
+  id: "lightshaft_spawner"
+  data: "components {\n"
+  "  id: \"factory\"\n"
+  "  component: \"/main/lightshaft.factory\"\n"
+  "}\n"
+  "components {\n"
+  "  id: \"script\"\n"
+  "  component: \"/main/lightshaft_spawner.script\"\n"
+  "}\n"
+  ""
+  position {
+    x: 0.0
+    y: 0.0
+    z: 0.0
+  }
+  rotation {
+    x: 0.0
+    y: 0.0
+    z: 0.0
+    w: 1.0
+  }
+}
+embedded_instances {
+  id: "ocean_bg"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/ocean_bg.model\"\n"
+  "}\n"
+  ""
+  position {
+    x: 0.0
+    y: 0.0
+    z: 0.0
+  }
+  rotation {
+    x: 0.0
+    y: 0.0
+    z: 0.0
+    w: 1.0
+  }
+}
+embedded_instances {
+  id: "cavitation"
+  data: "components {\n"
+  "  id: \"factory\"\n"
+  "  component: \"/main/bubble.factory\"\n"
+  "}\n"
+  "components {\n"
+  "  id: \"script\"\n"
+  "  component: \"/main/cavitation.script\"\n"
+  "}\n"
+  ""
+  position {
+    x: 0.0
+    y: 0.0
+    z: 0.0
+  }
+  rotation {
+    x: 0.0
+    y: 0.0
+    z: 0.0
+    w: 1.0
+  }
+}

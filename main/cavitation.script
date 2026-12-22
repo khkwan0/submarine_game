@@ -1,0 +1,166 @@
+local quality = require("main.quality")
+
+go.property("prop_offset_z", -86.0)
+go.property("prop_radius", 2.5)
+
+function init(self)
+    self.active = {}
+    self.free = {}
+    self.spawn_accum = 0.0
+    self.vortex_angle = 0.0
+end
+
+local function acquire_bubble(self, world_pos, size, max_bubbles)
+    if #self.active >= max_bubbles then
+        return nil
+    end
+    local b = table.remove(self.free)
+    if b then
+        go.set_position(world_pos, b.id)
+        go.set_scale(size, b.id)
+        msg.post(b.model_url, "enable")
+        return b
+    end
+    local id = factory.create("#factory", world_pos, nil, nil, size)
+    if not id then
+        return nil
+    end
+    return {
+        id = id,
+        model_url = msg.url(nil, id, "model"),
+        pos = vmath.vector3(),
+        vel = vmath.vector3(),
+        age = 0.0,
+        max_age = 1.0,
+        base_size = 0.25,
+    }
+end
+
+local function release_bubble(self, idx)
+    local b = self.active[idx]
+    msg.post(b.model_url, "disable")
+    local last = #self.active
+    self.active[idx] = self.active[last]
+    self.active[last] = nil
+    self.free[#self.free + 1] = b
+end
+
+local function spawn_bubble(self, sub_pos, sub_rot, spin, intensity, pressure_atm, max_bubbles)
+    local ang = self.vortex_angle + (math.random() - 0.5) * 0.8
+    local r = self.prop_radius * (0.45 + math.random() * 0.65)
+    local local_spawn = vmath.vector3(
+        math.cos(ang) * r,
+        math.sin(ang) * r,
+        -self.prop_offset_z
+    )
+    local world_pos = sub_pos + vmath.rotate(sub_rot, local_spawn)
+
+    local pressure_crush = math.max(0.35, 1.0 / math.sqrt(math.max(pressure_atm, 1.0) * 0.25))
+    local max_age = (0.75 + math.random() * 1.15) * (0.55 + 0.65 * intensity) * pressure_crush
+    local base_size = (0.20 + math.random() * 0.34) * (0.55 + 0.65 * intensity) * math.min(1.2, pressure_crush)
+
+    local b = acquire_bubble(self, world_pos, base_size * 0.3, max_bubbles)
+    if not b then
+        return
+    end
+
+    local swirl_dir = (spin >= 0.0) and 1.0 or -1.0
+    local swirl_speed = (1.5 + math.abs(spin) * 3.0) * swirl_dir
+    local wash_z = -spin * (6.0 + math.random() * 7.0)
+
+    b.pos.x, b.pos.y, b.pos.z = world_pos.x, world_pos.y, world_pos.z
+    b.vel.x = -math.sin(ang) * swirl_speed + (math.random() - 0.5) * 2.5
+    b.vel.y =  math.cos(ang) * swirl_speed + (math.random() - 0.5) * 2.5
+    b.vel.z = wash_z
+    b.age = 0.0
+    b.max_age = max_age
+    b.base_size = base_size
+
+    self.active[#self.active + 1] = b
+end
+
+function update(self, dt)
+    if _G.paused then return end
+
+    local q = quality.current()
+    local intensity = _G.cavitation or 0.0
+    local spin = _G.current_spin or 0.0
+    local pressure_atm = _G.pressure_atm or 5.5
+
+    -- Trim excess bubbles immediately if user lowered quality preset
+    while #self.active > q.max_bubbles do
+        release_bubble(self, #self.active)
+    end
+
+    if intensity <= 0.01 and #self.active == 0 then
+        self.spawn_accum = 0.0
+        return
+    end
+
+    local cam_pos = go.get_world_position("/camera")
+    local cam_fwd = vmath.rotate(go.get_world_rotation("/camera"), vmath.vector3(0, 0, -1))
+    local cull_dist_sq = q.bubble_cull_dist * q.bubble_cull_dist
+
+    self.vortex_angle = self.vortex_angle + spin * 6.5 * dt
+
+    if intensity > 0.01 then
+        local sub_pos = go.get_world_position("/submarine")
+        local sub_rot = go.get_world_rotation("/submarine")
+        local stern_pos = sub_pos + vmath.rotate(sub_rot, vmath.vector3(0, 0, -self.prop_offset_z))
+        local dx = stern_pos.x - cam_pos.x
+        local dy = stern_pos.y - cam_pos.y
+        local dz = stern_pos.z - cam_pos.z
+        local stern_dist_sq = dx * dx + dy * dy + dz * dz
+
+        if stern_dist_sq <= cull_dist_sq then
+            local rate = (10.0 + intensity * 75.0) * q.bubble_rate_mult
+            self.spawn_accum = self.spawn_accum + rate * dt
+            while self.spawn_accum >= 1.0 do
+                self.spawn_accum = self.spawn_accum - 1.0
+                spawn_bubble(self, sub_pos, sub_rot, spin, intensity, pressure_atm, q.max_bubbles)
+            end
+        else
+            self.spawn_accum = 0.0
+        end
+    else
+        self.spawn_accum = 0.0
+    end
+
+    local drag = math.exp(-1.6 * dt)
+    local i = #self.active
+    while i >= 1 do
+        local b = self.active[i]
+        b.age = b.age + dt
+        if b.age >= b.max_age then
+            release_bubble(self, i)
+        else
+            b.vel.x = b.vel.x * drag
+            b.vel.z = b.vel.z * drag
+            b.vel.y = b.vel.y * drag + 1.8 * dt
+            b.pos.x = b.pos.x + b.vel.x * dt
+            b.pos.y = b.pos.y + b.vel.y * dt
+            b.pos.z = b.pos.z + b.vel.z * dt
+
+            local rx = b.pos.x - cam_pos.x
+            local ry = b.pos.y - cam_pos.y
+            local rz = b.pos.z - cam_pos.z
+            local dist_sq = rx * rx + ry * ry + rz * rz
+            local forward_dot = rx * cam_fwd.x + ry * cam_fwd.y + rz * cam_fwd.z
+
+            if dist_sq > cull_dist_sq or forward_dot < -6.0 then
+                release_bubble(self, i)
+            else
+                go.set_position(b.pos, b.id)
+                local life = b.age / b.max_age
+                local scale_mult
+                if life < 0.15 then
+                    scale_mult = 0.3 + 0.7 * (life / 0.15)
+                else
+                    scale_mult = math.max(0.01, 1.0 - ((life - 0.15) / 0.85))
+                end
+                go.set_scale(b.base_size * scale_mult, b.id)
+            end
+        end
+        i = i - 1
+    end
+end

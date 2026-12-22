@@ -1,0 +1,31 @@
+go.property("tucked_y", -4.2)
+go.property("raised_y", 0.0)
+go.property("anim_duration", 1.2)
+
+function init(self)
+    self.raised = false
+    -- Mast starts tucked inside the sail; disable rendering until raised
+    _G.mast_visible = false
+    msg.post("#model", "disable")
+end
+
+local function on_lowered(self)
+    if not self.raised then
+        _G.mast_visible = false
+        msg.post("#model", "disable")
+    end
+end
+
+function on_message(self, message_id, message, sender)
+    if message_id == hash("toggle_mast") then
+        self.raised = not self.raised
+        go.cancel_animations(".", "position.y")
+        if self.raised then
+            _G.mast_visible = true
+            msg.post("#model", "enable")
+            go.animate(".", "position.y", go.PLAYBACK_ONCE_FORWARD, self.raised_y, go.EASING_INOUTQUAD, self.anim_duration)
+        else
+            go.animate(".", "position.y", go.PLAYBACK_ONCE_FORWARD, self.tucked_y, go.EASING_INOUTQUAD, self.anim_duration, 0, on_lowered)
+        end
+    end
+end

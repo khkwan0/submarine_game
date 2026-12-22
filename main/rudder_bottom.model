@@ -1,0 +1,6 @@
+mesh: "/vasub_rudder_bottom.glb"
+name: "rudder_bottom"
+materials {
+  name: "default"
+  material: "/main/submarine.material"
+}

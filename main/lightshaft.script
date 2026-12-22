@@ -1,0 +1,49 @@
+local quality = require("main.quality")
+
+go.property("start_fade", 1.0)
+go.property("fade_in_time", 2.5)
+
+function init(self)
+    self.elapsed = 0.0
+    self.alpha = self.start_fade
+    self.t_vec = vmath.vector4(0, 0, 0, 0)
+    self.fade_vec = vmath.vector4(0, 1.0, 270.0, 0)
+    self.disabled = false
+
+    local dl = _G.depth_light or 1.0
+    local q = quality.current()
+    self.fade_vec.x = self.alpha * dl * dl
+    self.fade_vec.y = q.caustics_detail
+    self.fade_vec.z = q.shaft_ahead
+    go.set("#model", "fade", self.fade_vec)
+end
+
+function update(self, dt)
+    if _G.paused then return end
+
+    local dl = _G.depth_light or 1.0
+    if self.alpha < 1.0 then
+        self.alpha = math.min(1.0, self.alpha + dt / self.fade_in_time)
+    end
+    local eff = self.alpha * dl * dl
+
+    if eff < 0.02 then
+        if not self.disabled then
+            self.disabled = true
+            msg.post("#model", "disable")
+        end
+        return
+    elseif self.disabled then
+        self.disabled = false
+        msg.post("#model", "enable")
+    end
+
+    local q = quality.current()
+    self.elapsed = self.elapsed + dt
+    self.t_vec.x = self.elapsed
+    self.fade_vec.x = eff
+    self.fade_vec.y = q.caustics_detail
+    self.fade_vec.z = q.shaft_ahead
+    go.set("#model", "time", self.t_vec)
+    go.set("#model", "fade", self.fade_vec)
+end

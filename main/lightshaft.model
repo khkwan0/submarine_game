@@ -1,0 +1,6 @@
+mesh: "/main/lightshaft_cone.glb"
+name: "lightshaft"
+materials {
+  name: "default"
+  material: "/main/lightshaft.material"
+}

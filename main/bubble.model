@@ -1,0 +1,6 @@
+mesh: "/main/bubble_quad.glb"
+name: "bubble"
+materials {
+  name: "default"
+  material: "/main/bubble.material"
+}

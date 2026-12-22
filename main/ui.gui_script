@@ -1,0 +1,300 @@
+local quality = require("main.quality")
+local canyon = require("main.canyon")
+
+local TRACK_HALF_H = 126.0
+local RUDDER_HALF_W = 107.0
+local MIN_DEPTH = 15.0
+local MAX_DEPTH = 200.0
+
+local ORDERS = {
+    { label = "BACK FULL",  val = -1.0  },
+    { label = "BACK 2/3",   val = -0.67 },
+    { label = "BACK 1/3",   val = -0.33 },
+    { label = "STOP",       val =  0.0  },
+    { label = "AHEAD 1/3",  val =  0.33 },
+    { label = "AHEAD 2/3",  val =  0.67 },
+    { label = "AHEAD FULL", val =  1.0  },
+    { label = "FLANK",      val =  1.35 },
+}
+
+local function update_throttle(self, y)
+    local clamped = math.max(-TRACK_HALF_H, math.min(TRACK_HALF_H, y))
+    local pos = gui.get_position(self.handle)
+    pos.y = clamped
+    gui.set_position(self.handle, pos)
+
+    local norm = (clamped + TRACK_HALF_H) / (TRACK_HALF_H * 2.0)
+    local idx = math.floor(norm * (#ORDERS - 1) + 0.5) + 1
+    local order = ORDERS[idx]
+    _G.throttle = order.val
+    gui.set_text(self.throttle_label, order.label)
+end
+
+local function update_depth_from_y(self, y)
+    local clamped = math.max(-TRACK_HALF_H, math.min(TRACK_HALF_H, y))
+    local pos = gui.get_position(self.depth_handle)
+    pos.y = clamped
+    gui.set_position(self.depth_handle, pos)
+
+    -- Top of track = shallow (15m), bottom of track = deep (200m)
+    local norm = 1.0 - (clamped + TRACK_HALF_H) / (TRACK_HALF_H * 2.0)
+    local target = MIN_DEPTH + norm * (MAX_DEPTH - MIN_DEPTH)
+    _G.target_depth_m = target
+    gui.set_text(self.depth_label, string.format("ORD %d ft", math.floor(target * 3.28084 + 0.5)))
+end
+
+local function sync_depth_handle(self)
+    local target = _G.target_depth_m or 45.0
+    local norm = (target - MIN_DEPTH) / (MAX_DEPTH - MIN_DEPTH)
+    local y = (1.0 - norm) * TRACK_HALF_H * 2.0 - TRACK_HALF_H
+    local pos = gui.get_position(self.depth_handle)
+    pos.y = math.max(-TRACK_HALF_H, math.min(TRACK_HALF_H, y))
+    gui.set_position(self.depth_handle, pos)
+    gui.set_text(self.depth_label, string.format("ORD %d ft", math.floor(target * 3.28084 + 0.5)))
+end
+
+local function update_rudder_label(self, order)
+    local deg = math.floor(math.abs(order) * 30.0 + 0.5)
+    if deg < 2 then
+        gui.set_text(self.rudder_label, "RUDDER: AMIDSHIPS")
+    elseif order > 0 then
+        gui.set_text(self.rudder_label, string.format("RUDDER: LEFT %d", deg))
+    else
+        gui.set_text(self.rudder_label, string.format("RUDDER: RIGHT %d", deg))
+    end
+end
+
+local function update_rudder_from_x(self, x)
+    local clamped = math.max(-RUDDER_HALF_W, math.min(RUDDER_HALF_W, x))
+    local pos = gui.get_position(self.rudder_handle)
+    pos.x = clamped
+    gui.set_position(self.rudder_handle, pos)
+
+    -- Left edge = +1.0 (left rudder), right edge = -1.0 (right rudder)
+    local order = -clamped / RUDDER_HALF_W
+    if math.abs(order) < 0.06 then
+        order = 0.0
+        pos.x = 0.0
+        gui.set_position(self.rudder_handle, pos)
+    end
+    _G.rudder_order = order
+    update_rudder_label(self, order)
+end
+
+local function sync_rudder_handle(self)
+    local order = _G.rudder_order or 0.0
+    local pos = gui.get_position(self.rudder_handle)
+    pos.x = math.max(-RUDDER_HALF_W, math.min(RUDDER_HALF_W, -order * RUDDER_HALF_W))
+    gui.set_position(self.rudder_handle, pos)
+    update_rudder_label(self, order)
+end
+
+function init(self)
+    msg.post(".", "acquire_input_focus")
+    self.btn = gui.get_node("mast_btn")
+    self.label = gui.get_node("mast_label")
+    self.reset_cam_btn = gui.get_node("reset_cam_btn")
+    self.quality_btn = gui.get_node("quality_btn")
+    self.quality_label = gui.get_node("quality_label")
+    self.track = gui.get_node("throttle_track")
+    self.handle = gui.get_node("throttle_handle")
+    self.throttle_label = gui.get_node("throttle_label")
+    self.depth_track = gui.get_node("depth_track")
+    self.depth_handle = gui.get_node("depth_handle")
+    self.depth_label = gui.get_node("depth_label")
+    self.rudder_track = gui.get_node("rudder_track")
+    self.rudder_handle = gui.get_node("rudder_handle")
+    self.rudder_label = gui.get_node("rudder_label")
+    self.hud_depth = gui.get_node("hud_depth")
+    self.hud_pressure = gui.get_node("hud_pressure")
+    self.hud_speed = gui.get_node("hud_speed")
+    self.hud_cavitation = gui.get_node("hud_cavitation")
+    self.hud_hull = gui.get_node("hud_hull")
+    self.compass_label = gui.get_node("compass_label")
+    self.leg_label = gui.get_node("leg_label")
+    self.sonar_label = gui.get_node("sonar_label")
+    self.ping_btn = gui.get_node("ping_btn")
+    self.timer_time_label = gui.get_node("timer_time_label")
+    self.timer_dist_label = gui.get_node("timer_dist_label")
+    self.timer_toggle_btn = gui.get_node("timer_toggle_btn")
+    self.timer_toggle_label = gui.get_node("timer_toggle_label")
+    self.timer_mark_btn = gui.get_node("timer_mark_btn")
+
+    self.raised = false
+    self.dragging_throttle = false
+    self.dragging_depth = false
+    self.dragging_rudder = false
+    self.hud_timer = 0.0
+    self.last_cav_state = -1
+    self.timer_running = true
+    self.timer_elapsed = 0.0
+    self.timer_dist_nm = 0.0
+    self.leg_idx = 1
+    self.leg_dist_yd = 0.0
+
+    -- Start at AHEAD FULL (index 7 of 8) and 45 m depth
+    local start_norm = (7 - 1) / (#ORDERS - 1)
+    update_throttle(self, start_norm * TRACK_HALF_H * 2.0 - TRACK_HALF_H)
+    _G.target_depth_m = _G.target_depth_m or 45.0
+    sync_depth_handle(self)
+    gui.set_text(self.quality_label, "GFX: " .. quality.current().name)
+end
+
+function update(self, dt)
+    if not _G.paused then
+        local step_yd = _G.last_step_yd or 0.0
+        if self.timer_running then
+            self.timer_elapsed = self.timer_elapsed + dt
+            self.timer_dist_nm = self.timer_dist_nm + (step_yd / 2025.37)
+        end
+    end
+
+    self.hud_timer = self.hud_timer + dt
+    if self.hud_timer < 0.1 then
+        return
+    end
+    self.hud_timer = 0.0
+
+    if not self.dragging_depth then
+        sync_depth_handle(self)
+    end
+    if not self.dragging_rudder then
+        sync_rudder_handle(self)
+    end
+
+    local depth = _G.depth_m or 45.0
+    local pressure = _G.pressure_atm or 5.5
+    local speed_kts = (_G.current_throttle or 1.0) * 20.0
+    local cav = _G.cavitation or 0.0
+
+    gui.set_text(self.hud_depth, string.format("DEPTH: %d ft", math.floor(depth * 3.28084 + 0.5)))
+    gui.set_text(self.hud_pressure, string.format("PRESSURE: %.1f psi", pressure * 14.696))
+    gui.set_text(self.hud_speed, string.format("SPEED: %.1f kts", speed_kts))
+
+    local hull = _G.hull_integrity or 100.0
+    gui.set_text(self.hud_hull, string.format("HULL: %d%%", math.floor(hull + 0.5)))
+    if hull < 40.0 then
+        gui.set_color(self.hud_hull, vmath.vector4(1.0, 0.35, 0.30, 1.0))
+    elseif hull < 75.0 then
+        gui.set_color(self.hud_hull, vmath.vector4(1.0, 0.82, 0.35, 1.0))
+    else
+        gui.set_color(self.hud_hull, vmath.vector4(0.45, 0.85, 0.65, 1.0))
+    end
+
+    local hdg = (_G.heading_deg or 0.0) % 360.0
+    local tr = _G.turn_rate_dps or 0.0
+    local dirs = { "N", "NE", "E", "SE", "S", "SW", "W", "NW" }
+    local d_idx = math.floor(((hdg + 22.5) % 360.0) / 45.0) + 1
+    gui.set_text(self.compass_label, string.format("HDG %03d %s | %+.1f /s", math.floor(hdg + 0.5) % 360, dirs[d_idx], tr))
+
+    self.leg_idx = canyon.get_active_leg(_G.sub_x or 0.0, _G.sub_z or -220.0)
+    local leg = canyon.LEGS[self.leg_idx]
+    if _G.hull_impact then
+        if math.abs(_G.throttle or 0.0) > 0.05 then
+            gui.set_text(self.leg_label, "HULL IMPACT - STOP OR BACK!")
+        else
+            gui.set_text(self.leg_label, "HULL GROUNDED - ALL STOP")
+        end
+    elseif leg then
+        gui.set_text(self.leg_label, string.format("%s: %s", leg.name, leg.order))
+    end
+
+    local mins = math.floor(self.timer_elapsed / 60.0)
+    local secs = self.timer_elapsed - mins * 60.0
+    local dist_yd = self.timer_dist_nm * 2025.37
+    gui.set_text(self.timer_time_label, string.format("TIMER: %02d:%04.1f", mins, secs))
+    gui.set_text(self.timer_dist_label, string.format("DIST: %d yd (%.2f nm)", math.floor(dist_yd + 0.5), self.timer_dist_nm))
+
+    local cav_state = (cav > 0.55) and 2 or ((cav > 0.05) and 1 or 0)
+    if cav_state ~= self.last_cav_state then
+        self.last_cav_state = cav_state
+        if cav_state == 2 then
+            gui.set_text(self.hud_cavitation, "CAVITATION: HEAVY")
+            gui.set_color(self.hud_cavitation, vmath.vector4(1.0, 0.42, 0.32, 1.0))
+        elseif cav_state == 1 then
+            gui.set_text(self.hud_cavitation, "CAVITATION: LIGHT")
+            gui.set_color(self.hud_cavitation, vmath.vector4(1.0, 0.82, 0.35, 1.0))
+        else
+            gui.set_text(self.hud_cavitation, "CAVITATION: NONE")
+            gui.set_color(self.hud_cavitation, vmath.vector4(0.45, 0.85, 0.65, 1.0))
+        end
+    end
+end
+
+function on_input(self, action_id, action)
+    if action_id == hash("touch") then
+        if action.pressed then
+            if gui.pick_node(self.btn, action.x, action.y) then
+                self.raised = not self.raised
+                gui.set_text(self.label, self.raised and "LOWER MAST" or "RAISE MAST")
+                msg.post("/mast", "toggle_mast")
+                return true
+            elseif gui.pick_node(self.reset_cam_btn, action.x, action.y) then
+                msg.post("/camera", "reset_camera")
+                return true
+            elseif gui.pick_node(self.quality_btn, action.x, action.y) then
+                local q = quality.cycle()
+                gui.set_text(self.quality_label, "GFX: " .. q.name)
+                return true
+            elseif gui.pick_node(self.handle, action.x, action.y) or gui.pick_node(self.track, action.x, action.y) then
+                self.dragging_throttle = true
+                local track_pos = gui.get_position(self.track)
+                update_throttle(self, action.y - track_pos.y)
+                return true
+            elseif gui.pick_node(self.depth_handle, action.x, action.y) or gui.pick_node(self.depth_track, action.x, action.y) then
+                self.dragging_depth = true
+                local track_pos = gui.get_position(self.depth_track)
+                update_depth_from_y(self, action.y - track_pos.y)
+                return true
+            elseif gui.pick_node(self.rudder_handle, action.x, action.y) or gui.pick_node(self.rudder_track, action.x, action.y) then
+                self.dragging_rudder = true
+                local track_pos = gui.get_position(self.rudder_track)
+                update_rudder_from_x(self, action.x - track_pos.x)
+                return true
+            elseif gui.pick_node(self.timer_toggle_btn, action.x, action.y) then
+                self.timer_running = not self.timer_running
+                gui.set_text(self.timer_toggle_label, self.timer_running and "STOP" or "START")
+                return true
+            elseif gui.pick_node(self.timer_mark_btn, action.x, action.y) then
+                self.timer_elapsed = 0.0
+                self.timer_dist_nm = 0.0
+                self.timer_running = true
+                gui.set_text(self.timer_toggle_label, "STOP")
+                return true
+            elseif gui.pick_node(self.ping_btn, action.x, action.y) then
+                local sx = _G.sub_x or 0.0
+                local sz = _G.sub_z or -220.0
+                local depth = _G.depth_m or 45.0
+                local hdg = _G.heading_deg or 0.0
+                local keel_m, bow_yd, port_yd, stbd_yd = canyon.ping(sx, sz, depth, hdg)
+                local fmt = function(v) return v and string.format("%d", math.floor(v + 0.5)) or "---" end
+                gui.set_text(self.sonar_label, string.format("KEEL: %d ft\nBOW: %s yd\nP:%s S:%s",
+                    math.floor(keel_m * 3.28084 + 0.5), fmt(bow_yd), fmt(port_yd), fmt(stbd_yd)))
+                return true
+            end
+        elseif action.released then
+            if self.dragging_throttle then
+                self.dragging_throttle = false
+                return true
+            elseif self.dragging_depth then
+                self.dragging_depth = false
+                return true
+            elseif self.dragging_rudder then
+                self.dragging_rudder = false
+                return true
+            end
+        elseif self.dragging_throttle then
+            local track_pos = gui.get_position(self.track)
+            update_throttle(self, action.y - track_pos.y)
+            return true
+        elseif self.dragging_depth then
+            local track_pos = gui.get_position(self.depth_track)
+            update_depth_from_y(self, action.y - track_pos.y)
+            return true
+        elseif self.dragging_rudder then
+            local track_pos = gui.get_position(self.rudder_track)
+            update_rudder_from_x(self, action.x - track_pos.x)
+            return true
+        end
+    end
+end

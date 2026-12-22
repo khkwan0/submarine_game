@@ -1,0 +1,147 @@
+local canyon = require("main.canyon")
+
+-- Exact 1:1 world scale: 1 Defold unit = 1 yard
+-- 20.0 kts = 11.252 yd/s
+go.property("speed", 11.252)
+go.property("start_z", -220.0)
+go.property("flyby_done_z", 60.0)
+go.property("inertia", 0.65)
+go.property("depth_rate", 0.55)
+go.property("turn_rate", 0.35)
+
+local BASE_ROT = vmath.quat_rotation_y(math.pi)
+
+function init(self)
+    _G.throttle = _G.throttle or 1.0
+    _G.current_throttle = _G.throttle
+    _G.depth_m = _G.depth_m or 45.0
+    _G.target_depth_m = _G.target_depth_m or 45.0
+    _G.pressure_atm = 1.0 + _G.depth_m / 10.08
+    _G.cavitation = 0.0
+    _G.depth_light = 1.0
+    _G.rudder_order = _G.rudder_order or 0.0
+
+    local pos = go.get_position()
+    pos.z = self.start_z
+    go.set_position(pos)
+    self.triggered = false
+    self.pitch = 0.0
+    self.yaw = 0.0
+    self.plane_angle = 0.0
+    self.rudder_angle = 0.0
+    self.grounded = false
+    self.hit_cooldown = 0.0
+    _G.hull_impact = false
+    _G.hull_integrity = 100.0
+end
+
+function update(self, dt)
+    if _G.paused then return end
+
+    -- Smooth exponential ease for heavy submarine hull inertia
+    local target = _G.throttle or 1.0
+    local current = _G.current_throttle or target
+    local t = 1.0 - math.exp(-self.inertia * dt)
+    current = current + (target - current) * t
+    _G.current_throttle = current
+
+    -- Smooth depth change & subtle nose pitch while diving/rising
+    local target_depth = math.max(15.0, math.min(200.0, _G.target_depth_m or 45.0))
+    _G.target_depth_m = target_depth
+    local prev_depth = _G.depth_m or 45.0
+    local dt_depth = 1.0 - math.exp(-self.depth_rate * dt)
+    local depth = prev_depth + (target_depth - prev_depth) * dt_depth
+    _G.depth_m = depth
+
+    local depth_vel = (depth - prev_depth) / math.max(dt, 0.001)
+    local desired_pitch = math.max(-0.11, math.min(0.11, -depth_vel * 0.006))
+    self.pitch = self.pitch + (desired_pitch - self.pitch) * math.min(1.0, 2.5 * dt)
+
+    -- Rudder deflection & yaw steering (turning scales with forward speed through water)
+    local target_rudder = (_G.rudder_order or 0.0) * 0.45
+    self.rudder_angle = self.rudder_angle + (target_rudder - self.rudder_angle) * math.min(1.0, 4.0 * dt)
+    go.set_rotation(vmath.quat_rotation_y(-self.rudder_angle), "/rudder_top")
+    go.set_rotation(vmath.quat_rotation_y(-self.rudder_angle), "/rudder_bottom")
+
+    local prev_yaw = self.yaw
+    self.yaw = self.yaw + self.rudder_angle * self.turn_rate * current * dt
+    local yaw_quat = vmath.quat_rotation_y(self.yaw)
+    go.set_rotation(yaw_quat * BASE_ROT * vmath.quat_rotation_x(self.pitch))
+    -- Convert yaw (radians) to compass bearing [0..360) and live turn rate (deg/s)
+    local deg = (-math.deg(self.yaw)) % 360.0
+    _G.heading_deg = deg
+    _G.turn_rate_dps = -math.deg((self.yaw - prev_yaw) / math.max(dt, 0.001))
+
+    -- Articulate bow and stern dive planes to match depth change
+    local plane_angle = math.max(-0.42, math.min(0.42, depth_vel * 0.025))
+    self.plane_angle = self.plane_angle + (plane_angle - self.plane_angle) * math.min(1.0, 4.0 * dt)
+    go.set_rotation(vmath.quat_rotation_x(-self.plane_angle), "/bow_plane")
+    go.set_rotation(vmath.quat_rotation_x(self.plane_angle), "/stern_planes")
+
+    -- Hydrostatic pressure in seawater (~1 atm surface + 1 atm per 10.08 m)
+    local pressure_atm = 1.0 + depth / 10.08
+    _G.pressure_atm = pressure_atm
+
+    local spin = _G.current_spin or current
+    local slip = math.abs(spin - current) * 0.30
+    local effective_rpm = math.abs(spin) + slip
+    local cav_onset = 0.42 * math.sqrt(pressure_atm)
+    _G.cav_onset = cav_onset
+    _G.cavitation = math.max(0.0, math.min(1.0, (effective_rpm - cav_onset) / 0.50))
+
+    -- Ambient sunlight attenuation with depth
+    local depth_norm = math.max(0.0, math.min(1.0, (depth - 15.0) / 185.0))
+    _G.depth_light = 1.20 - 0.85 * math.pow(depth_norm, 0.72)
+
+    -- Move forward along the submarine's current heading (1 unit = 1 yard)
+    local forward = vmath.rotate(yaw_quat, vmath.vector3(0.0, 0.0, 1.0))
+    local pos = go.get_position()
+    local step_yd = self.speed * current * dt
+    local next_pos = pos + forward * step_yd
+
+    if self.hit_cooldown > 0.0 then
+        self.hit_cooldown = math.max(0.0, self.hit_cooldown - dt)
+    end
+
+    -- Check canyon wall collision; stop hull motion but leave the user's ordered bell spinning!
+    if canyon.check_wall_hit(next_pos.x, next_pos.z, deg) then
+        local ordered = math.abs(_G.throttle or 0.0)
+        if not self.grounded and math.abs(current) > 0.05 then
+            -- Initial impact hit
+            local impact_strength = math.max(1.8, math.min(4.8, math.abs(current) * 3.8))
+            msg.post("/camera", "shake", { intensity = impact_strength, duration = 0.85 })
+            _G.hull_integrity = math.max(0.0, (_G.hull_integrity or 100.0) - (8.0 + math.abs(current) * 12.0))
+        elseif ordered > 0.05 then
+            -- Still grinding against the wall because the bell is pushing!
+            _G.hull_integrity = math.max(0.0, (_G.hull_integrity or 100.0) - ordered * 10.0 * dt)
+            if self.hit_cooldown <= 0.0 then
+                local grind_strength = math.max(0.6, math.min(2.2, ordered * 1.6))
+                msg.post("/camera", "shake", { intensity = grind_strength, duration = 0.35 })
+                self.hit_cooldown = 0.25
+            end
+        end
+
+        self.yaw = prev_yaw
+        go.set_rotation(vmath.quat_rotation_y(self.yaw) * BASE_ROT * vmath.quat_rotation_x(self.pitch))
+        _G.heading_deg = (-math.deg(self.yaw)) % 360.0
+        _G.current_throttle = 0.0
+        _G.turn_rate_dps = 0.0
+        _G.last_step_yd = 0.0
+        _G.hull_impact = true
+        self.grounded = true
+    else
+        pos = next_pos
+        go.set_position(pos)
+        _G.last_step_yd = math.abs(step_yd)
+        _G.hull_impact = false
+        self.grounded = false
+    end
+
+    _G.sub_x = pos.x
+    _G.sub_z = pos.z
+
+    if not self.triggered and pos.z >= self.flyby_done_z then
+        self.triggered = true
+        msg.post("/camera", "flyby_done")
+    end
+end
