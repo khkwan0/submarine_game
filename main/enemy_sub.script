@@ -352,36 +352,6 @@ function update(self, dt)
             _G.enemy_posture = "SEARCHING"
         end
 
-        -- TEMP TEST: enemy continuously pings every 4 seconds so player can inspect incoming ping effects
-        self.test_ping_timer = (self.test_ping_timer or 4.0) - dt
-        if self.test_ping_timer <= 0.0 then
-            self.test_ping_timer = 4.0
-            sound.play(((_G.focus_kind or "sub") == "enemy") and "/submarine#ping_sound" or "/submarine#recv_ping_sound")
-            msg.post("/ping_sphere", "fire_ping_at", { origin = pos, source = "enemy" })
-            self.ping_datum = vmath.vector3(sub_pos.x, 0.0, sub_pos.z)
-            self.ping_lock_timer = 18.0
-            self.uncertainty = math.max(0.04, self.uncertainty * 0.45)
-            self.solution_quality = 1.0 - self.uncertainty
-            _G.ping_detected = _G.ping_detected or {}
-            _G.ping_detected["sub"] = 10.0
-            _G.ping_sources = _G.ping_sources or {}
-            _G.ping_sources["enemy"] = {
-                name = "ENEMY", x = pos.x, y = pos.y, z = pos.z, ttl = 3.8, max_ttl = 3.8,
-            }
-            _G.hull_scans = _G.hull_scans or {}
-            local wave_dir = (dist_to_sub > 0.01) and (to_sub / dist_to_sub) or vmath.vector3(0, 0, 1)
-            local srot = go.get_world_rotation("/submarine")
-            local proj_half = math.abs(vmath.dot(wave_dir, vmath.rotate(srot, vmath.vector3(0, 0, 1)))) * 152.0
-                            + math.abs(vmath.dot(wave_dir, vmath.rotate(srot, vmath.vector3(1, 0, 0)))) * 11.0
-                            + math.abs(vmath.dot(wave_dir, vmath.rotate(srot, vmath.vector3(0, 1, 0)))) * 14.0
-            _G.hull_scans["sub"] = {
-                ox = pos.x, oy = pos.y, oz = pos.z,
-                r = math.max(0.0, dist_to_sub - proj_half),
-                r_end = dist_to_sub + proj_half + 95.0,
-                speed = math.max(12.0, proj_half * 2.0) / 0.22,
-            }
-        end
-
         -- Attack sequence: when enemy has high certainty within torpedo range,
         -- emit a submarine active ping (player hears hollow_hull_ping-v2.wav), then fire torpedo
         if not _G.active_torpedo and self.fired_count < self.max_torpedoes then
