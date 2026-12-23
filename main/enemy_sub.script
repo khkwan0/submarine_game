@@ -1,0 +1,488 @@
+local quality = require("main.quality")
+
+go.property("speed", 33.756)       -- 20 kts in ft/s (1 Defold unit = 1 ft)
+go.property("inertia", 0.65)
+go.property("depth_rate", 0.55)
+go.property("turn_rate", 0.35)
+go.property("fire_range", 13500.0) -- 4,500 yd (~4.1 km) in ft
+go.property("reload_time", 28.0)   -- seconds between salvos if no torpedo active
+go.property("max_torpedoes", 24) -- full Virginia-class torpedo room load (4 tubes + reloads)
+
+local BASE_ROT = vmath.quat_rotation_y(math.pi)
+
+function init(self)
+    self.elapsed = 0.0
+    self.fire_timer = 0.0
+    self.launch_countdown = -1.0
+    self.launch_yaw = 0.0
+    self.fired_count = 0
+    self.yaw = 0.0
+    self.pitch = 0.0
+    self.plane_angle = 0.0
+    self.rudder_angle = 0.0
+    self.throttle = 0.60
+    self.current_throttle = 0.60
+
+    -- Acoustic hunting state: high uncertainty = wide search swaths, varied speed/depth & occasional noisy mistakes
+    self.wander_phase = math.random() * math.pi * 2.0
+    self.depth_phase = math.random() * math.pi * 2.0
+    self.speed_phase = math.random() * math.pi * 2.0
+    self.mistake_timer = 14.0 + math.random() * 18.0
+    self.mistake_duration = 0.0
+    self.transient_timer = 12.0 + math.random() * 14.0
+    self.transient_duration = 0.0
+    self.transient_kind = nil
+    self.wander_sign = (math.random() < 0.5) and -1.0 or 1.0
+    self.ping_lock_timer = 0.0
+    self.ping_datum = nil
+    self.uncertainty = 0.90 -- [0..1] 1 = very uncertain (search), 0 = exact lock
+    self.solution_quality = 0.10
+    self.target_depth_ft = 400.0
+    self.depth_ft = 400.0
+    _G.enemy_cavitation = 0.0
+    _G.enemy_transient = nil
+
+    self.t_vec = vmath.vector4(0, 121.92, 0, 0)
+    self.cp_vec = vmath.vector4(0, 0, 0, 0)
+    self.dl_vec = vmath.vector4(1, 1.35, 0, 0)
+    self.pw_vec = vmath.vector4(0, 0, 0, -9999.0)
+    sound.play("#machinery_sound", { gain = 0.0 })
+    sound.play("#prop_sound", { gain = 0.0 })
+
+    -- Randomize enemy spawn around the player (5.0 - 7.5 km away at any bearing) so every run requires searching
+    local spawn_ang = math.random() * math.pi * 2.0
+    local spawn_dist = 16500.0 + math.random() * 8000.0
+    local p = vmath.vector3(
+        math.cos(spawn_ang) * spawn_dist,
+        -400.0,
+        -220.0 + math.sin(spawn_ang) * spawn_dist
+    )
+    -- Start facing generally toward the player (±25 deg) so the enemy doesn't immediately whip a hard turn knuckle at spawn
+    local dx_p = 0.0 - p.x
+    local dz_p = -220.0 - p.z
+    self.yaw = math.atan2(dx_p, dz_p) + math.rad((math.random() - 0.5) * 50.0)
+    go.set_position(p)
+    _G.enemy_sub_x = p.x
+    _G.enemy_sub_y = p.y
+    _G.enemy_sub_z = p.z
+    _G.enemy_sub_heading_deg = 0.0
+    _G.enemy_sub_speed_kts = self.speed / 0.5626
+    _G.enemy_sub_depth_m = _G.depth_m or 121.92
+end
+
+function on_message(self, message_id, message, sender)
+    if message_id == hash("fire_player_torpedo") then
+        local sub_pos = go.get_world_position("/submarine")
+        local sub_rot = go.get_world_rotation("/submarine")
+        local bow_fwd = vmath.rotate(sub_rot, vmath.vector3(0.0, 0.0, -1.0))
+        local spawn_pos = sub_pos + bow_fwd * 95.0
+        local true_yaw = math.atan2(bow_fwd.x, bow_fwd.z)
+        -- Set launch globals BEFORE collectionfactory.create so torpedo init() reads the exact values!
+        _G.active_torpedo_owner = "sub"
+        _G.torp_launch_yaw = true_yaw
+        _G.torpedo_locked_target = message.target or "enemy"
+        _G.torpedo_solution_quality = math.max(0.15, _G.player_solution_quality or 0.35)
+        local ids = collectionfactory.create("#torpedo_factory", spawn_pos, vmath.quat_rotation_y(true_yaw))
+        if ids then
+            local torp_id = ids[hash("/torpedo")]
+            if not torp_id then
+                for _, id in pairs(ids) do torp_id = id; break end
+            end
+            _G.active_torpedo = torp_id
+            _G.active_torpedo_rotor = ids[hash("/torpedo_rotor")]
+            _G.active_torpedoes = _G.active_torpedoes or {}
+            table.insert(_G.active_torpedoes, { id = torp_id, owner = "sub" })
+            _G.torp_ping_enabled = true
+        end
+        return
+    end
+    if message_id == hash("player_pinged") then
+        -- Player sent an active ping: if within sonar range (~25,000 ft), drastically reduce uncertainty!
+        local my_pos = go.get_world_position()
+        local px = message.x or 0.0
+        local pz = message.z or 0.0
+        local d = math.sqrt((my_pos.x - px) ^ 2 + (my_pos.z - pz) ^ 2)
+        -- Active pings advertise the submarine at ~2x its own detection range (60,000 ft / 20,000 yd)
+        if d <= 60000.0 then
+            self.ping_datum = vmath.vector3(px, 0.0, pz)
+            self.ping_lock_timer = 26.0
+            self.uncertainty = math.min(self.uncertainty, 0.08)
+            self.solution_quality = 1.0 - self.uncertainty
+        end
+    end
+end
+
+local function fire_torpedo(self, launch_yaw)
+    if self.fired_count >= self.max_torpedoes or _G.active_torpedo then
+        return
+    end
+    local my_pos = go.get_world_position()
+    local sub_pos = go.get_world_position("/submarine")
+    local to_sub = sub_pos - my_pos
+    local true_yaw = math.atan2(to_sub.x, to_sub.z)
+    local launch_rot = vmath.quat_rotation_y(true_yaw)
+
+    -- Spawn directly at the enemy submarine's bow along its own heading
+    local bow_fwd = vmath.rotate(vmath.quat_rotation_y(self.yaw), vmath.vector3(0.0, 0.0, 1.0))
+    local spawn_pos = my_pos + bow_fwd * 95.0
+
+    -- Set launch globals BEFORE collectionfactory.create so torpedo init() reads the exact values!
+    _G.active_torpedo_owner = "enemy"
+    _G.torp_launch_yaw = true_yaw
+    _G.torpedo_solution_quality = self.solution_quality or 0.50
+    local ids = collectionfactory.create("#torpedo_factory", spawn_pos, launch_rot)
+    if ids then
+        local torp_id = ids[hash("/torpedo")]
+        if not torp_id then
+            for _, id in pairs(ids) do
+                torp_id = id
+                break
+            end
+        end
+        self.fired_count = self.fired_count + 1
+        _G.active_torpedo = torp_id
+        _G.active_torpedo_rotor = ids[hash("/torpedo_rotor")]
+        _G.active_torpedoes = _G.active_torpedoes or {}
+        table.insert(_G.active_torpedoes, { id = torp_id, owner = "enemy" })
+        _G.torp_ping_enabled = true
+    end
+end
+
+function update(self, dt)
+    if not _G.paused then
+        self.elapsed = self.elapsed + dt
+
+        local pos = go.get_position()
+        local sub_pos = go.get_world_position("/submarine")
+        local to_sub = sub_pos - pos
+        local dist_to_sub = vmath.length(to_sub)
+        local true_yaw = math.atan2(to_sub.x, to_sub.z)
+
+        -- Estimate player's radiated acoustic noise [0..1] from speed and cavitation
+        local spd_noise = math.min(1.0, math.abs(_G.current_throttle or 0.0) * 0.50)
+        local cav_noise = math.min(1.0, (_G.cavitation or 0.0) * 0.90)
+        local range_factor = math.max(0.15, 1.0 - (dist_to_sub / 27000.0))
+        local acoustic_noise = math.min(1.0, (spd_noise + cav_noise) * (0.45 + 0.55 * range_factor))
+
+        local desired_yaw
+        if self.ping_lock_timer > 0.0 then
+            -- Active ping detected: steer directly toward the player's pinged bearing
+            self.ping_lock_timer = math.max(0.0, self.ping_lock_timer - dt)
+            self.uncertainty = math.max(0.05, self.uncertainty - 0.12 * dt)
+            self.solution_quality = 1.0 - self.uncertainty
+            desired_yaw = true_yaw
+            self.throttle = 1.15 -- speed up to intercept
+            self.target_depth_ft = math.max(60.0, -sub_pos.y)
+        else
+            -- Passive hunting: player noise lowers uncertainty; running quiet lets uncertainty grow
+            local target_unc = math.max(0.12, 1.0 - acoustic_noise)
+            self.uncertainty = self.uncertainty + (target_unc - self.uncertainty) * math.min(1.0, 0.25 * dt)
+            self.solution_quality = 1.0 - self.uncertainty
+
+            -- Wide search swaths (±55 deg) when uncertainty is high, narrowing smoothly to true bearing
+            -- Leash: if enemy drifts beyond 22,000 ft (~6.7 km), steer back toward the player's general direction
+            self.wander_phase = self.wander_phase + dt * (0.09 + 0.06 * self.uncertainty)
+            local max_err_rad = math.rad(55.0) * self.uncertainty
+            if dist_to_sub > 22000.0 then
+                max_err_rad = math.min(max_err_rad, math.rad(12.0))
+            end
+            local swath = math.sin(self.wander_phase) * 0.78 + math.cos(self.wander_phase * 0.41) * 0.22
+            desired_yaw = true_yaw + self.wander_sign * max_err_rad * swath
+
+            -- Vary speed & depth during search; occasionally make a noisy cavitating mistake burst!
+            self.speed_phase = self.speed_phase + dt * 0.08
+            self.depth_phase = self.depth_phase + dt * 0.06
+            self.mistake_timer = self.mistake_timer - dt
+            if dist_to_sub > 22000.0 then
+                self.throttle = 1.10 -- close distance so the engagement stays active
+            elseif self.mistake_duration > 0.0 then
+                self.mistake_duration = self.mistake_duration - dt
+                self.throttle = 1.32 -- loud cavitation mistake so player can detect enemy!
+            elseif self.mistake_timer <= 0.0 then
+                self.mistake_duration = 5.0 + math.random() * 5.0
+                self.mistake_timer = 22.0 + math.random() * 20.0
+            else
+                local base_t = 0.55 + 0.35 * (math.sin(self.speed_phase) * 0.5 + 0.5)
+                self.throttle = base_t + (1.0 - self.uncertainty) * 0.25
+            end
+
+            local search_depth = 300.0 + 500.0 * (math.sin(self.depth_phase) * 0.5 + 0.5)
+            local player_depth = math.max(60.0, -sub_pos.y)
+            self.target_depth_ft = search_depth * self.uncertainty + player_depth * (1.0 - self.uncertainty)
+        end
+
+        -- Collision avoidance: smoothly steer away from player sub, decoys, and active torpedo
+        local avoid_vec = vmath.vector3(0.0, 0.0, 0.0)
+        local function add_avoidance(other_pos, min_dist, weight)
+            local away = pos - other_pos
+            away.y = 0.0
+            local d = vmath.length(away)
+            if d > 0.01 and d < min_dist then
+                local strength = ((min_dist - d) / min_dist) * weight
+                avoid_vec = avoid_vec + (away / d) * strength
+            end
+        end
+        add_avoidance(sub_pos, 600.0, 2.2)
+        local dlist = _G.active_decoys or {}
+        for i = 1, #dlist do
+            add_avoidance(go.get_world_position(dlist[i].id), 250.0, 1.5)
+        end
+        if _G.active_torpedo then
+            add_avoidance(go.get_world_position(_G.active_torpedo), 280.0, 1.6)
+        end
+        if vmath.length_sqr(avoid_vec) > 0.001 then
+            local goal_dir = vmath.vector3(math.sin(desired_yaw), 0.0, math.cos(desired_yaw))
+            local blend = vmath.normalize(goal_dir + avoid_vec)
+            desired_yaw = math.atan2(blend.x, blend.z)
+        end
+
+        -- Smooth hull inertia matching the player submarine
+        local t_ease = 1.0 - math.exp(-self.inertia * dt)
+        self.current_throttle = self.current_throttle + (self.throttle - self.current_throttle) * t_ease
+
+        -- Smooth rudder deflection & yaw steering matching player turn_rate & max rudder (0.45)
+        local diff = math.atan2(math.sin(desired_yaw - self.yaw), math.cos(desired_yaw - self.yaw))
+        local rudder_order = math.max(-1.0, math.min(1.0, diff * 1.8))
+        local target_rudder = rudder_order * 0.45
+        self.rudder_angle = self.rudder_angle + (target_rudder - self.rudder_angle) * math.min(1.0, 4.0 * dt)
+        go.set_rotation(vmath.quat_rotation_y(-self.rudder_angle), "/enemy_rudder_top")
+        go.set_rotation(vmath.quat_rotation_y(-self.rudder_angle), "/enemy_rudder_bottom")
+        self.yaw = self.yaw + self.rudder_angle * self.turn_rate * self.current_throttle * dt
+
+        local yaw_quat = vmath.quat_rotation_y(self.yaw)
+        -- Realistic enemy depth change & pitch toward self.target_depth_ft
+        local prev_depth_ft = self.depth_ft or 400.0
+        local max_rate_fps = 6.5 * math.max(0.25, math.abs(self.current_throttle))
+        local d_err = (self.target_depth_ft or 400.0) - prev_depth_ft
+        local d_step = math.max(-max_rate_fps * dt, math.min(max_rate_fps * dt, d_err * (1.0 - math.exp(-0.20 * dt))))
+        self.depth_ft = math.max(40.0, prev_depth_ft + d_step)
+        local d_vel = (self.depth_ft - prev_depth_ft) / math.max(dt, 0.001)
+        local des_pitch = math.max(-0.22, math.min(0.22, -d_vel * 0.03))
+        self.pitch = self.pitch + (des_pitch - self.pitch) * math.min(1.0, 0.85 * dt)
+
+        -- Articulate enemy bow and stern dive planes to match its pitch maneuvers
+        local plane_angle = math.max(-0.42, math.min(0.42, -des_pitch * 1.15))
+        self.plane_angle = self.plane_angle + (plane_angle - self.plane_angle) * math.min(1.0, 2.5 * dt)
+        go.set_rotation(vmath.quat_rotation_x(-self.plane_angle), "/enemy_bow_plane")
+        go.set_rotation(vmath.quat_rotation_x(self.plane_angle), "/enemy_stern_planes")
+
+        go.set_rotation(yaw_quat * BASE_ROT * vmath.quat_rotation_x(self.pitch))
+        local fwd = vmath.rotate(yaw_quat, vmath.vector3(0.0, 0.0, 1.0))
+        -- Cripple maximum speed to 50% when hull integrity drops below 50%
+        local dmg_spd_mult = ((_G.enemy_hull_integrity or 100.0) < 50.0) and 0.50 or 1.0
+        pos = pos + fwd * (self.speed * self.current_throttle * dmg_spd_mult * dt)
+        pos.y = -self.depth_ft
+        go.set_position(pos)
+
+        -- Compute enemy cavitation & acoustic transients (machinery clanks, knuckles, impatient search pings)
+        local enemy_pressure_atm = 1.0 + self.depth_ft / 33.07
+        local enemy_cav_onset = 0.42 * math.sqrt(enemy_pressure_atm)
+        _G.enemy_cavitation = math.max(0.0, math.min(1.0, (math.abs(self.current_throttle) - enemy_cav_onset) / 0.50))
+
+        self.transient_timer = self.transient_timer - dt
+        if self.transient_duration > 0.0 then
+            self.transient_duration = self.transient_duration - dt
+            if self.transient_duration <= 0.0 then
+                self.transient_kind = nil
+            end
+        elseif self.transient_timer <= 0.0 then
+            self.transient_timer = 18.0 + math.random() * 22.0
+            local roll = math.random()
+            if roll < 0.55 then
+                -- Machinery transient ("CLANK"): brief 3s passive spike
+                self.transient_kind = "CLANK"
+                self.transient_duration = 3.0
+            elseif roll < 0.80 and dist_to_sub <= 30000.0 then
+                -- Impatient active search ping: exposes enemy bearing & PING: ENEMY beacon
+                sound.play(((_G.focus_kind or "sub") == "enemy") and "/submarine#ping_sound" or "/submarine#recv_ping_sound")
+            msg.post("/ping_sphere", "fire_ping_at", { origin = pos, source = "enemy" })
+                _G.ping_sources = _G.ping_sources or {}
+                _G.ping_sources["enemy"] = {
+                    name = "ENEMY", x = pos.x, y = pos.y, z = pos.z, ttl = 8.0, max_ttl = 8.0,
+                }
+                _G.hull_scans = _G.hull_scans or {}
+                local wave_dir = (dist_to_sub > 0.01) and (to_sub / dist_to_sub) or vmath.vector3(0, 0, 1)
+                local srot = go.get_world_rotation("/submarine")
+                local proj_half = math.abs(vmath.dot(wave_dir, vmath.rotate(srot, vmath.vector3(0, 0, 1)))) * 152.0
+                                + math.abs(vmath.dot(wave_dir, vmath.rotate(srot, vmath.vector3(1, 0, 0)))) * 11.0
+                                + math.abs(vmath.dot(wave_dir, vmath.rotate(srot, vmath.vector3(0, 1, 0)))) * 14.0
+                _G.hull_scans["sub"] = {
+                    ox = pos.x, oy = pos.y, oz = pos.z,
+                    r = math.max(0.0, dist_to_sub - proj_half),
+                    r_end = dist_to_sub + proj_half + 95.0,
+                    speed = math.max(12.0, proj_half * 2.0) / 0.22,
+                }
+                self.ping_datum = vmath.vector3(sub_pos.x, 0.0, sub_pos.z)
+                self.ping_lock_timer = 18.0
+                self.uncertainty = math.min(self.uncertainty, 0.12)
+                self.solution_quality = 1.0 - self.uncertainty
+                self.transient_kind = "PING"
+                self.transient_duration = 2.5
+            else
+                -- Rapid depth/ballast transient
+                self.transient_kind = "BALLAST"
+                self.transient_duration = 3.5
+            end
+        end
+
+        if math.abs(self.rudder_angle) > 0.30 and math.abs(self.current_throttle) > 0.85 then
+            _G.enemy_transient = "KNUCKLE"
+        else
+            _G.enemy_transient = self.transient_kind
+        end
+
+        _G.enemy_sub_x = pos.x
+        _G.enemy_sub_y = pos.y
+        _G.enemy_sub_z = pos.z
+        _G.enemy_sub_heading_deg = (-math.deg(self.yaw)) % 360.0
+        _G.enemy_sub_speed_kts = self.current_throttle * dmg_spd_mult * 20.0
+        _G.enemy_sub_depth_m = math.max(0.0, self.depth_ft / 3.28084)
+        _G.enemy_certainty_pct = math.floor((self.solution_quality or 0.0) * 100.0 + 0.5)
+        if self.launch_countdown >= 0.0 then
+            _G.enemy_posture = "FIRING"
+        elseif self.ping_lock_timer > 0.0 then
+            _G.enemy_posture = "INTERCEPT"
+        elseif self.mistake_duration > 0.0 then
+            _G.enemy_posture = "CAVITATING"
+        elseif dist_to_sub > 22000.0 then
+            _G.enemy_posture = "CLOSING"
+        elseif (self.solution_quality or 0.0) >= 0.65 then
+            _G.enemy_posture = "HUNTING"
+        else
+            _G.enemy_posture = "SEARCHING"
+        end
+
+        -- TEMP TEST: enemy continuously pings every 4 seconds so player can inspect incoming ping effects
+        self.test_ping_timer = (self.test_ping_timer or 4.0) - dt
+        if self.test_ping_timer <= 0.0 then
+            self.test_ping_timer = 4.0
+            sound.play(((_G.focus_kind or "sub") == "enemy") and "/submarine#ping_sound" or "/submarine#recv_ping_sound")
+            msg.post("/ping_sphere", "fire_ping_at", { origin = pos, source = "enemy" })
+            self.ping_datum = vmath.vector3(sub_pos.x, 0.0, sub_pos.z)
+            self.ping_lock_timer = 18.0
+            self.uncertainty = math.max(0.04, self.uncertainty * 0.45)
+            self.solution_quality = 1.0 - self.uncertainty
+            _G.ping_detected = _G.ping_detected or {}
+            _G.ping_detected["sub"] = 10.0
+            _G.ping_sources = _G.ping_sources or {}
+            _G.ping_sources["enemy"] = {
+                name = "ENEMY", x = pos.x, y = pos.y, z = pos.z, ttl = 3.8, max_ttl = 3.8,
+            }
+            _G.hull_scans = _G.hull_scans or {}
+            local wave_dir = (dist_to_sub > 0.01) and (to_sub / dist_to_sub) or vmath.vector3(0, 0, 1)
+            local srot = go.get_world_rotation("/submarine")
+            local proj_half = math.abs(vmath.dot(wave_dir, vmath.rotate(srot, vmath.vector3(0, 0, 1)))) * 152.0
+                            + math.abs(vmath.dot(wave_dir, vmath.rotate(srot, vmath.vector3(1, 0, 0)))) * 11.0
+                            + math.abs(vmath.dot(wave_dir, vmath.rotate(srot, vmath.vector3(0, 1, 0)))) * 14.0
+            _G.hull_scans["sub"] = {
+                ox = pos.x, oy = pos.y, oz = pos.z,
+                r = math.max(0.0, dist_to_sub - proj_half),
+                r_end = dist_to_sub + proj_half + 95.0,
+                speed = math.max(12.0, proj_half * 2.0) / 0.22,
+            }
+        end
+
+        -- Attack sequence: when enemy has high certainty within torpedo range,
+        -- emit a submarine active ping (player hears hollow_hull_ping-v2.wav), then fire torpedo
+        if not _G.active_torpedo and self.fired_count < self.max_torpedoes then
+            if self.launch_countdown >= 0.0 then
+                self.launch_countdown = self.launch_countdown - dt
+                if self.launch_countdown <= 0.0 then
+                    self.launch_countdown = -1.0
+                    fire_torpedo(self, true_yaw)
+                    self.fire_timer = self.reload_time
+                end
+            else
+                if self.fire_timer > 0.0 then
+                    self.fire_timer = self.fire_timer - dt
+                elseif dist_to_sub <= self.fire_range and self.solution_quality >= 0.75 then
+                    -- Enemy confirms exact range with active submarine ping before firing
+                    sound.play(((_G.focus_kind or "sub") == "enemy") and "/submarine#ping_sound" or "/submarine#recv_ping_sound")
+            msg.post("/ping_sphere", "fire_ping_at", { origin = pos, source = "enemy" })
+                    _G.ping_sources = _G.ping_sources or {}
+                    _G.ping_sources["enemy"] = {
+                        name = "ENEMY",
+                        x = pos.x,
+                        y = pos.y,
+                        z = pos.z,
+                        ttl = 8.0,
+                        max_ttl = 8.0,
+                    }
+                    _G.hull_scans = _G.hull_scans or {}
+                    local wave_dir = (dist_to_sub > 0.01) and (to_sub / dist_to_sub) or vmath.vector3(0, 0, 1)
+                    local srot = go.get_world_rotation("/submarine")
+                    local sfwd = vmath.rotate(srot, vmath.vector3(0, 0, 1))
+                    local sright = vmath.rotate(srot, vmath.vector3(1, 0, 0))
+                    local sup = vmath.rotate(srot, vmath.vector3(0, 1, 0))
+                    local proj_half = math.abs(vmath.dot(wave_dir, sfwd)) * 152.0
+                                    + math.abs(vmath.dot(wave_dir, sright)) * 11.0
+                                    + math.abs(vmath.dot(wave_dir, sup)) * 14.0
+                    _G.hull_scans["sub"] = {
+                        ox = pos.x, oy = pos.y, oz = pos.z,
+                        r = math.max(0.0, dist_to_sub - proj_half),
+                        r_end = dist_to_sub + proj_half + 95.0,
+                        speed = math.max(12.0, proj_half * 2.0) / 0.22,
+                    }
+                    self.ping_lock_timer = math.max(self.ping_lock_timer, 15.0)
+                    self.launch_countdown = 2.2
+                end
+            end
+        end
+    end
+
+    -- Keep shader uniforms synced (lighting, caustics, Shift outline, and sonar ping flash)
+    local cp = go.get_world_position("/camera")
+    local q = quality.current()
+    local ping_k = 0.0
+    local pf = _G.ping_flash_torp or 0.0
+    if pf > 0.01 and _G.focus_kind == "torpedo" then
+        local sp = go.get_world_position()
+        local dx = sp.x - (_G.ping_origin_x or 0.0)
+        local dy = sp.y - (_G.ping_origin_y or 0.0)
+        local dz = sp.z - (_G.ping_origin_z or 0.0)
+        if (dx * dx + dy * dy + dz * dz) <= (30000.0 * 30000.0) then
+            ping_k = pf
+        end
+    end
+
+    self.t_vec.x = self.elapsed
+    self.t_vec.y = 0.0 -- Sea level = y:0 everywhere
+    self.cp_vec.x, self.cp_vec.y, self.cp_vec.z = cp.x, cp.y, cp.z
+    self.cp_vec.w = math.max(_G.show_outline or 0.0, ping_k)
+    self.dl_vec.x = _G.depth_light or 1.0
+    self.dl_vec.y = q.caustics_detail
+    local sc = _G.hull_scans and _G.hull_scans["enemy"]
+    if sc then
+        self.pw_vec.x, self.pw_vec.y, self.pw_vec.z, self.pw_vec.w = sc.ox, sc.oy, sc.oz, sc.r
+    else
+        self.pw_vec.w = -9999.0
+    end
+
+    go.set("#model", "time", self.t_vec)
+    go.set("#model", "cam_pos", self.cp_vec)
+    go.set("#model", "depth_light", self.dl_vec)
+    go.set("#model", "ping_wave", self.pw_vec)
+    for _, url in ipairs({ "/enemy_rotor#model", "/enemy_bow_plane#model", "/enemy_stern_planes#model", "/enemy_rudder_top#model", "/enemy_rudder_bottom#model" }) do
+        go.set(url, "time", self.t_vec)
+        go.set(url, "cam_pos", self.cp_vec)
+        go.set(url, "depth_light", self.dl_vec)
+        go.set(url, "ping_wave", self.pw_vec)
+    end
+    for _, url in ipairs({ "/enemy_decals#model", "/enemy_rudder_decals#model" }) do
+        go.set(url, "time", self.t_vec)
+        go.set(url, "cam_pos", self.cp_vec)
+        go.set(url, "depth_light", self.dl_vec)
+    end
+
+    -- Proximity underwater hull hum & propeller wash for the enemy submarine
+    local ep = go.get_world_position()
+    local erot = go.get_world_rotation()
+    local d_hull = vmath.length(cp - ep)
+    local prop_pos = ep + vmath.rotate(erot, vmath.vector3(0.0, 0.0, 172.0))
+    local d_prop = vmath.length(cp - prop_pos)
+    local thr = math.abs(self.current_throttle or 1.0)
+    local hull_gain = math.max(0.0, 1.0 - d_hull / 420.0) ^ 1.6 * (0.25 + 0.55 * math.min(1.0, thr)) * 0.55
+    local prop_gain = math.max(0.0, 1.0 - d_prop / 150.0) ^ 1.8 * (0.15 + 0.85 * math.min(1.35, thr) + (_G.enemy_cavitation or 0.0) * 0.45) * 0.65
+    sound.set_gain("#machinery_sound", math.min(0.85, hull_gain))
+    sound.set_gain("#prop_sound", math.min(0.95, prop_gain))
+end

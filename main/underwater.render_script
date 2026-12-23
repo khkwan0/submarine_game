@@ -3,6 +3,7 @@ function init(self)
     self.model_pred = render.predicate({"model"})
     self.water_pred = render.predicate({"water"})
     self.splash_pred = render.predicate({"splash"})
+    self.ping_pred = render.predicate({"ping"})
     self.lightshaft_pred = render.predicate({"lightshaft"})
     self.snow_pred = render.predicate({"snow"})
     self.bubble_pred = render.predicate({"bubble"})
@@ -25,8 +26,9 @@ function update(self)
     render.set_view(self.view)
     render.set_projection(self.proj)
 
-    -- Compute view-projection frustum once per frame for native engine culling
+    -- Compute view-projection frustum once per frame for native engine culling & HUD projection
     self.frustum_opts.frustum = self.proj * self.view
+    _G.cam_vp = self.frustum_opts.frustum
 
     -- 1. Underwater depth-gradient ocean dome (infinitely distant, no depth test/write)
     render.set_depth_mask(false)
@@ -73,7 +75,12 @@ function update(self)
     -- 7. Breach & water-entry spray plumes (drawn above ocean surface)
     render.draw(self.splash_pred)
 
-    -- 8. GUI
+    -- 8. Expanding active-sonar ping wavefront sphere (additive Fresnel edge)
+    render.set_blend_func(graphics.BLEND_FACTOR_ONE, graphics.BLEND_FACTOR_ONE)
+    render.draw(self.ping_pred)
+
+    -- 9. GUI
+    render.set_blend_func(graphics.BLEND_FACTOR_SRC_ALPHA, graphics.BLEND_FACTOR_ONE_MINUS_SRC_ALPHA)
     render.set_view(vmath.matrix4())
     render.set_projection(vmath.matrix4_orthographic(0, w, 0, h, -1, 1))
     render.disable_state(graphics.STATE_DEPTH_TEST)

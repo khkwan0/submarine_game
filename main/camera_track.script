@@ -12,7 +12,17 @@ local SUB_TARGET = {
     url = "/submarine",
     look_offset = vmath.vector3(0.0, 12.0, 20.0),
     default_dist = 273.0,
-    min_dist = 75.0,
+    min_dist = 45.0,
+    max_dist = 700.0,
+    zoom_step = 24.0,
+}
+
+local ENEMY_TARGET = {
+    name = "ENEMY SUB",
+    url = "/enemy_sub",
+    look_offset = vmath.vector3(0.0, 12.0, 20.0),
+    default_dist = 273.0,
+    min_dist = 45.0,
     max_dist = 700.0,
     zoom_step = 24.0,
 }
@@ -21,7 +31,7 @@ local TORPEDO_TARGET = {
     name = "MK48 TORPEDO",
     url = "/torpedo",
     look_offset = vmath.vector3(0.0, 0.0, 0.0),
-    default_dist = 8.0,
+    default_dist = 10.0,
     min_dist = 2.5,
     max_dist = 700.0,
     zoom_step = 2.0,
@@ -48,7 +58,21 @@ local function focus_submarine(self)
     self.orbiting = true
 end
 
+local function focus_enemy(self)
+    self.focus_kind = "enemy"
+    _G.focus_kind = "enemy"
+    self.focused_decoy_id = nil
+    _G.focus_name = ENEMY_TARGET.name
+    self.min_distance = ENEMY_TARGET.min_dist
+    self.max_distance = ENEMY_TARGET.max_dist
+    self.zoom_speed = ENEMY_TARGET.zoom_step
+    self.distance = ENEMY_TARGET.default_dist
+    self.mode = "chase"
+    self.orbiting = true
+end
+
 local function focus_torpedo(self)
+    if not _G.active_torpedo then return end
     self.focus_kind = "torpedo"
     _G.focus_kind = "torpedo"
     self.focused_decoy_id = nil
@@ -57,8 +81,8 @@ local function focus_torpedo(self)
     self.max_distance = TORPEDO_TARGET.max_dist
     self.zoom_speed = TORPEDO_TARGET.zoom_step
     self.distance = TORPEDO_TARGET.default_dist
-    self.yaw = math.pi + 0.45
-    self.pitch = 0.20
+    self.yaw = math.pi - math.rad(_G.torpedo_heading_deg or 0.0)
+    self.pitch = 0.30
     self.mode = "chase"
     self.orbiting = true
 end
@@ -99,12 +123,17 @@ function init(self)
     self.shake_duration = 0.0
     self.shake_intensity = 0.0
     self.last_jitter = vmath.vector3(0, 0, 0)
-    self.focus_kind = "torpedo"
+    self.focus_kind = "sub"
+    _G.focus_kind = "sub"
     self.focused_decoy_id = nil
     self.look_kind = nil
     self.look_decoy_id = nil
     _G.look_name = nil
-    focus_torpedo(self)
+    _G.focus_name = SUB_TARGET.name
+    local rel = self.chase_offset - self.sail_offset
+    self.distance = vmath.length(rel)
+    self.yaw = math.atan2(rel.x, rel.z)
+    self.pitch = math.asin(math.max(-1.0, math.min(1.0, rel.y / self.distance)))
 end
 
 function on_message(self, message_id, message, sender)
@@ -135,6 +164,86 @@ function on_message(self, message_id, message, sender)
             self.orbiting = false
             self.mode = "chase"
         end
+    elseif message_id == hash("set_look_target") then
+        local list = _G.active_decoys or {}
+        local tlist = _G.active_torpedoes or {}
+        local slot = message.slot
+        if slot == 0 then
+            self.look_kind = nil
+            self.look_decoy_id = nil
+            self.look_torpedo_id = nil
+            self.last_slot_pressed = nil
+            _G.look_name = nil
+            _G.look_kind = nil
+            _G.look_decoy_id = nil
+            _G.look_torpedo_id = nil
+        elseif slot >= 1 and slot <= 9 then
+            local live = {}
+            if not _G.sub_crushed then
+                live[#live + 1] = { kind = "sub", name = SUB_TARGET.name }
+            end
+            if not _G.enemy_destroyed then
+                live[#live + 1] = { kind = "enemy", name = ENEMY_TARGET.name }
+            end
+            for i = 1, #tlist do
+                live[#live + 1] = {
+                    kind = "torpedo",
+                    te = tlist[i],
+                    name = (#tlist > 1) and string.format("MK48 TORPEDO %d", i) or TORPEDO_TARGET.name,
+                }
+            end
+            for i = 1, #list do
+                live[#live + 1] = { kind = "decoy", entry = list[i], name = list[i].name }
+            end
+            local pick = live[slot]
+            if pick then
+                local same_key = (self.last_slot_pressed == slot)
+                self.last_slot_pressed = slot
+                self.look_kind = pick.kind
+                self.look_decoy_id = pick.entry and pick.entry.id or nil
+                if pick.kind == "torpedo" and pick.te then
+                    self.look_torpedo_id = pick.te.id
+                else
+                    self.look_torpedo_id = nil
+                end
+                _G.look_name = pick.name
+                _G.look_kind = self.look_kind
+                _G.look_decoy_id = self.look_decoy_id
+                _G.look_torpedo_id = self.look_torpedo_id
+                if same_key then
+                    -- Second consecutive press on the same hotkey focuses the camera on that entity
+                    self.last_slot_pressed = nil
+                    if pick.kind == "sub" then
+                        focus_submarine(self)
+                    elseif pick.kind == "enemy" then
+                        focus_enemy(self)
+                    elseif pick.kind == "torpedo" and pick.te then
+                        self.focused_torpedo_id = pick.te.id
+                        _G.active_torpedo = pick.te.id
+                        _G.active_torpedo_owner = pick.te.owner
+                        focus_torpedo(self)
+                    elseif pick.kind == "decoy" and pick.entry then
+                        focus_decoy_entry(self, pick.entry)
+                    end
+                end
+            end
+        end
+    elseif message_id == hash("focus_selected_target") then
+        if self.look_kind == "sub" then
+            focus_submarine(self)
+        elseif self.look_kind == "enemy" then
+            focus_enemy(self)
+        elseif self.look_kind == "torpedo" and _G.active_torpedo then
+            focus_torpedo(self)
+        elseif self.look_kind == "decoy" and self.look_decoy_id then
+            local idx = find_decoy_index(self.look_decoy_id)
+            if idx then
+                focus_decoy_entry(self, _G.active_decoys[idx])
+            end
+        end
+        self.look_kind = nil
+        self.look_decoy_id = nil
+        _G.look_name = nil
     elseif message_id == hash("shake") then
         self.shake_intensity = message.intensity or 3.0
         self.shake_duration = message.duration or 0.8
@@ -169,7 +278,9 @@ function on_input(self, action_id, action)
     elseif action_id == hash("focus_selected") and action.pressed then
         if self.look_kind == "sub" then
             focus_submarine(self)
-        elseif self.look_kind == "torpedo" then
+        elseif self.look_kind == "enemy" then
+            focus_enemy(self)
+        elseif self.look_kind == "torpedo" and _G.active_torpedo then
             focus_torpedo(self)
         elseif self.look_kind == "decoy" and self.look_decoy_id then
             local idx = find_decoy_index(self.look_decoy_id)
@@ -182,47 +293,67 @@ function on_input(self, action_id, action)
         _G.look_name = nil
         return true
     elseif action.pressed then
-        local list = _G.active_decoys or {}
-        if action_id == hash("target_1") then
-            self.look_kind = "sub"
-            self.look_decoy_id = nil
-            _G.look_name = SUB_TARGET.name
-            return true
-        elseif action_id == hash("target_2") then
-            self.look_kind = "torpedo"
-            self.look_decoy_id = nil
-            _G.look_name = TORPEDO_TARGET.name
-            return true
-        end
-        for n = 3, 9 do
+        for n = 1, 9 do
             if action_id == hash("target_" .. tostring(n)) then
-                local entry = list[n - 2]
-                if entry then
-                    self.look_kind = "decoy"
-                    self.look_decoy_id = entry.id
-                    _G.look_name = entry.name
-                end
+                msg.post(".", "set_look_target", { slot = n })
                 return true
             end
         end
     end
     if action_id == hash("next_target") and action.pressed then
         local list = _G.active_decoys or {}
-        if self.focus_kind == "torpedo" then
-            focus_submarine(self)
-        elseif self.focus_kind == "sub" then
-            if #list > 0 then
+        local tlist = _G.active_torpedoes or {}
+        if self.focus_kind == "sub" then
+            focus_enemy(self)
+        elseif self.focus_kind == "enemy" then
+            if #tlist > 0 then
+                _G.active_torpedo = tlist[1].id
+                _G.active_torpedo_owner = tlist[1].owner
+                self.focused_torpedo_id = tlist[1].id
+                focus_torpedo(self)
+            elseif #list > 0 then
                 focus_decoy_entry(self, list[1])
             else
+                focus_submarine(self)
+            end
+        elseif self.focus_kind == "torpedo" then
+            local t_idx = nil
+            local cur_id = self.focused_torpedo_id or _G.active_torpedo
+            for i = 1, #tlist do
+                if tlist[i].id == cur_id then t_idx = i; break end
+            end
+            if t_idx and t_idx < #tlist then
+                local nxt = tlist[t_idx + 1]
+                _G.active_torpedo = nxt.id
+                _G.active_torpedo_owner = nxt.owner
+                self.focused_torpedo_id = nxt.id
                 focus_torpedo(self)
+            elseif #list > 0 then
+                focus_decoy_entry(self, list[1])
+            else
+                focus_submarine(self)
             end
         else
             local idx = find_decoy_index(self.focused_decoy_id)
             if idx and idx < #list then
                 focus_decoy_entry(self, list[idx + 1])
             else
-                focus_torpedo(self)
+                focus_submarine(self)
             end
+        end
+        -- Snap camera to default behind-and-above angle on the newly focused entity
+        if self.focus_kind == "sub" then
+            self.yaw = math.pi - math.rad(_G.heading_deg or 0.0)
+            self.pitch = 0.28
+        elseif self.focus_kind == "enemy" then
+            self.yaw = math.pi - math.rad(_G.enemy_sub_heading_deg or 0.0)
+            self.pitch = 0.28
+        elseif self.focus_kind == "torpedo" then
+            self.yaw = math.pi - math.rad(_G.torpedo_heading_deg or 0.0)
+            self.pitch = 0.36
+        else
+            self.yaw = math.pi
+            self.pitch = 0.38
         end
         return true
     elseif action_id == hash("touch") then
@@ -252,9 +383,42 @@ function update(self, dt)
     self.last_jitter = vmath.vector3(0, 0, 0)
     local look_offset = SUB_TARGET.look_offset
     local target_url = SUB_TARGET.url
-    if self.focus_kind == "torpedo" then
-        look_offset = TORPEDO_TARGET.look_offset
-        target_url = TORPEDO_TARGET.url
+    if self.focus_kind == "enemy" then
+        if _G.enemy_destroyed then
+            if (_G.last_impact_linger or 0.0) > 0.0 and _G.last_impact_pos then
+                _G.last_impact_linger = math.max(0.0, _G.last_impact_linger - dt)
+                target_url = nil
+                look_offset = vmath.vector3(0, 0, 0)
+            else
+                focus_submarine(self)
+                look_offset = SUB_TARGET.look_offset
+                target_url = SUB_TARGET.url
+            end
+        else
+            look_offset = ENEMY_TARGET.look_offset
+            target_url = ENEMY_TARGET.url
+        end
+    elseif self.focus_kind == "torpedo" then
+        local ft_id = self.focused_torpedo_id or _G.active_torpedo
+        local ft_alive = false
+        if ft_id and _G.active_torpedoes then
+            for i = 1, #_G.active_torpedoes do
+                if _G.active_torpedoes[i].id == ft_id then ft_alive = true; break end
+            end
+        end
+        if not ft_alive then
+            if (_G.last_impact_linger or 0.0) > 0.0 and _G.last_impact_pos then
+                _G.last_impact_linger = math.max(0.0, _G.last_impact_linger - dt)
+                target_url = nil
+                look_offset = vmath.vector3(0, 0, 0)
+            else
+                self.focused_torpedo_id = nil
+                focus_submarine(self)
+            end
+        else
+            look_offset = TORPEDO_TARGET.look_offset
+            target_url = ft_id
+        end
     elseif self.focus_kind == "decoy" then
         local idx = find_decoy_index(self.focused_decoy_id)
         if not idx then
@@ -264,7 +428,7 @@ function update(self, dt)
             target_url = self.focused_decoy_id
         end
     end
-    local target_pos = go.get_world_position(target_url)
+    local target_pos = target_url and go.get_world_position(target_url) or (_G.last_impact_pos or go.get_world_position(SUB_TARGET.url))
     local look_target = target_pos
 
     if self.mode == "chase" then
@@ -295,14 +459,61 @@ function update(self, dt)
         local lerp_rate = self.orbiting and 10.0 or self.follow_lerp
         local t = math.min(1.0, lerp_rate * dt)
         cam_pos = vmath.lerp(t, cam_pos, desired_pos)
+
+        -- Cylindrical hull + sail collision in submarine local space so camera glides around the model
+        if self.focus_kind == "sub" or self.focus_kind == "enemy" then
+            local sub_rot = go.get_world_rotation(target_url)
+            local inv_rot = vmath.conj(sub_rot)
+            local local_p = vmath.rotate(inv_rot, cam_pos - target_pos)
+            -- Submarine axis runs along local Z: bow ~ -162, stern shroud ~ +155
+            local z_min, z_max = -162.0, 155.0
+            local z_clamped = math.max(z_min, math.min(z_max, local_p.z))
+            local hull_r = 26.0
+            local dz = local_p.z - z_clamped
+            local radial = math.sqrt(local_p.x * local_p.x + local_p.y * local_p.y)
+            local dist_to_axis = math.sqrt(radial * radial + dz * dz)
+            if dist_to_axis < hull_r then
+                if radial > 0.001 then
+                    local push = math.sqrt(math.max(0.0, hull_r * hull_r - dz * dz))
+                    local scale = push / radial
+                    local_p.x = local_p.x * scale
+                    local_p.y = local_p.y * scale
+                else
+                    local_p.y = hull_r
+                end
+                cam_pos = target_pos + vmath.rotate(sub_rot, local_p)
+            end
+        end
+
         go.set_position(cam_pos)
     end
 
     -- Override look-at target if a secondary target is selected with 1-9
     if self.look_kind == "sub" then
         look_target = go.get_world_position(SUB_TARGET.url) + SUB_TARGET.look_offset
+    elseif self.look_kind == "enemy" then
+        if not _G.enemy_destroyed then
+            look_target = go.get_world_position(ENEMY_TARGET.url) + ENEMY_TARGET.look_offset
+        else
+            self.look_kind = nil
+            _G.look_kind = nil
+            _G.look_name = nil
+        end
     elseif self.look_kind == "torpedo" then
-        look_target = go.get_world_position(TORPEDO_TARGET.url) + TORPEDO_TARGET.look_offset
+        local lt_id = self.look_torpedo_id or _G.active_torpedo
+        local lt_alive = false
+        if lt_id and _G.active_torpedoes then
+            for i = 1, #_G.active_torpedoes do
+                if _G.active_torpedoes[i].id == lt_id then lt_alive = true; break end
+            end
+        end
+        if lt_alive then
+            look_target = go.get_world_position(lt_id) + TORPEDO_TARGET.look_offset
+        else
+            self.look_kind = nil
+            self.look_torpedo_id = nil
+            _G.look_name = nil
+        end
     elseif self.look_kind == "decoy" and self.look_decoy_id then
         local idx = find_decoy_index(self.look_decoy_id)
         if idx then

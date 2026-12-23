@@ -10,6 +10,7 @@ uniform highp vec4 ambient_light;
 uniform highp vec4 time;
 uniform highp vec4 cam_pos;
 uniform highp vec4 depth_light; // x: sunlight multiplier, y: caustics detail [0..1.35]
+uniform highp vec4 ping_wave;   // xyz: ping origin, w: current dramatic scan radius (<0 = off)
 
 highp float caustic_pattern(highp vec2 p, highp float t, highp float detail)
 {
@@ -70,8 +71,8 @@ void main()
         final_color = hull_base * (air_amb + air_diff) + vec3(1.0, 0.97, 0.90) * air_spec;
     } else if (cam_pos.y >= surface_y) {
         // Above-water camera viewing underwater object:
-        // Completely obfuscate any underwater object beyond 40 meters (43.74 yd)
-        if (dist_raw > 43.74 && cam_pos.w < 0.5) {
+        // Completely obfuscate any underwater object beyond 40 meters (131.23 ft)
+        if (dist_raw > 131.23 && cam_pos.w < 0.5) {
             discard;
         }
 
@@ -92,9 +93,26 @@ void main()
         final_color = final_color * vec3(0.45, 0.85, 0.96) * shimmer
                     + vec3(0.10, 0.42, 0.56) * refr_c * 0.55;
 
-        // Smooth fade into deep water color approaching the 40m cutoff so water_surface blends cleanly
-        highp float fade40 = smoothstep(14.0, 43.74, dist_raw);
+        // Smooth fade into deep water color approaching the 40m (131.23 ft) cutoff
+        highp float fade40 = smoothstep(40.0, 131.23, dist_raw);
         final_color = mix(final_color, vec3(0.015, 0.095, 0.165), fade40);
+    }
+
+    // Dramatic 3D spherical sonar wavefront intersection slicing across the hull
+    if (ping_wave.w > 0.0) {
+        highp float d_wave = length(var_world_pos - ping_wave.xyz);
+        highp float delta = ping_wave.w - d_wave; // 0 right at the wavefront intersection
+        // Razor-sharp incandescent leading ring wrapping around the 3D hull geometry
+        highp float lead_ring = exp(-(delta * delta) / 28.0);
+        // Trailing acoustic scan wake + fine harmonic ripples behind the leading edge
+        highp float trail = 0.0;
+        if (delta > 0.0 && delta < 95.0) {
+            highp float fres = pow(clamp(1.0 - max(dot(N, V), 0.0), 0.0, 1.0), 1.8);
+            highp float ripple = 0.60 + 0.40 * sin(delta * 0.85);
+            trail = exp(-delta * 0.038) * (0.28 + 0.72 * fres) * ripple;
+        }
+        highp vec3 wave_col = mix(vec3(0.12, 0.85, 0.96), vec3(0.82, 1.0, 0.98), lead_ring);
+        final_color += wave_col * (lead_ring * 1.65 + trail * 0.75);
     }
 
     // Tactical Fresnel outline highlight when holding Shift or lit by a torpedo sonar ping (cam_pos.w in 0..1)

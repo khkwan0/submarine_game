@@ -4,8 +4,10 @@ go.property("max_bubbles", 90)
 go.property("prop_offset_z", -2.85)
 go.property("prop_radius", 0.22)
 go.property("spawn_rate", 65.0)
--- 65 knots at 1 Defold unit = 1 yard (20 kts = 11.252 yd/s => 65 kts = 36.569 yd/s)
-go.property("speed", 36.569)
+-- 65 knots at 1 Defold unit = 1 ft (1 kt = 1.68781 ft/s => 65 kts = 109.708 ft/s)
+go.property("speed", 109.708)
+-- Realistic high-speed Mk 48 fuel range (12,000 yd = 36,000 ft)
+go.property("max_range_yd", 36000.0)
 
 function init(self)
     self.active = {}
@@ -13,7 +15,15 @@ function init(self)
     self.spawn_accum = 0.0
     self.vortex_angle = 0.0
     self.elapsed = 0.0
-    self.yaw = 0.0
+    self.dist_traveled = 0.0
+    self.yaw = _G.torp_launch_yaw or 0.0
+    self.owner = _G.active_torpedo_owner or "enemy"
+    self.locked_target_key = _G.torpedo_locked_target or "enemy"
+    self.solution_quality = math.max(0.10, math.min(1.0, _G.torpedo_solution_quality or 0.80))
+    self.turn_elapsed = 0.0
+    self.perturbed = false
+    self.perturb_yaw_offset = 0.0
+    self.perturb_pitch_offset = 0.0
     self.pitch = 0.0
     self.cmd_pitch = 0.0
     self.cmd_yaw = 0.0
@@ -22,9 +32,81 @@ function init(self)
     self.airborne = false
     self.settling = false
     self.settle_vy = 0.0
-    self.t_vec = vmath.vector4(0, 0, 0, 0)
+    self.t_vec = vmath.vector4(0, 121.92, 0, 0)
     self.cp_vec = vmath.vector4(0, 0, 0, 0)
     self.dl_vec = vmath.vector4(1, 1.35, 0, 0)
+    self.pw_vec = vmath.vector4(0, 0, 0, -9999.0)
+    _G.torpedo_ping_interval = 1.0
+    _G.torpedo_lock_name = "SEARCHING"
+    sound.play("#drive_sound", { gain = 0.0 })
+end
+
+local function cleanup_and_delete(self)
+    sound.stop("#drive_sound")
+    pcall(sound.stop, "#ping_sound")
+    for i = #self.active, 1, -1 do
+        go.delete(self.active[i].id)
+    end
+    for i = #self.free, 1, -1 do
+        go.delete(self.free[i].id)
+    end
+    self.active = {}
+    self.free = {}
+    local my_id = go.get_id()
+    if _G.torpedo_positions then _G.torpedo_positions[my_id] = nil end
+    if _G.active_torpedoes then
+        for i = #_G.active_torpedoes, 1, -1 do
+            if _G.active_torpedoes[i].id == my_id then
+                table.remove(_G.active_torpedoes, i)
+            end
+        end
+    end
+    if _G.active_torpedo == go.get_id() then
+        local last_t = _G.active_torpedoes and _G.active_torpedoes[#_G.active_torpedoes]
+        _G.active_torpedo = last_t and last_t.id or nil
+        _G.active_torpedo_owner = last_t and last_t.owner or nil
+        if not last_t then _G.active_torpedo_rotor = nil end
+    end
+    _G.torpedo_lock_name = nil
+    _G.torpedo_ping_interval = 1.0
+    go.delete(true)
+end
+
+local function hits_hull(torp_pos, target_id, half_w, half_h, half_l)
+    local t_pos = go.get_world_position(target_id)
+    local t_rot = go.get_world_rotation(target_id)
+    local inv_rot = vmath.conj(t_rot)
+    local lp = vmath.rotate(inv_rot, torp_pos - t_pos)
+    return math.abs(lp.x) <= half_w and math.abs(lp.y) <= half_h and math.abs(lp.z) <= half_l
+end
+
+local function detonate(self, target_kind, hit_pos)
+    _G.last_impact_pos = vmath.vector3(hit_pos.x, hit_pos.y, hit_pos.z)
+    _G.last_impact_linger = 3.5
+    msg.post("/camera", "shake", { intensity = 8.5, duration = 1.6 })
+    msg.post("/splash_fx", "splash", {
+        pos = hit_pos,
+        size = 4.5,
+        speed = 85.0,
+        kind = "breach",
+    })
+    local dmg = 70.0 + math.random() * 60.0 -- 70% to 130% damage
+    if target_kind == "enemy" then
+        _G.enemy_hull_integrity = math.max(0.0, (_G.enemy_hull_integrity or 100.0) - dmg)
+        if _G.enemy_hull_integrity <= 0.0 then
+            _G.enemy_destroyed = true
+            _G.enemy_sub_x = nil
+            _G.enemy_sub_y = nil
+            _G.enemy_sub_z = nil
+            go.delete("/enemy_sub", true)
+        end
+    elseif target_kind == "sub" then
+        _G.hull_integrity = math.max(0.0, (_G.hull_integrity or 100.0) - dmg)
+        if _G.hull_integrity <= 0.0 then
+            _G.sub_crushed = true
+        end
+    end
+    cleanup_and_delete(self)
 end
 
 local function acquire_bubble(self, world_pos, size)
@@ -65,13 +147,176 @@ end
 function update(self, dt)
     if not _G.paused then
         self.elapsed = self.elapsed + dt
+        self.dist_traveled = self.dist_traveled + self.speed * dt
+        if self.dist_traveled >= self.max_range_yd then
+            cleanup_and_delete(self)
+            return
+        end
+
         local prev_yaw = self.yaw
         local p_ord = 0.0
         local r_ord = 0.0
+        local manual = false
         if (_G.focus_kind or "sub") == "torpedo" and not self.airborne then
             p_ord = _G.plane_order or 0.0
             r_ord = _G.rudder_order or 0.0
+            if math.abs(p_ord) > 0.05 or math.abs(r_ord) > 0.05 then
+                manual = true
+            end
         end
+
+        local cur_pos = go.get_position()
+
+        -- Oriented hull collision checks against all submarines (works in manual/auto and along full hull length)
+        if self.dist_traveled >= 160.0 then
+            if _G.enemy_sub_x and hits_hull(cur_pos, "/enemy_sub", 18.0, 20.0, 156.0) then
+                detonate(self, "enemy", cur_pos)
+                return
+            end
+            if hits_hull(cur_pos, "/submarine", 18.0, 20.0, 156.0) then
+                detonate(self, "sub", cur_pos)
+                return
+            end
+        end
+
+        -- Autonomous active-sonar homing + decoy seduction after clearing 100 yd (300 ft) from launch
+        if not manual and not self.airborne and self.dist_traveled >= 300.0 then
+            local yaw_q0 = vmath.quat_rotation_y(self.yaw)
+            local fwd0 = vmath.rotate(yaw_q0, vmath.vector3(0.0, 0.0, 1.0))
+            local best_score = 0.0
+            local best_pos = nil
+            local best_dist = 99999.0
+            local best_kind = nil
+            local best_decoy_idx = nil
+
+            if self.owner == "sub" then
+                -- Player-fired torpedo: turn directly onto locked target, hold 2s, then apply perturbation
+                local lk = self.locked_target_key
+                local target_pos = nil
+                local target_name = "LOCKED"
+                if lk == "enemy" and _G.enemy_sub_x then
+                    target_pos = go.get_world_position("/enemy_sub")
+                    target_name = "ENEMY SUB"
+                elseif lk == "sub" then
+                    target_pos = go.get_world_position("/submarine")
+                    target_name = "SUBMARINE"
+                elseif lk and _G.decoy_positions and _G.decoy_positions[lk] then
+                    local dp = _G.decoy_positions[lk]
+                    target_pos = vmath.vector3(dp.x, dp.y, dp.z)
+                    target_name = "DECOY"
+                end
+                if target_pos then
+                    local to_t = target_pos - cur_pos
+                    local t_dist = vmath.length(to_t)
+                    if not self.perturbed then
+                        -- Turn directly toward the locked target until aligned, then count 2s before perturbing
+                        best_pos = target_pos
+                        best_dist = t_dist
+                        best_kind = target_name
+                        local des_y = math.atan2(to_t.x, to_t.z)
+                        local yerr = math.abs(math.atan2(math.sin(des_y - self.yaw), math.cos(des_y - self.yaw)))
+                        if yerr < math.rad(8.0) then
+                            self.turn_elapsed = self.turn_elapsed + dt
+                            if self.turn_elapsed >= 2.0 then
+                                self.perturbed = true
+                                local err_factor = 1.0 - self.solution_quality
+                                self.perturb_yaw_offset = math.rad((math.random() - 0.5) * 2.0 * (err_factor * 28.0))
+                                self.perturb_pitch_offset = math.rad((math.random() - 0.5) * 2.0 * (err_factor * 10.0))
+                                self.yaw = self.yaw + self.perturb_yaw_offset
+                                self.pitch = math.max(-0.85, math.min(0.85, self.pitch + self.perturb_pitch_offset))
+                            end
+                        end
+                    else
+                        -- Post-perturbation: only reacquire if target is inside the solution-scaled seeker cone & range
+                        local acquire_dot = 0.90 - 0.55 * self.solution_quality
+                        local max_seek_range = 1800.0 + 6200.0 * self.solution_quality
+                        if t_dist < max_seek_range then
+                            local dir = to_t / math.max(t_dist, 0.001)
+                            if vmath.dot(dir, fwd0) > acquire_dot then
+                                best_pos = target_pos
+                                best_dist = t_dist
+                                best_kind = target_name
+                            end
+                        end
+                    end
+                end
+            else
+                -- Evaluate active decoys (loud acoustic noisemakers designed to seduce the seeker)
+                local dlist = _G.active_decoys or {}
+                for idx = 1, #dlist do
+                    local dp = go.get_world_position(dlist[idx].id)
+                    local to_d = dp - cur_pos
+                    local dist = vmath.length(to_d)
+                    if dist < 14.0 then
+                        -- Torpedo detonates on the decoy!
+                        local d_id = dlist[idx].id
+                        table.remove(dlist, idx)
+                        go.delete(d_id, true)
+                        cleanup_and_delete(self)
+                        return
+                    elseif dist < 8400.0 then
+                        local dir = to_d / math.max(dist, 0.001)
+                        if vmath.dot(dir, fwd0) > 0.30 then
+                            local score = 2.6 / (dist + 100.0)
+                            if score > best_score then
+                                best_score = score
+                                best_pos = dp
+                                best_dist = dist
+                                best_kind = "DECOY"
+                                best_decoy_idx = idx
+                            end
+                        end
+                    end
+                end
+
+                -- Evaluate player submarine (solution quality controls seeker acquisition cone & homing accuracy)
+                local sp = go.get_world_position("/submarine")
+                local to_s = sp - cur_pos
+                local s_dist = vmath.length(to_s)
+                local acquire_dot = 0.65 - 0.45 * self.solution_quality -- 0.20 (full solution) to 0.58 (poor solution)
+                local max_seek_range = 3200.0 + 6200.0 * self.solution_quality
+                if s_dist < 24.0 then
+                    detonate(self, "sub", sp)
+                    return
+                elseif s_dist < max_seek_range then
+                    local dir = to_s / math.max(s_dist, 0.001)
+                    if vmath.dot(dir, fwd0) > acquire_dot then
+                        local sub_noise = 0.55 + math.abs(_G.current_throttle or 1.0) * 0.65 + (_G.cavitation or 0.0) * 1.25
+                        local score = sub_noise / (s_dist + 100.0)
+                        if score > best_score then
+                            best_score = score
+                            best_pos = sp
+                            best_dist = s_dist
+                            best_kind = "SUBMARINE"
+                        end
+                    end
+                end
+            end
+
+            if best_pos then
+                _G.torpedo_lock_name = best_kind
+                -- Accelerate ping rate in terminal homing (< 840 ft / 280 yd)
+                if best_dist < 840.0 then
+                    _G.torpedo_ping_interval = math.max(0.28, 0.28 + 0.72 * (best_dist / 840.0))
+                else
+                    _G.torpedo_ping_interval = 1.0
+                end
+                local to_t = best_pos - cur_pos
+                local des_yaw = math.atan2(to_t.x, to_t.z)
+                local yaw_err = math.atan2(math.sin(des_yaw - self.yaw), math.cos(des_yaw - self.yaw))
+                local max_r = (not self.perturbed) and 1.0 or 0.62
+                r_ord = math.max(-max_r, math.min(max_r, yaw_err * 1.8))
+
+                local horiz_d = math.max(1.0, math.sqrt(to_t.x * to_t.x + to_t.z * to_t.z))
+                local des_pitch = math.atan2(to_t.y, horiz_d)
+                local pitch_err = des_pitch - self.pitch
+                p_ord = math.max(-0.55, math.min(0.55, pitch_err * 1.5))
+            else
+                _G.torpedo_lock_name = "SEARCHING"
+                _G.torpedo_ping_interval = 1.0
+            end
+        end
+
         local ease = 1.0 - math.exp(-3.2 * dt)
         self.cmd_pitch = self.cmd_pitch + (p_ord - self.cmd_pitch) * ease
         self.cmd_yaw = self.cmd_yaw + (r_ord - self.cmd_yaw) * ease
@@ -83,8 +328,7 @@ function update(self, dt)
             self.yaw = self.yaw + self.cmd_yaw * 0.95 * dt
         end
 
-        local cur_pos = go.get_position()
-        local surface_y = _G.depth_m or 45.0
+        local surface_y = 0.0 -- Sea level = y:0 everywhere
         local skim_y = surface_y - 1.1
         local yaw_quat = vmath.quat_rotation_y(self.yaw)
         local horiz_fwd = vmath.rotate(yaw_quat, vmath.vector3(0.0, 0.0, 1.0))
@@ -154,14 +398,18 @@ function update(self, dt)
         local rot = yaw_quat * vmath.quat_rotation_x(-self.pitch)
         go.set_rotation(rot)
         go.set_position(cur_pos)
-        -- Expose torpedo telemetry for HUD when focused
-        _G.torpedo_x = cur_pos.x
-        _G.torpedo_y = cur_pos.y
-        _G.torpedo_z = cur_pos.z
-        _G.torpedo_depth_m = math.max(0.0, surface_y - cur_pos.y)
-        _G.torpedo_speed_kts = self.speed / 0.5626
-        _G.torpedo_heading_deg = (-math.deg(self.yaw)) % 360.0
-        _G.torpedo_turn_rate_dps = -math.deg((self.yaw - prev_yaw) / math.max(dt, 0.001))
+        -- Expose torpedo telemetry for HUD when focused (and per-torpedo position for multi-torpedo look-at dots)
+        _G.torpedo_positions = _G.torpedo_positions or {}
+        _G.torpedo_positions[go.get_id()] = { x = cur_pos.x, y = cur_pos.y, z = cur_pos.z, owner = self.owner }
+        if _G.active_torpedo == go.get_id() then
+            _G.torpedo_x = cur_pos.x
+            _G.torpedo_y = cur_pos.y
+            _G.torpedo_z = cur_pos.z
+            _G.torpedo_depth_m = math.max(0.0, -cur_pos.y / 3.28084)
+            _G.torpedo_speed_kts = self.speed / 1.68781
+            _G.torpedo_heading_deg = (-math.deg(self.yaw)) % 360.0
+            _G.torpedo_turn_rate_dps = -math.deg((self.yaw - prev_yaw) / math.max(dt, 0.001))
+        end
         self.vortex_angle = self.vortex_angle + 36.0 * dt
         self.spawn_accum = self.spawn_accum + self.spawn_rate * dt
 
@@ -222,15 +470,32 @@ function update(self, dt)
     local cp = go.get_world_position("/camera")
     local q = quality.current()
     self.t_vec.x = self.elapsed
-    self.t_vec.y = _G.depth_m or 45.0
+    self.t_vec.y = 0.0 -- Sea level = y:0 everywhere
     self.cp_vec.x, self.cp_vec.y, self.cp_vec.z = cp.x, cp.y, cp.z
     self.cp_vec.w = _G.show_outline or 0.0
     self.dl_vec.x = _G.depth_light or 1.0
     self.dl_vec.y = q.caustics_detail
+    local sc = _G.hull_scans and _G.hull_scans["torpedo"]
+    if sc then
+        self.pw_vec.x, self.pw_vec.y, self.pw_vec.z, self.pw_vec.w = sc.ox, sc.oy, sc.oz, sc.r
+    else
+        self.pw_vec.w = -9999.0
+    end
     go.set("#model", "time", self.t_vec)
     go.set("#model", "cam_pos", self.cp_vec)
     go.set("#model", "depth_light", self.dl_vec)
-    go.set("/torpedo_rotor#model", "time", self.t_vec)
-    go.set("/torpedo_rotor#model", "cam_pos", self.cp_vec)
-    go.set("/torpedo_rotor#model", "depth_light", self.dl_vec)
+    go.set("#model", "ping_wave", self.pw_vec)
+    if _G.active_torpedo_rotor then
+        local r_url = msg.url(nil, _G.active_torpedo_rotor, "model")
+        go.set(r_url, "time", self.t_vec)
+        go.set(r_url, "cam_pos", self.cp_vec)
+        go.set(r_url, "depth_light", self.dl_vec)
+        go.set(r_url, "ping_wave", self.pw_vec)
+    end
+
+    -- Proximity torpedo pump-jet drive sound
+    local tp = go.get_world_position()
+    local d_torp = vmath.length(cp - tp)
+    local torp_gain = math.max(0.0, 1.0 - d_torp / 240.0) ^ 1.5 * 0.72
+    sound.set_gain("#drive_sound", torp_gain)
 end

@@ -27,8 +27,8 @@ void main()
             highp float disc = smoothstep(0.9985, 0.9996, sun_dot) * 2.2;
             col += vec3(1.0, 0.94, 0.82) * (halo + disc);
         } else {
-            // Smooth backdrop behind the 3D ocean surface plane (no sharp horizon seam)
-            col = mix(sky_horizon, deep_sea, smoothstep(0.0, 0.22, -up));
+            // Exact horizon haze color behind the 3D ocean disc so the sea blends seamlessly into the sky
+            col = mix(sky_horizon, vec3(0.46, 0.66, 0.78), smoothstep(0.0, 0.35, -up));
         }
         gl_FragColor = vec4(col, 1.0);
         return;

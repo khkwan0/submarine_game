@@ -18,7 +18,7 @@ function update(self, dt)
     end
 
     local cp = go.get_world_position("/camera")
-    local surface_y = _G.depth_m or 45.0
+    local surface_y = 0.0 -- Sea level = y:0 everywhere
     _G.cam_above_water = (cp.y >= surface_y)
 
     -- Keep ocean surface centered horizontally around the camera at exact world surface_y

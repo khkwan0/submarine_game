@@ -16,51 +16,51 @@ highp vec3 ocean_waves(highp vec2 p, highp float t, highp float detail, highp fl
     highp float h = 0.0;
     highp vec2 g = vec2(0.0);
 
-    // Wave 1: primary ocean swell
+    // Wave 1: primary ocean swell (scaled for 1 Defold unit = 1 ft)
     highp vec2 d1 = normalize(vec2(0.86, 0.51));
-    highp float ph1 = dot(p, d1) * 0.145 + t * 1.15;
+    highp float ph1 = dot(p, d1) * 0.048 + t * 1.05;
     highp float s1 = sin(ph1);
     highp float c1 = cos(ph1);
-    h += s1 * 0.42;
-    g += d1 * (c1 * 0.145 * 0.42);
+    h += s1 * 0.48;
+    g += d1 * (c1 * 0.048 * 0.48 * 2.2);
 
     // Wave 2: cross swell
     highp vec2 d2 = normalize(vec2(-0.42, 0.91));
-    highp float ph2 = dot(p, d2) * 0.23 - t * 1.45;
+    highp float ph2 = dot(p, d2) * 0.078 - t * 1.35;
     highp float s2 = sin(ph2);
     highp float c2 = cos(ph2);
-    h += s2 * 0.28;
-    g += d2 * (c2 * 0.23 * 0.28);
+    h += s2 * 0.32;
+    g += d2 * (c2 * 0.078 * 0.32 * 2.2);
 
-    // Wave 3: mid chop (domain-warped slightly by swell for organic look)
-    highp vec2 pw = p + g * 3.5;
+    // Wave 3: mid chop (domain-warped by swells for organic ocean surface)
+    highp vec2 pw = p + g * 12.0;
     highp vec2 d3 = normalize(vec2(0.32, -0.95));
-    highp float ph3 = dot(pw, d3) * 0.46 + t * 2.15;
-    highp float a3 = 0.15 * dist_atten;
+    highp float ph3 = dot(pw, d3) * 0.16 + t * 2.0;
+    highp float a3 = 0.16 * dist_atten;
     h += sin(ph3) * a3;
-    g += d3 * (cos(ph3) * 0.46 * a3);
+    g += d3 * (cos(ph3) * 0.16 * a3 * 2.0);
 
-    // Wave 4: steep secondary wind wave
+    // Wave 4: secondary wind chop
     highp vec2 d4 = normalize(vec2(-0.88, -0.47));
-    highp float ph4 = dot(pw, d4) * 0.78 - t * 2.75;
-    highp float a4 = 0.085 * dist_atten;
+    highp float ph4 = dot(pw, d4) * 0.28 - t * 2.6;
+    highp float a4 = 0.095 * dist_atten;
     h += sin(ph4) * a4;
-    g += d4 * (cos(ph4) * 0.78 * a4);
+    g += d4 * (cos(ph4) * 0.28 * a4 * 2.0);
 
     // High-frequency capillary ripples on MEDIUM / HIGH / ULTRA
     if (detail > 0.2) {
         highp float hi_atten = dist_atten * dist_atten;
         highp vec2 d5 = normalize(vec2(0.64, -0.77));
-        highp float ph5 = dot(pw, d5) * 1.55 + t * 3.6;
-        highp float a5 = 0.036 * hi_atten;
+        highp float ph5 = dot(pw, d5) * 0.56 + t * 3.4;
+        highp float a5 = 0.042 * hi_atten;
         h += sin(ph5) * a5;
-        g += d5 * (cos(ph5) * 1.55 * a5);
+        g += d5 * (cos(ph5) * 0.56 * a5 * 1.8);
 
         highp vec2 d6 = normalize(vec2(-0.21, 0.98));
-        highp float ph6 = dot(pw, d6) * 2.65 - t * 4.4;
-        highp float a6 = 0.018 * hi_atten * min(detail, 1.35);
+        highp float ph6 = dot(pw, d6) * 0.95 - t * 4.2;
+        highp float a6 = 0.022 * hi_atten * min(detail, 1.35);
         h += sin(ph6) * a6;
-        g += d6 * (cos(ph6) * 2.65 * a6);
+        g += d6 * (cos(ph6) * 0.95 * a6 * 1.8);
     }
 
     return vec3(h, g.x, g.y);
@@ -181,7 +181,7 @@ void main()
     highp vec3 V = -view_ray;
 
     // Smoothly attenuate high-frequency waves at distance to prevent horizon aliasing
-    highp float dist_atten = 1.0 / (1.0 + dist_cam * 0.012);
+    highp float dist_atten = 1.0 / (1.0 + dist_cam * 0.0045);
     highp vec3 w = ocean_waves(var_world_pos.xz, t, detail, dist_atten);
 
     // Combine submarine and torpedo wakes
@@ -244,14 +244,14 @@ void main()
         highp vec3 foam_col = vec3(0.84, 0.93, 0.97) * (0.78 + 0.22 * max(dot(N, sun_dir), 0.0));
         col = mix(col, foam_col, foam);
 
-        // Seamless atmospheric horizon mist matching ocean_bg.fp sky horizon
-        highp float horizon_fog = smoothstep(260.0, 900.0, dist_cam);
+        // Seamless atmospheric horizon mist matching ocean_bg.fp sky horizon all the way to the 2450 ft disc edge
+        highp float horizon_fog = clamp(1.0 - exp(-0.00075 * max(dist_cam - 200.0, 0.0)), 0.0, 1.0);
+        horizon_fog = max(horizon_fog, smoothstep(1300.0, 2320.0, dist_cam));
         highp vec3 horizon_col = vec3(0.64, 0.80, 0.90);
-        col = mix(col, horizon_col, horizon_fog * 0.96);
+        col = mix(col, horizon_col, horizon_fog);
 
-        // Transparency: translucent up close so refracted underwater objects show through waves,
-        // reaching 100% opaque by 40 meters (43.74 yd) to completely obfuscate deeper/further objects
-        highp float dist_opaque = smoothstep(10.0, 43.74, dist_cam);
+        // Transparency: translucent up close, reaching 100% opaque by 40 meters (131.23 ft)
+        highp float dist_opaque = smoothstep(30.0, 131.23, dist_cam);
         highp float alpha = clamp(max(max(dist_opaque, fresnel * 0.88), foam * 0.95), 0.32, 1.0);
         // If holding Shift tactical outline mode, keep slightly transparent so outlines remain crisp
         if (cam_pos.w > 0.5) {
@@ -273,7 +273,7 @@ void main()
         // Churning white wake visible from underneath
         col = mix(col, vec3(0.65, 0.88, 0.95), foam * 0.85);
 
-        highp float far_fade = 1.0 - smoothstep(180.0, 720.0, dist_cam);
+        highp float far_fade = 1.0 - smoothstep(420.0, 1500.0, dist_cam);
         highp float alpha = clamp((0.35 + 0.55 * snell + foam * 0.5) * far_fade, 0.0, 0.92);
         gl_FragColor = vec4(col, alpha);
     }

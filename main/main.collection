@@ -8,6 +8,7 @@ embedded_instances {
   children: "rudder_bottom"
   children: "rudder_top"
   children: "stern_planes"
+  children: "sub_decals"
   data: "components {\n"
   "  id: \"model\"\n"
   "  component: \"/main/submarine.model\"\n"
@@ -32,8 +33,21 @@ embedded_instances {
   "  id: \"torp_recv_sound\"\n"
   "  component: \"/main/torpedo_ping_recv.sound\"\n"
   "}\n"
+  "components {\n"
+  "  id: \"creak_sound\"\n"
+  "  component: \"/main/hull_creak.sound\"\n"
+  "}\n"
+  "components {\n"
+  "  id: \"machinery_sound\"\n"
+  "  component: \"/main/sub_machinery.sound\"\n"
+  "}\n"
+  "components {\n"
+  "  id: \"prop_sound\"\n"
+  "  component: \"/main/sub_prop.sound\"\n"
+  "}\n"
   ""
   position {
+    y: -400.0
     z: -220.0
   }
   rotation {
@@ -99,6 +113,7 @@ embedded_instances {
 }
 embedded_instances {
   id: "rudder_top"
+  children: "rudder_decals"
   data: "components {\n"
   "  id: \"model\"\n"
   "  component: \"/main/rudder_top.model\"\n"
@@ -108,6 +123,14 @@ embedded_instances {
     y: 5.9626
     z: 73.1363
   }
+}
+embedded_instances {
+  id: "rudder_decals"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/rudder_decals.model\"\n"
+  "}\n"
+  ""
 }
 embedded_instances {
   id: "rudder_bottom"
@@ -120,6 +143,14 @@ embedded_instances {
     y: -4.6185
     z: 73.2173
   }
+}
+embedded_instances {
+  id: "sub_decals"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/sub_decals.model\"\n"
+  "}\n"
+  ""
 }
 embedded_instances {
   id: "ui"
@@ -152,15 +183,15 @@ embedded_instances {
   "  type: \"camera\"\n"
   "  data: \"aspect_ratio: 1.0\\n"
   "fov: 0.7854\\n"
-  "near_z: 0.1\\n"
-  "far_z: 1000.0\\n"
+  "near_z: 0.5\\n"
+  "far_z: 2500.0\\n"
   "auto_aspect_ratio: 1\\n"
   "\"\n"
   "}\n"
   ""
   position {
     x: 35.0
-    y: 12.0
+    y: -388.0
   }
 }
 embedded_instances {
@@ -208,6 +239,22 @@ embedded_instances {
   ""
 }
 embedded_instances {
+  id: "ping_sphere"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/ping_sphere.model\"\n"
+  "}\n"
+  "components {\n"
+  "  id: \"sphere_model\"\n"
+  "  component: \"/main/ping_sphere3d.model\"\n"
+  "}\n"
+  "components {\n"
+  "  id: \"script\"\n"
+  "  component: \"/main/ping_sphere.script\"\n"
+  "}\n"
+  ""
+}
+embedded_instances {
   id: "cavitation"
   data: "components {\n"
   "  id: \"factory\"\n"
@@ -232,40 +279,123 @@ embedded_instances {
   ""
 }
 embedded_instances {
-  id: "torpedo"
-  children: "torpedo_rotor"
+  id: "enemy_sub"
+  children: "enemy_bow_plane"
+  children: "enemy_decals"
+  children: "enemy_rotor"
+  children: "enemy_rudder_bottom"
+  children: "enemy_rudder_top"
+  children: "enemy_stern_planes"
   data: "components {\n"
   "  id: \"model\"\n"
-  "  component: \"/main/torpedo_body.model\"\n"
+  "  component: \"/main/submarine.model\"\n"
   "}\n"
   "components {\n"
-  "  id: \"bubble_factory\"\n"
-  "  component: \"/main/bubble.factory\"\n"
-  "}\n"
-  "components {\n"
-  "  id: \"bubbles\"\n"
-  "  component: \"/main/torpedo_bubbles.script\"\n"
-  "}\n"
-  "components {\n"
-  "  id: \"ping_sound\"\n"
-  "  component: \"/main/torpedo_ping.sound\"\n"
-  "}\n"
-  ""
-  position {
-    x: 35.0
-    y: 12.0
-    z: -1313.6
-  }
-}
-embedded_instances {
-  id: "torpedo_rotor"
-  data: "components {\n"
-  "  id: \"model\"\n"
-  "  component: \"/main/torpedo_rotor.model\"\n"
+  "  id: \"torpedo_factory\"\n"
+  "  component: \"/main/torpedo.collectionfactory\"\n"
   "}\n"
   "components {\n"
   "  id: \"script\"\n"
-  "  component: \"/main/torpedo_rotor.script\"\n"
+  "  component: \"/main/enemy_sub.script\"\n"
+  "}\n"
+  "components {\n"
+  "  id: \"machinery_sound\"\n"
+  "  component: \"/main/sub_machinery.sound\"\n"
+  "}\n"
+  "components {\n"
+  "  id: \"prop_sound\"\n"
+  "  component: \"/main/sub_prop.sound\"\n"
+  "}\n"
+  ""
+  position {
+    x: 1200.0
+    y: -400.0
+    z: -16624.0
+  }
+  rotation {
+    y: 1.0
+    w: 0.0
+  }
+  scale3 {
+    x: 2.0
+    y: 2.0
+    z: 2.0
+  }
+}
+embedded_instances {
+  id: "enemy_rotor"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/rotor.model\"\n"
+  "}\n"
+  "components {\n"
+  "  id: \"script\"\n"
+  "  component: \"/main/rotor.script\"\n"
+  "}\n"
+  ""
+}
+embedded_instances {
+  id: "enemy_bow_plane"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/bow_plane.model\"\n"
+  "}\n"
+  ""
+  position {
+    y: 1.0391
+    z: -54.2658
+  }
+}
+embedded_instances {
+  id: "enemy_stern_planes"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/stern_planes.model\"\n"
+  "}\n"
+  ""
+  position {
+    y: 1.0392
+    z: 73.4056
+  }
+}
+embedded_instances {
+  id: "enemy_rudder_top"
+  children: "enemy_rudder_decals"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/rudder_top.model\"\n"
+  "}\n"
+  ""
+  position {
+    y: 5.9626
+    z: 73.1363
+  }
+}
+embedded_instances {
+  id: "enemy_rudder_decals"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/rudder_decals.model\"\n"
+  "}\n"
+  ""
+}
+embedded_instances {
+  id: "enemy_rudder_bottom"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/rudder_bottom.model\"\n"
+  "}\n"
+  ""
+  position {
+    y: -4.6185
+    z: 73.2173
+  }
+}
+embedded_instances {
+  id: "enemy_decals"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/enemy_decals.model\"\n"
   "}\n"
   ""
 }

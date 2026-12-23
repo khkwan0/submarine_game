@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <g id="rescue-hatch-marking">
+    <!-- Invisible 1024x1024 bounding frame so Inkscape imports it at exact square dimensions -->
+    <rect x="0" y="0" width="1024" height="1024" fill="none" stroke="none" />
+
+    <g stroke="#ffffff" stroke-width="24" stroke-linecap="butt" fill="none">
+      <!-- Central hatch circle (perfectly round, centered at 512, 512) -->
+      <circle cx="512" cy="512" r="96" />
+
+      <!-- Four inner crosshair ticks radiating from the circle -->
+      <line x1="512" y1="416" x2="512" y2="344" />
+      <line x1="512" y1="608" x2="512" y2="680" />
+      <line x1="416" y1="512" x2="328" y2="512" />
+      <line x1="608" y1="512" x2="696" y2="512" />
+
+      <!-- Four outer corner brackets -->
+      <path d="M 252 412 L 252 312 L 372 312" />
+      <path d="M 652 312 L 772 312 L 772 412" />
+      <path d="M 252 612 L 252 712 L 372 712" />
+      <path d="M 652 712 L 772 712 L 772 612" />
+
+      <!-- Outer centerline T-bars -->
+      <line x1="172" y1="440" x2="172" y2="584" />
+      <line x1="92" y1="512" x2="172" y2="512" />
+      <line x1="852" y1="440" x2="852" y2="584" />
+      <line x1="852" y1="512" x2="932" y2="512" />
+    </g>
+  </g>
+</svg>
+

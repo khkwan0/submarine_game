@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <g id="hull-number-802">
+    <!-- Invisible 1024x1024 bounding frame so Inkscape imports at exact square dimensions -->
+    <rect x="0" y="0" width="1024" height="1024" fill="none" stroke="none" />
+
+    <!-- Centered hull number "802" in condensed U.S. Navy block style -->
+    <g transform="translate(512, 512) scale(0.72, 1.15)">
+      <text x="0" y="0" fill="#ffffff" font-family="'Arial Narrow', 'Impact', 'Bahnschrift Condensed', Arial, sans-serif" font-weight="bold" font-size="280" letter-spacing="12" text-anchor="middle" dominant-baseline="central">802</text>
+    </g>
+  </g>
+</svg>
+

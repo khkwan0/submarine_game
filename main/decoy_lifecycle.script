@@ -17,6 +17,7 @@ function init(self)
     self.t_vec = vmath.vector4(0, 0, 0, 0)
     self.cp_vec = vmath.vector4(0, 0, 0, 1)
     self.dl_vec = vmath.vector4(1, 1, 0, 0)
+    self.pw_vec = vmath.vector4(0, 0, 0, -9999.0)
 end
 
 function update(self, dt)
@@ -74,15 +75,18 @@ function update(self, dt)
         local dx = dp.x - (_G.ping_origin_x or 0.0)
         local dy = dp.y - (_G.ping_origin_y or 0.0)
         local dz = dp.z - (_G.ping_origin_z or 0.0)
-        if (dx * dx + dy * dy + dz * dz) <= (10000.0 * 10000.0) then
+        if (dx * dx + dy * dy + dz * dz) <= (30000.0 * 30000.0) then
             ping_k = pf
         end
     end
 
     local outline_val = math.max(_G.show_outline or 0.0, ping_k)
+    local my_pos = go.get_world_position()
+    _G.decoy_positions = _G.decoy_positions or {}
+    _G.decoy_positions[go.get_id()] = my_pos
     -- Distance-adaptive enlargement when painted by a sonar ping or Shift outline
     -- so small decoys keep a clear, readable silhouette at any range
-    local cam_dist = vmath.length(go.get_world_position() - cp)
+    local cam_dist = vmath.length(my_pos - cp)
     local ping_scale = math.max(1.0, math.min(18.0, cam_dist * 0.015))
     go.set_scale(1.0 + (ping_scale - 1.0) * outline_val)
 
@@ -92,10 +96,18 @@ function update(self, dt)
     self.cp_vec.w = outline_val
     self.dl_vec.x = _G.depth_light or 1.0
     self.dl_vec.y = q.caustics_detail
+    local sc = _G.hull_scans and _G.hull_scans[go.get_id()]
+    if sc then
+        self.pw_vec.x, self.pw_vec.y, self.pw_vec.z, self.pw_vec.w = sc.ox, sc.oy, sc.oz, sc.r
+    else
+        self.pw_vec.w = -9999.0
+    end
     go.set("#model", "time", self.t_vec)
     go.set("#model", "cam_pos", self.cp_vec)
     go.set("#model", "depth_light", self.dl_vec)
+    go.set("#model", "ping_wave", self.pw_vec)
     go.set("decoy_rotor#model", "time", self.t_vec)
     go.set("decoy_rotor#model", "cam_pos", self.cp_vec)
     go.set("decoy_rotor#model", "depth_light", self.dl_vec)
+    go.set("decoy_rotor#model", "ping_wave", self.pw_vec)
 end
