@@ -156,6 +156,7 @@ function update(self, dt)
         go.set_position(cur_pos)
         -- Expose torpedo telemetry for HUD when focused
         _G.torpedo_x = cur_pos.x
+        _G.torpedo_y = cur_pos.y
         _G.torpedo_z = cur_pos.z
         _G.torpedo_depth_m = math.max(0.0, surface_y - cur_pos.y)
         _G.torpedo_speed_kts = self.speed / 0.5626

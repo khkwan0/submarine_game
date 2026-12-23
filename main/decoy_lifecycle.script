@@ -67,10 +67,29 @@ function update(self, dt)
     -- Keep shader lighting uniforms updated to match the submarine
     local cp = go.get_world_position("/camera")
     local q = quality.current()
+    local ping_k = 0.0
+    local pf = _G.ping_flash_torp or 0.0
+    if pf > 0.01 and _G.focus_kind == "torpedo" then
+        local dp = go.get_world_position()
+        local dx = dp.x - (_G.ping_origin_x or 0.0)
+        local dy = dp.y - (_G.ping_origin_y or 0.0)
+        local dz = dp.z - (_G.ping_origin_z or 0.0)
+        if (dx * dx + dy * dy + dz * dz) <= (10000.0 * 10000.0) then
+            ping_k = pf
+        end
+    end
+
+    local outline_val = math.max(_G.show_outline or 0.0, ping_k)
+    -- Distance-adaptive enlargement when painted by a sonar ping or Shift outline
+    -- so small decoys keep a clear, readable silhouette at any range
+    local cam_dist = vmath.length(go.get_world_position() - cp)
+    local ping_scale = math.max(1.0, math.min(18.0, cam_dist * 0.015))
+    go.set_scale(1.0 + (ping_scale - 1.0) * outline_val)
+
     self.t_vec.x = self.age
-    self.t_vec.y = _G.depth_m or 45.0
+    self.t_vec.y = _G.depth_m or 121.92
     self.cp_vec.x, self.cp_vec.y, self.cp_vec.z = cp.x, cp.y, cp.z
-    self.cp_vec.w = _G.show_outline or 0.0
+    self.cp_vec.w = outline_val
     self.dl_vec.x = _G.depth_light or 1.0
     self.dl_vec.y = q.caustics_detail
     go.set("#model", "time", self.t_vec)

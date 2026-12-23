@@ -1,6 +1,6 @@
 go.property("max_bubbles", 40)
-go.property("prop_offset_z", 4.5)
-go.property("prop_radius", 0.28)
+go.property("prop_offset_z", 1.35)
+go.property("prop_radius", 0.10)
 go.property("spawn_rate", 24.0)
 
 function init(self)
@@ -57,7 +57,7 @@ function update(self, dt)
         while self.spawn_accum >= 1.0 do
             self.spawn_accum = self.spawn_accum - 1.0
             local ang = self.vortex_angle + (math.random() - 0.5) * 0.8
-            local r = self.prop_radius * (0.4 + math.random() * 0.6)
+            local r = self.prop_radius * (0.4 + math.random() * 0.8)
             local local_pos = vmath.vector3(math.cos(ang) * r, math.sin(ang) * r, self.prop_offset_z)
             local world_pos = decoy_pos + vmath.rotate(decoy_rot, local_pos)
             local base_size = 0.06 + math.random() * 0.08
@@ -65,8 +65,8 @@ function update(self, dt)
             if b then
                 b.pos.x, b.pos.y, b.pos.z = world_pos.x, world_pos.y, world_pos.z
                 local local_vel = vmath.vector3(
-                    -math.sin(ang) * 0.9 + (math.random() - 0.5) * 0.4,
-                     math.cos(ang) * 0.9 + (math.random() - 0.5) * 0.4,
+                    -math.sin(ang) * 0.25 + (math.random() - 0.5) * 0.15,
+                     math.cos(ang) * 0.25 + (math.random() - 0.5) * 0.15,
                      2.8 + math.random() * 1.8
                 )
                 local wv = vmath.rotate(decoy_rot, local_vel)

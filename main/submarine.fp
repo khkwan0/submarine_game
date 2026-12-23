@@ -97,11 +97,12 @@ void main()
         final_color = mix(final_color, vec3(0.015, 0.095, 0.165), fade40);
     }
 
-    // Tactical Fresnel outline highlight when holding Shift (cam_pos.w > 0.5)
-    if (cam_pos.w > 0.5) {
+    // Tactical Fresnel outline highlight when holding Shift or lit by a torpedo sonar ping (cam_pos.w in 0..1)
+    if (cam_pos.w > 0.01) {
         highp float outline = smoothstep(0.45, 0.78, 1.0 - max(dot(N, V), 0.0));
         highp vec3 outline_color = vec3(0.22, 1.0, 0.82);
-        final_color = mix(final_color, outline_color, max(outline, 0.18));
+        highp float k = clamp(cam_pos.w, 0.0, 1.0);
+        final_color = mix(final_color, outline_color, max(outline, 0.18) * k);
     }
 
     gl_FragColor = vec4(final_color, base_color.a);

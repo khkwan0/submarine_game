@@ -111,9 +111,9 @@ function update(self, dt)
     _G.cav_onset = cav_onset
     _G.cavitation = math.max(0.0, math.min(1.0, (effective_rpm - cav_onset) / 0.50))
 
-    -- Ambient sunlight attenuation with depth
+    -- Ambient sunlight attenuation with depth (brighter curve so 400 ft stays clearly lit)
     local depth_norm = math.max(0.0, math.min(1.0, (depth - 15.0) / 185.0))
-    _G.depth_light = 1.20 - 0.85 * math.pow(depth_norm, 0.72)
+    _G.depth_light = 1.45 - 0.65 * math.pow(depth_norm, 0.75)
 
     -- Move forward along the submarine's current heading (1 unit = 1 yard)
     local forward = vmath.rotate(yaw_quat, vmath.vector3(0.0, 0.0, 1.0))

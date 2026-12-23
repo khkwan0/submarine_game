@@ -13,6 +13,7 @@ function init(self)
     _G.rudder_order = 0.0
     _G.plane_order = 0.0
     _G.show_outline = 0.0
+    _G.torp_ping_enabled = false
 
     -- Pre-allocate reusable vectors to avoid per-frame GC churn
     self.t_vec = vmath.vector4(0, 0, 0, 0)
@@ -37,10 +38,22 @@ function update(self, dt)
     local dl = _G.depth_light or 1.0
     local q = quality.current()
 
+    local ping_k = 0.0
+    local pf = _G.ping_flash_torp or 0.0
+    if pf > 0.01 and _G.focus_kind == "torpedo" then
+        local sp = go.get_world_position()
+        local dx = sp.x - (_G.ping_origin_x or 0.0)
+        local dy = sp.y - (_G.ping_origin_y or 0.0)
+        local dz = sp.z - (_G.ping_origin_z or 0.0)
+        if (dx * dx + dy * dy + dz * dz) <= (10000.0 * 10000.0) then
+            ping_k = pf
+        end
+    end
+
     self.t_vec.x = self.elapsed
-    self.t_vec.y = _G.depth_m or 45.0
+    self.t_vec.y = _G.depth_m or 121.92
     self.cp_vec.x, self.cp_vec.y, self.cp_vec.z = cp.x, cp.y, cp.z
-    self.cp_vec.w = _G.show_outline or 0.0
+    self.cp_vec.w = math.max(_G.show_outline or 0.0, ping_k)
     self.dl_vec.x = dl
     self.dl_vec.y = q.caustics_detail
     self.dl_vec.z = self.elapsed
