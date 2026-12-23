@@ -1,0 +1,8 @@
+go.property("spin_speed", 4.5)
+
+function update(self, dt)
+    if _G.paused then return end
+    local rot = go.get_rotation()
+    local delta = vmath.quat_rotation_z(self.spin_speed * dt)
+    go.set_rotation(rot * delta)
+end

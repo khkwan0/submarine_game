@@ -11,6 +11,8 @@ function init(self)
     self.turn_left = false
     self.turn_right = false
     _G.rudder_order = 0.0
+    _G.plane_order = 0.0
+    _G.show_outline = 0.0
 
     -- Pre-allocate reusable vectors to avoid per-frame GC churn
     self.t_vec = vmath.vector4(0, 0, 0, 0)
@@ -21,11 +23,13 @@ end
 function update(self, dt)
     if not _G.paused then
         self.elapsed = self.elapsed + dt
-        local d = _G.target_depth_m or 45.0
-        if self.rising then
-            _G.target_depth_m = math.max(15.0, d - 35.0 * dt)
-        elseif self.diving then
-            _G.target_depth_m = math.min(200.0, d + 35.0 * dt)
+        if (_G.focus_kind or "sub") == "sub" then
+            local d = _G.target_depth_m or 45.0
+            if self.rising then
+                _G.target_depth_m = math.max(0.0, d - 35.0 * dt)
+            elseif self.diving then
+                _G.target_depth_m = math.min(200.0, d + 35.0 * dt)
+            end
         end
     end
 
@@ -34,10 +38,13 @@ function update(self, dt)
     local q = quality.current()
 
     self.t_vec.x = self.elapsed
+    self.t_vec.y = _G.depth_m or 45.0
     self.cp_vec.x, self.cp_vec.y, self.cp_vec.z = cp.x, cp.y, cp.z
+    self.cp_vec.w = _G.show_outline or 0.0
     self.dl_vec.x = dl
     self.dl_vec.y = q.caustics_detail
     self.dl_vec.z = self.elapsed
+    self.dl_vec.w = cp.y - (_G.depth_m or 45.0)
 
     go.set("/submarine#model", "time", self.t_vec)
     go.set("/submarine#model", "cam_pos", self.cp_vec)
@@ -68,9 +75,11 @@ function on_input(self, action_id, action)
     elseif action_id == hash("rise") then
         if action.pressed then self.rising = true
         elseif action.released then self.rising = false end
+        _G.plane_order = (self.rising and 1.0 or 0.0) - (self.diving and 1.0 or 0.0)
     elseif action_id == hash("dive") then
         if action.pressed then self.diving = true
         elseif action.released then self.diving = false end
+        _G.plane_order = (self.rising and 1.0 or 0.0) - (self.diving and 1.0 or 0.0)
     elseif action_id == hash("turn_left") then
         if action.pressed then self.turn_left = true
         elseif action.released then self.turn_left = false end
@@ -79,5 +88,13 @@ function on_input(self, action_id, action)
         if action.pressed then self.turn_right = true
         elseif action.released then self.turn_right = false end
         _G.rudder_order = (self.turn_left and 1.0 or 0.0) - (self.turn_right and 1.0 or 0.0)
+    elseif action_id == hash("show_outline") then
+        if action.pressed then
+            _G.show_outline = 1.0
+            camera.set_far_z("/camera#camera", 3000.0)
+        elseif action.released then
+            _G.show_outline = 0.0
+            camera.set_far_z("/camera#camera", 1000.0)
+        end
     end
 end

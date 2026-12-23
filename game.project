@@ -24,5 +24,9 @@ scale_mode = stretch
 title = subgame
 
 [model]
-max_count = 512
+max_count = 1024
+split_large_meshes = 1
+
+[collection]
+max_instances = 2048
 

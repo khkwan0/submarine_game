@@ -30,3 +30,59 @@ key_trigger {
   input: KEY_D
   action: "turn_right"
 }
+key_trigger {
+  input: KEY_TAB
+  action: "next_target"
+}
+key_trigger {
+  input: KEY_LSHIFT
+  action: "show_outline"
+}
+key_trigger {
+  input: KEY_R
+  action: "reset_sub_camera"
+}
+key_trigger {
+  input: KEY_1
+  action: "target_1"
+}
+key_trigger {
+  input: KEY_2
+  action: "target_2"
+}
+key_trigger {
+  input: KEY_3
+  action: "target_3"
+}
+key_trigger {
+  input: KEY_4
+  action: "target_4"
+}
+key_trigger {
+  input: KEY_5
+  action: "target_5"
+}
+key_trigger {
+  input: KEY_6
+  action: "target_6"
+}
+key_trigger {
+  input: KEY_7
+  action: "target_7"
+}
+key_trigger {
+  input: KEY_8
+  action: "target_8"
+}
+key_trigger {
+  input: KEY_9
+  action: "target_9"
+}
+key_trigger {
+  input: KEY_0
+  action: "look_clear"
+}
+key_trigger {
+  input: KEY_F
+  action: "focus_selected"
+}

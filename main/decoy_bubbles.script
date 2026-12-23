@@ -1,0 +1,104 @@
+go.property("max_bubbles", 40)
+go.property("prop_offset_z", 4.5)
+go.property("prop_radius", 0.28)
+go.property("spawn_rate", 24.0)
+
+function init(self)
+    self.active = {}
+    self.free = {}
+    self.spawn_accum = 0.0
+    self.vortex_angle = 0.0
+end
+
+local function acquire_bubble(self, world_pos, size)
+    if #self.active >= self.max_bubbles then
+        return nil
+    end
+    local b = table.remove(self.free)
+    if b then
+        go.set_position(world_pos, b.id)
+        go.set_scale(size, b.id)
+        msg.post(b.model_url, "enable")
+        return b
+    end
+    local id = factory.create("#bubble_factory", world_pos, nil, nil, size)
+    if not id then
+        return nil
+    end
+    return {
+        id = id,
+        model_url = msg.url(nil, id, "model"),
+        pos = vmath.vector3(),
+        vel = vmath.vector3(),
+        age = 0.0,
+        max_age = 1.0,
+        base_size = 0.08,
+    }
+end
+
+local function release_bubble(self, idx)
+    local b = self.active[idx]
+    msg.post(b.model_url, "disable")
+    local last = #self.active
+    self.active[idx] = self.active[last]
+    self.active[last] = nil
+    self.free[#self.free + 1] = b
+end
+
+function update(self, dt)
+    if _G.paused then return end
+
+    self.vortex_angle = self.vortex_angle + 12.0 * dt
+    self.spawn_accum = self.spawn_accum + self.spawn_rate * dt
+
+    if self.spawn_accum >= 1.0 then
+        local decoy_pos = go.get_world_position()
+        local decoy_rot = go.get_world_rotation()
+        while self.spawn_accum >= 1.0 do
+            self.spawn_accum = self.spawn_accum - 1.0
+            local ang = self.vortex_angle + (math.random() - 0.5) * 0.8
+            local r = self.prop_radius * (0.4 + math.random() * 0.6)
+            local local_pos = vmath.vector3(math.cos(ang) * r, math.sin(ang) * r, self.prop_offset_z)
+            local world_pos = decoy_pos + vmath.rotate(decoy_rot, local_pos)
+            local base_size = 0.06 + math.random() * 0.08
+            local b = acquire_bubble(self, world_pos, base_size * 0.35)
+            if b then
+                b.pos.x, b.pos.y, b.pos.z = world_pos.x, world_pos.y, world_pos.z
+                local local_vel = vmath.vector3(
+                    -math.sin(ang) * 0.9 + (math.random() - 0.5) * 0.4,
+                     math.cos(ang) * 0.9 + (math.random() - 0.5) * 0.4,
+                     2.8 + math.random() * 1.8
+                )
+                local wv = vmath.rotate(decoy_rot, local_vel)
+                b.vel.x, b.vel.y, b.vel.z = wv.x, wv.y, wv.z
+                b.age = 0.0
+                b.max_age = 0.9 + math.random() * 0.8
+                b.base_size = base_size
+                self.active[#self.active + 1] = b
+            end
+        end
+    end
+
+    local drag = math.exp(-1.5 * dt)
+    local i = #self.active
+    while i >= 1 do
+        local b = self.active[i]
+        b.age = b.age + dt
+        if b.age >= b.max_age then
+            release_bubble(self, i)
+        else
+            b.vel.x = b.vel.x * drag
+            b.vel.z = b.vel.z * drag
+            b.vel.y = b.vel.y * drag + 0.9 * dt
+            b.pos.x = b.pos.x + b.vel.x * dt
+            b.pos.y = b.pos.y + b.vel.y * dt
+            b.pos.z = b.pos.z + b.vel.z * dt
+            go.set_position(b.pos, b.id)
+
+            local life = b.age / b.max_age
+            local scale_mult = (life < 0.15) and (0.35 + 0.65 * (life / 0.15)) or math.max(0.01, 1.0 - ((life - 0.15) / 0.85))
+            go.set_scale(b.base_size * scale_mult, b.id)
+        end
+        i = i - 1
+    end
+end

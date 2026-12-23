@@ -1,0 +1,6 @@
+mesh: "/main/water_surface.glb"
+name: "water_surface"
+materials {
+  name: "default"
+  material: "/main/water_surface.material"
+}

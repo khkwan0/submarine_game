@@ -2,8 +2,8 @@ local quality = require("main.quality")
 local canyon = require("main.canyon")
 
 local TRACK_HALF_H = 126.0
-local RUDDER_HALF_W = 107.0
-local MIN_DEPTH = 15.0
+local RUDDER_HALF_W = 97.0
+local MIN_DEPTH = 0.0
 local MAX_DEPTH = 200.0
 
 local ORDERS = {
@@ -94,8 +94,42 @@ function init(self)
     self.btn = gui.get_node("mast_btn")
     self.label = gui.get_node("mast_label")
     self.reset_cam_btn = gui.get_node("reset_cam_btn")
+    self.reset_cam_label = gui.get_node("reset_cam_label")
     self.quality_btn = gui.get_node("quality_btn")
     self.quality_label = gui.get_node("quality_label")
+    self.decoy_btn = gui.get_node("decoy_btn")
+    self.decoy_label = gui.get_node("decoy_label")
+    gui.set_enabled(self.decoy_btn, false)
+
+    -- Create 14 small one-time-use decoy launch buttons: P1..P7 (port) and S1..S7 (starboard)
+    self.decoy_tubes = {}
+    local start_x = 482.0
+    local step_x = 30.0
+    local row_y = { 55.0, 33.0 }
+    local prefixes = { "P", "S" }
+    for row = 1, 2 do
+        for col = 1, 7 do
+            local slot = (row - 1) * 7 + col
+            local bx = start_x + (col - 1) * step_x
+            local by = row_y[row]
+            local box = gui.new_box_node(vmath.vector3(bx, by, 0), vmath.vector3(28, 20, 0))
+            gui.set_color(box, vmath.vector4(0.14, 0.34, 0.46, 0.90))
+            gui.set_xanchor(box, gui.ANCHOR_LEFT)
+            gui.set_yanchor(box, gui.ANCHOR_BOTTOM)
+
+            local txt = gui.new_text_node(vmath.vector3(0, 0, 0), prefixes[row] .. tostring(col))
+            gui.set_font(txt, "default")
+            gui.set_scale(txt, vmath.vector3(0.72, 0.72, 1.0))
+            gui.set_color(txt, vmath.vector4(0.95, 0.95, 0.78, 1.0))
+            gui.set_parent(txt, box)
+
+            self.decoy_tubes[slot] = { box = box, label = txt, used = false }
+        end
+    end
+    self.ping_label = gui.get_node("ping_label")
+    self.timer_mark_label = gui.get_node("timer_mark_label")
+    self.pressed_label = nil
+    self.pressed_orig_color = nil
     self.track = gui.get_node("throttle_track")
     self.handle = gui.get_node("throttle_handle")
     self.throttle_label = gui.get_node("throttle_label")
@@ -112,13 +146,68 @@ function init(self)
     self.hud_hull = gui.get_node("hud_hull")
     self.compass_label = gui.get_node("compass_label")
     self.leg_label = gui.get_node("leg_label")
+    self.focus_label = gui.get_node("focus_label")
     self.sonar_label = gui.get_node("sonar_label")
     self.ping_btn = gui.get_node("ping_btn")
+    self.timer_bg = gui.get_node("timer_bg")
     self.timer_time_label = gui.get_node("timer_time_label")
     self.timer_dist_label = gui.get_node("timer_dist_label")
     self.timer_toggle_btn = gui.get_node("timer_toggle_btn")
     self.timer_toggle_label = gui.get_node("timer_toggle_label")
     self.timer_mark_btn = gui.get_node("timer_mark_btn")
+
+    -- Red indicator light above the PING button (flashes on every ping)
+    local ping_pos = gui.get_position(self.ping_btn)
+    self.ping_light = gui.new_box_node(vmath.vector3(ping_pos.x, ping_pos.y + 24, 0), vmath.vector3(16, 10, 0))
+    gui.set_parent(self.ping_light, gui.get_node("sonar_bg"))
+    gui.set_color(self.ping_light, vmath.vector4(0.28, 0.06, 0.06, 0.75))
+    self.ping_light_timer = 0.0
+    self.torpedo_ping_accum = 0.0
+    self.last_focus_kind = nil
+
+    -- Flat disc virtual joystick (only shown when focused on the torpedo)
+    self.torp_pad_radius = 58.0
+    self.torp_knob_max = 38.0
+    self.dragging_torp_pad = false
+    self.torp_pad = gui.new_pie_node(vmath.vector3(856, 100, 0), vmath.vector3(self.torp_pad_radius * 2, self.torp_pad_radius * 2, 0))
+    gui.set_perimeter_vertices(self.torp_pad, 36)
+    gui.set_color(self.torp_pad, vmath.vector4(0.04, 0.14, 0.22, 0.65))
+    gui.set_xanchor(self.torp_pad, gui.ANCHOR_RIGHT)
+    gui.set_yanchor(self.torp_pad, gui.ANCHOR_BOTTOM)
+
+    self.torp_knob = gui.new_pie_node(vmath.vector3(0, 0, 0), vmath.vector3(40, 40, 0))
+    gui.set_perimeter_vertices(self.torp_knob, 24)
+    gui.set_color(self.torp_knob, vmath.vector4(0.22, 0.62, 0.84, 0.88))
+    gui.set_parent(self.torp_knob, self.torp_pad)
+
+    -- W / A / S / D directional labels around the disc
+    self.torp_keys = {}
+    local key_defs = {
+        { id = "W", x =   0, y =  42 },
+        { id = "S", x =   0, y = -42 },
+        { id = "A", x = -42, y =   0 },
+        { id = "D", x =  42, y =   0 },
+    }
+    for _, kd in ipairs(key_defs) do
+        local kn = gui.new_text_node(vmath.vector3(kd.x, kd.y, 0), kd.id)
+        gui.set_font(kn, "default")
+        gui.set_scale(kn, vmath.vector3(0.85, 0.85, 1.0))
+        gui.set_color(kn, vmath.vector4(0.82, 0.94, 1.0, 0.85))
+        gui.set_parent(kn, self.torp_pad)
+        self.torp_keys[kd.id] = kn
+    end
+
+    gui.set_enabled(self.torp_pad, false)
+
+    -- AUTO FOLLOW toggle button (green text = ON, red text = OFF)
+    self.follow_btn = gui.new_box_node(vmath.vector3(240.0, 96.0, 0), vmath.vector3(136.0, 36.0, 0))
+    gui.set_color(self.follow_btn, vmath.vector4(0.08, 0.25, 0.38, 0.90))
+    gui.set_xanchor(self.follow_btn, gui.ANCHOR_LEFT)
+    gui.set_yanchor(self.follow_btn, gui.ANCHOR_BOTTOM)
+    self.follow_label = gui.new_text_node(vmath.vector3(0, 0, 0), "AUTO FOLLOW")
+    gui.set_font(self.follow_label, "default")
+    gui.set_color(self.follow_label, vmath.vector4(1.0, 0.32, 0.28, 1.0))
+    gui.set_parent(self.follow_label, self.follow_btn)
 
     self.raised = false
     self.dragging_throttle = false
@@ -132,10 +221,10 @@ function init(self)
     self.leg_idx = 1
     self.leg_dist_yd = 0.0
 
-    -- Start at AHEAD FULL (index 7 of 8) and 45 m depth
+    -- Start at AHEAD FULL (index 7 of 8) and 400 ft (121.92 m) depth
     local start_norm = (7 - 1) / (#ORDERS - 1)
     update_throttle(self, start_norm * TRACK_HALF_H * 2.0 - TRACK_HALF_H)
-    _G.target_depth_m = _G.target_depth_m or 45.0
+    _G.target_depth_m = _G.target_depth_m or 121.92
     sync_depth_handle(self)
     gui.set_text(self.quality_label, "GFX: " .. quality.current().name)
 end
@@ -149,25 +238,113 @@ function update(self, dt)
         end
     end
 
+    -- Fade red ping indicator light
+    if self.ping_light_timer > 0.0 then
+        self.ping_light_timer = math.max(0.0, self.ping_light_timer - dt)
+        local k = self.ping_light_timer / 0.35
+        gui.set_color(self.ping_light, vmath.vector4(0.28 + 0.72 * k, 0.06 + 0.08 * k, 0.06, 0.75 + 0.25 * k))
+    end
+
+    local focus_kind = _G.focus_kind or "sub"
+    local is_sub = (focus_kind == "sub")
+    if focus_kind ~= self.last_focus_kind then
+        self.last_focus_kind = focus_kind
+        gui.set_enabled(self.depth_track, is_sub)
+        gui.set_enabled(self.track, is_sub)
+        gui.set_enabled(self.rudder_track, is_sub)
+        gui.set_enabled(self.mast_btn or self.btn, is_sub)
+        gui.set_enabled(self.timer_bg, is_sub)
+        for i = 1, #self.decoy_tubes do
+            gui.set_enabled(self.decoy_tubes[i].box, is_sub)
+        end
+        gui.set_enabled(self.torp_pad, focus_kind == "torpedo")
+        if focus_kind ~= "torpedo" and self.dragging_torp_pad then
+            self.dragging_torp_pad = false
+            gui.set_position(self.torp_knob, vmath.vector3(0, 0, 0))
+            _G.rudder_order = 0.0
+            _G.plane_order = 0.0
+        end
+        if focus_kind == "torpedo" then
+            self.torpedo_ping_accum = 1.0 -- fire immediately on focus
+        end
+    end
+
+    -- Auto-ping at 60 pings/min (1.0 s interval) when focused on torpedo
+    if focus_kind == "torpedo" and not _G.paused then
+        self.torpedo_ping_accum = self.torpedo_ping_accum + dt
+        if self.torpedo_ping_accum >= 1.0 then
+            self.torpedo_ping_accum = self.torpedo_ping_accum - 1.0
+            self.ping_light_timer = 0.35
+            gui.set_color(self.ping_light, vmath.vector4(1.0, 0.14, 0.10, 1.0))
+            local tx = _G.torpedo_x or 35.0
+            local tz = _G.torpedo_z or -1313.6
+            local td = _G.torpedo_depth_m or 45.0
+            local th = _G.torpedo_heading_deg or 0.0
+            local keel_m, bow_yd, port_yd, stbd_yd = canyon.ping(tx, tz, td, th)
+            local fmt = function(v) return v and string.format("%d", math.floor(v + 0.5)) or "---" end
+            gui.set_text(self.sonar_label, string.format("KEEL: %d ft\nBOW: %s yd\nP:%s S:%s",
+                math.floor(keel_m * 3.28084 + 0.5), fmt(bow_yd), fmt(port_yd), fmt(stbd_yd)))
+        end
+    end
+
+    -- Highlight active W/A/S/D direction on torpedo disc
+    if focus_kind == "torpedo" and self.torp_keys then
+        local po = _G.plane_order or 0.0
+        local ro = _G.rudder_order or 0.0
+        local dim = vmath.vector4(0.82, 0.94, 1.0, 0.72)
+        local lit = vmath.vector4(1.0, 0.90, 0.25, 1.0)
+        gui.set_color(self.torp_keys.W, (po >  0.05) and lit or dim)
+        gui.set_color(self.torp_keys.S, (po < -0.05) and lit or dim)
+        gui.set_color(self.torp_keys.A, (ro >  0.05) and lit or dim)
+        gui.set_color(self.torp_keys.D, (ro < -0.05) and lit or dim)
+    end
+
     self.hud_timer = self.hud_timer + dt
     if self.hud_timer < 0.1 then
         return
     end
     self.hud_timer = 0.0
 
-    if not self.dragging_depth then
-        sync_depth_handle(self)
-    end
-    if not self.dragging_rudder then
-        sync_rudder_handle(self)
+    if is_sub then
+        if not self.dragging_depth then
+            sync_depth_handle(self)
+        end
+        if not self.dragging_rudder then
+            sync_rudder_handle(self)
+        end
     end
 
-    local depth = _G.depth_m or 45.0
-    local pressure = _G.pressure_atm or 5.5
-    local speed_kts = (_G.current_throttle or 1.0) * 20.0
+    local depth, pressure, speed_kts, hdg, tr
+    if focus_kind == "torpedo" then
+        depth = _G.torpedo_depth_m or 45.0
+        pressure = 1.0 + depth / 10.08
+        speed_kts = _G.torpedo_speed_kts or 65.0
+        hdg = (_G.torpedo_heading_deg or 0.0) % 360.0
+        tr = _G.torpedo_turn_rate_dps or 0.0
+    elseif focus_kind == "decoy" then
+        depth = _G.depth_m or 45.0
+        pressure = 1.0 + depth / 10.08
+        speed_kts = 0.0
+        hdg = 0.0
+        tr = 0.0
+    else
+        depth = _G.depth_m or 45.0
+        pressure = _G.pressure_atm or 5.5
+        speed_kts = (_G.current_throttle or 1.0) * 20.0
+        hdg = (_G.heading_deg or 0.0) % 360.0
+        tr = _G.turn_rate_dps or 0.0
+    end
     local cav = _G.cavitation or 0.0
 
-    gui.set_text(self.hud_depth, string.format("DEPTH: %d ft", math.floor(depth * 3.28084 + 0.5)))
+    local depth_ft = math.floor(depth * 3.28084 + 0.5)
+    if focus_kind == "sub" then
+        -- Offset from sub center: sail top ~11 m above (-36 ft), keel ~5.2 m below (+17 ft)
+        local sail_ft = math.max(0, math.floor((depth - 11.0) * 3.28084 + 0.5))
+        local keel_ft = math.floor((depth + 5.2) * 3.28084 + 0.5)
+        gui.set_text(self.hud_depth, string.format("DEPTH: %d ft (S:%d K:%d)", depth_ft, sail_ft, keel_ft))
+    else
+        gui.set_text(self.hud_depth, string.format("DEPTH: %d ft", depth_ft))
+    end
     gui.set_text(self.hud_pressure, string.format("PRESSURE: %.1f psi", pressure * 14.696))
     gui.set_text(self.hud_speed, string.format("SPEED: %.1f kts", speed_kts))
 
@@ -181,23 +358,24 @@ function update(self, dt)
         gui.set_color(self.hud_hull, vmath.vector4(0.45, 0.85, 0.65, 1.0))
     end
 
-    local hdg = (_G.heading_deg or 0.0) % 360.0
-    local tr = _G.turn_rate_dps or 0.0
     local dirs = { "N", "NE", "E", "SE", "S", "SW", "W", "NW" }
     local d_idx = math.floor(((hdg + 22.5) % 360.0) / 45.0) + 1
     gui.set_text(self.compass_label, string.format("HDG %03d %s | %+.1f /s", math.floor(hdg + 0.5) % 360, dirs[d_idx], tr))
 
     self.leg_idx = canyon.get_active_leg(_G.sub_x or 0.0, _G.sub_z or -220.0)
-    local leg = canyon.LEGS[self.leg_idx]
-    if _G.hull_impact then
-        if math.abs(_G.throttle or 0.0) > 0.05 then
-            gui.set_text(self.leg_label, "HULL IMPACT - STOP OR BACK!")
-        else
-            gui.set_text(self.leg_label, "HULL GROUNDED - ALL STOP")
-        end
-    elseif leg then
-        gui.set_text(self.leg_label, string.format("%s: %s", leg.name, leg.order))
+    local focus_str = "FOCUS: " .. (_G.focus_name or "SUBMARINE")
+    if _G.look_name then
+        focus_str = focus_str .. "  |  LOOK: " .. _G.look_name
     end
+    gui.set_text(self.focus_label, focus_str)
+    local legend = "1:SUB  2:TORP"
+    local dlist = _G.active_decoys or {}
+    for i = 1, math.min(#dlist, 7) do
+        local short = dlist[i].name:gsub("ADC MK4 DECOY ", "")
+        legend = legend .. string.format("  %d:%s", i + 2, short)
+    end
+    legend = legend .. "  0:CLR  F:FOCUS  R:SUB"
+    gui.set_text(self.leg_label, legend)
 
     local mins = math.floor(self.timer_elapsed / 60.0)
     local secs = self.timer_elapsed - mins * 60.0
@@ -221,20 +399,56 @@ function update(self, dt)
     end
 end
 
+local function update_torp_pad(self, x, y)
+    local p = gui.get_position(self.torp_pad)
+    local dx = x - p.x
+    local dy = y - p.y
+    local dist = math.sqrt(dx * dx + dy * dy)
+    if dist > self.torp_knob_max then
+        local s = self.torp_knob_max / dist
+        dx = dx * s
+        dy = dy * s
+    end
+    gui.set_position(self.torp_knob, vmath.vector3(dx, dy, 0))
+    _G.rudder_order = -dx / self.torp_knob_max
+    _G.plane_order = dy / self.torp_knob_max
+end
+
+local function flash_label(self, label_node)
+    if self.pressed_label and self.pressed_orig_color then
+        gui.set_color(self.pressed_label, self.pressed_orig_color)
+    end
+    self.pressed_label = label_node
+    self.pressed_orig_color = gui.get_color(label_node)
+    gui.set_color(label_node, vmath.vector4(1.0, 0.90, 0.25, 1.0))
+end
+
 function on_input(self, action_id, action)
     if action_id == hash("touch") then
         if action.pressed then
             if gui.pick_node(self.btn, action.x, action.y) then
+                flash_label(self, self.label)
                 self.raised = not self.raised
                 gui.set_text(self.label, self.raised and "LOWER MAST" or "RAISE MAST")
                 msg.post("/mast", "toggle_mast")
                 return true
+            elseif gui.pick_node(self.follow_btn, action.x, action.y) then
+                msg.post("/camera", "toggle_auto_follow")
+                local on = not (_G.auto_follow or false)
+                gui.set_color(self.follow_label, on and vmath.vector4(0.30, 1.0, 0.45, 1.0) or vmath.vector4(1.0, 0.32, 0.28, 1.0))
+                return true
             elseif gui.pick_node(self.reset_cam_btn, action.x, action.y) then
+                flash_label(self, self.reset_cam_label)
                 msg.post("/camera", "reset_camera")
                 return true
             elseif gui.pick_node(self.quality_btn, action.x, action.y) then
+                flash_label(self, self.quality_label)
                 local q = quality.cycle()
                 gui.set_text(self.quality_label, "GFX: " .. q.name)
+                return true
+            elseif (_G.focus_kind == "torpedo") and gui.pick_node(self.torp_pad, action.x, action.y) then
+                self.dragging_torp_pad = true
+                update_torp_pad(self, action.x, action.y)
                 return true
             elseif gui.pick_node(self.handle, action.x, action.y) or gui.pick_node(self.track, action.x, action.y) then
                 self.dragging_throttle = true
@@ -252,28 +466,58 @@ function on_input(self, action_id, action)
                 update_rudder_from_x(self, action.x - track_pos.x)
                 return true
             elseif gui.pick_node(self.timer_toggle_btn, action.x, action.y) then
+                flash_label(self, self.timer_toggle_label)
                 self.timer_running = not self.timer_running
                 gui.set_text(self.timer_toggle_label, self.timer_running and "STOP" or "START")
                 return true
             elseif gui.pick_node(self.timer_mark_btn, action.x, action.y) then
+                flash_label(self, self.timer_mark_label)
                 self.timer_elapsed = 0.0
                 self.timer_dist_nm = 0.0
                 self.timer_running = true
                 gui.set_text(self.timer_toggle_label, "STOP")
                 return true
             elseif gui.pick_node(self.ping_btn, action.x, action.y) then
-                local sx = _G.sub_x or 0.0
-                local sz = _G.sub_z or -220.0
-                local depth = _G.depth_m or 45.0
-                local hdg = _G.heading_deg or 0.0
+                flash_label(self, self.ping_label)
+                self.ping_light_timer = 0.35
+                gui.set_color(self.ping_light, vmath.vector4(1.0, 0.14, 0.10, 1.0))
+                local fk = _G.focus_kind or "sub"
+                local sx = (fk == "torpedo") and (_G.torpedo_x or 35.0) or (_G.sub_x or 0.0)
+                local sz = (fk == "torpedo") and (_G.torpedo_z or -1313.6) or (_G.sub_z or -220.0)
+                local depth = (fk == "torpedo") and (_G.torpedo_depth_m or 45.0) or (_G.depth_m or 45.0)
+                local hdg = (fk == "torpedo") and (_G.torpedo_heading_deg or 0.0) or (_G.heading_deg or 0.0)
                 local keel_m, bow_yd, port_yd, stbd_yd = canyon.ping(sx, sz, depth, hdg)
                 local fmt = function(v) return v and string.format("%d", math.floor(v + 0.5)) or "---" end
                 gui.set_text(self.sonar_label, string.format("KEEL: %d ft\nBOW: %s yd\nP:%s S:%s",
                     math.floor(keel_m * 3.28084 + 0.5), fmt(bow_yd), fmt(port_yd), fmt(stbd_yd)))
                 return true
+            else
+                for slot = 1, #self.decoy_tubes do
+                    local tube = self.decoy_tubes[slot]
+                    if gui.pick_node(tube.box, action.x, action.y) then
+                        if not tube.used then
+                            tube.used = true
+                            gui.set_color(tube.box, vmath.vector4(0.04, 0.09, 0.14, 0.45))
+                            gui.set_color(tube.label, vmath.vector4(0.45, 0.52, 0.58, 0.55))
+                            msg.post("/decoy_spawner", "launch_decoy", { slot = slot })
+                        end
+                        return true
+                    end
+                end
             end
         elseif action.released then
-            if self.dragging_throttle then
+            if self.pressed_label and self.pressed_orig_color then
+                gui.set_color(self.pressed_label, self.pressed_orig_color)
+                self.pressed_label = nil
+                self.pressed_orig_color = nil
+            end
+            if self.dragging_torp_pad then
+                self.dragging_torp_pad = false
+                gui.set_position(self.torp_knob, vmath.vector3(0, 0, 0))
+                _G.rudder_order = 0.0
+                _G.plane_order = 0.0
+                return true
+            elseif self.dragging_throttle then
                 self.dragging_throttle = false
                 return true
             elseif self.dragging_depth then
@@ -283,6 +527,9 @@ function on_input(self, action_id, action)
                 self.dragging_rudder = false
                 return true
             end
+        elseif self.dragging_torp_pad then
+            update_torp_pad(self, action.x, action.y)
+            return true
         elseif self.dragging_throttle then
             local track_pos = gui.get_position(self.track)
             update_throttle(self, action.y - track_pos.y)

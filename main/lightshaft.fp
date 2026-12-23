@@ -1,10 +1,10 @@
-varying mediump vec3 var_position;
-varying mediump vec3 var_normal;
-varying mediump vec2 var_texcoord0;
+varying highp vec3 var_position;
+varying highp vec3 var_normal;
+varying highp vec2 var_texcoord0;
 
-uniform mediump vec4 time;
-uniform mediump vec4 shaft_color;
-uniform mediump vec4 fade; // x: effective fade, y: shader detail, z: max_dist
+uniform highp vec4 time;
+uniform highp vec4 shaft_color;
+uniform highp vec4 fade; // x: effective fade, y: shader detail, z: max_dist
 
 void main()
 {
@@ -12,31 +12,31 @@ void main()
         discard;
     }
 
-    float max_dist = max(fade.z, 180.0);
-    float dist = length(var_position);
+    highp float max_dist = max(fade.z, 180.0);
+    highp float dist = length(var_position);
     if (dist > max_dist || dist < 18.0) {
         discard;
     }
 
-    vec3 N = normalize(var_normal);
-    vec3 V = normalize(-var_position);
+    highp vec3 N = normalize(var_normal);
+    highp vec3 V = -var_position / max(dist, 0.0001);
 
-    float ndv = max(dot(N, V), 0.0);
+    highp float ndv = max(dot(N, V), 0.0);
     if (ndv < 0.02) {
         discard;
     }
-    float edge = pow(ndv, 2.5);
+    highp float edge = pow(ndv, 2.5);
 
-    float vfade = smoothstep(0.0, 0.50, var_texcoord0.y) * smoothstep(1.0, 0.85, var_texcoord0.y);
-    float near_fade = smoothstep(18.0, 60.0, dist);
-    float far_fade = exp(-0.0085 * max(dist - 40.0, 0.0));
+    highp float vfade = smoothstep(0.0, 0.50, var_texcoord0.y) * smoothstep(1.0, 0.85, var_texcoord0.y);
+    highp float near_fade = smoothstep(18.0, 60.0, dist);
+    highp float far_fade = exp(-0.0065 * max(dist - 40.0, 0.0));
 
     // Scale caustic shimmer complexity with quality preset
-    float detail = fade.y;
-    float caustic = 0.85;
+    highp float detail = fade.y;
+    highp float caustic = 0.85;
     if (detail > 0.01) {
-        float t = time.x;
-        float u = var_texcoord0.x * 6.283185;
+        highp float t = time.x;
+        highp float u = var_texcoord0.x * 6.283185;
         caustic = 0.70 + 0.30 * sin(u * 3.0 + var_texcoord0.y * 6.0 - t * 0.9)
                               * cos(u * 2.0 - t * 0.55 + var_texcoord0.y * 4.0);
         if (detail > 1.1) {
@@ -44,6 +44,6 @@ void main()
         }
     }
 
-    float intensity = edge * vfade * near_fade * far_fade * caustic * shaft_color.a * fade.x;
+    highp float intensity = edge * vfade * near_fade * far_fade * caustic * shaft_color.a * fade.x;
     gl_FragColor = vec4(shaft_color.rgb * intensity, intensity);
 }

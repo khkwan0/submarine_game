@@ -1,7 +1,7 @@
 local quality = require("main.quality")
 
-go.property("prop_offset_z", -86.0)
-go.property("prop_radius", 2.5)
+go.property("prop_offset_z", -172.0)
+go.property("prop_radius", 5.0)
 
 function init(self)
     self.active = {}

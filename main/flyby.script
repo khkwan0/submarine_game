@@ -14,8 +14,8 @@ local BASE_ROT = vmath.quat_rotation_y(math.pi)
 function init(self)
     _G.throttle = _G.throttle or 1.0
     _G.current_throttle = _G.throttle
-    _G.depth_m = _G.depth_m or 45.0
-    _G.target_depth_m = _G.target_depth_m or 45.0
+    _G.depth_m = _G.depth_m or 121.92 -- 400 ft
+    _G.target_depth_m = _G.target_depth_m or 121.92
     _G.pressure_atm = 1.0 + _G.depth_m / 10.08
     _G.cavitation = 0.0
     _G.depth_light = 1.0
@@ -46,7 +46,7 @@ function update(self, dt)
     _G.current_throttle = current
 
     -- Smooth depth change & subtle nose pitch while diving/rising
-    local target_depth = math.max(15.0, math.min(200.0, _G.target_depth_m or 45.0))
+    local target_depth = math.max(0.0, math.min(200.0, _G.target_depth_m or 45.0))
     _G.target_depth_m = target_depth
     local prev_depth = _G.depth_m or 45.0
     local dt_depth = 1.0 - math.exp(-self.depth_rate * dt)
@@ -54,11 +54,31 @@ function update(self, dt)
     _G.depth_m = depth
 
     local depth_vel = (depth - prev_depth) / math.max(dt, 0.001)
-    local desired_pitch = math.max(-0.11, math.min(0.11, -depth_vel * 0.006))
-    self.pitch = self.pitch + (desired_pitch - self.pitch) * math.min(1.0, 2.5 * dt)
+    -- Trigger scaled water breach / submerge splash when submarine sail (11m) or hull (3.5m) crosses surface
+    local sub_p = go.get_position()
+    local eff_spd = math.max(4.0, math.abs(self.speed * current) + math.abs(depth_vel) * 2.5)
+    if prev_depth > 11.0 and depth <= 11.0 then
+        msg.post("/splash_fx", "splash", { pos = vmath.vector3(sub_p.x, depth, sub_p.z), size = 6.5, speed = eff_spd, kind = "breach" })
+    elseif prev_depth <= 11.0 and depth > 11.0 then
+        msg.post("/splash_fx", "splash", { pos = vmath.vector3(sub_p.x, depth, sub_p.z), size = 6.5, speed = eff_spd, kind = "entry" })
+    elseif prev_depth > 3.5 and depth <= 3.5 then
+        msg.post("/splash_fx", "splash", { pos = vmath.vector3(sub_p.x, depth, sub_p.z), size = 12.0, speed = eff_spd, kind = "breach" })
+    elseif prev_depth <= 3.5 and depth > 3.5 then
+        msg.post("/splash_fx", "splash", { pos = vmath.vector3(sub_p.x, depth, sub_p.z), size = 12.0, speed = eff_spd, kind = "entry" })
+    end
+    local is_sub = ((_G.focus_kind or "sub") == "sub")
+    local plane_ord = is_sub and (_G.plane_order or 0.0) or 0.0
+    local desired_pitch
+    if math.abs(plane_ord) > 0.01 then
+        -- Direct W/S pitch control (W = nose up, S = nose down)
+        desired_pitch = math.max(-0.45, math.min(0.45, self.pitch + plane_ord * 0.35 * current * dt))
+    else
+        desired_pitch = math.max(-0.11, math.min(0.11, -depth_vel * 0.006))
+    end
+    self.pitch = self.pitch + (desired_pitch - self.pitch) * math.min(1.0, 3.0 * dt)
 
     -- Rudder deflection & yaw steering (turning scales with forward speed through water)
-    local target_rudder = (_G.rudder_order or 0.0) * 0.45
+    local target_rudder = (is_sub and (_G.rudder_order or 0.0) or 0.0) * 0.45
     self.rudder_angle = self.rudder_angle + (target_rudder - self.rudder_angle) * math.min(1.0, 4.0 * dt)
     go.set_rotation(vmath.quat_rotation_y(-self.rudder_angle), "/rudder_top")
     go.set_rotation(vmath.quat_rotation_y(-self.rudder_angle), "/rudder_bottom")
@@ -72,8 +92,10 @@ function update(self, dt)
     _G.heading_deg = deg
     _G.turn_rate_dps = -math.deg((self.yaw - prev_yaw) / math.max(dt, 0.001))
 
-    -- Articulate bow and stern dive planes to match depth change
-    local plane_angle = math.max(-0.42, math.min(0.42, depth_vel * 0.025))
+    -- Articulate bow and stern dive planes to match depth change or direct W/S pitch
+    local plane_angle = (math.abs(plane_ord) > 0.01)
+        and (-plane_ord * 0.42)
+        or math.max(-0.42, math.min(0.42, depth_vel * 0.025))
     self.plane_angle = self.plane_angle + (plane_angle - self.plane_angle) * math.min(1.0, 4.0 * dt)
     go.set_rotation(vmath.quat_rotation_x(-self.plane_angle), "/bow_plane")
     go.set_rotation(vmath.quat_rotation_x(self.plane_angle), "/stern_planes")
@@ -103,39 +125,12 @@ function update(self, dt)
         self.hit_cooldown = math.max(0.0, self.hit_cooldown - dt)
     end
 
-    -- Check canyon wall collision; stop hull motion but leave the user's ordered bell spinning!
-    if canyon.check_wall_hit(next_pos.x, next_pos.z, deg) then
-        local ordered = math.abs(_G.throttle or 0.0)
-        if not self.grounded and math.abs(current) > 0.05 then
-            -- Initial impact hit
-            local impact_strength = math.max(1.8, math.min(4.8, math.abs(current) * 3.8))
-            msg.post("/camera", "shake", { intensity = impact_strength, duration = 0.85 })
-            _G.hull_integrity = math.max(0.0, (_G.hull_integrity or 100.0) - (8.0 + math.abs(current) * 12.0))
-        elseif ordered > 0.05 then
-            -- Still grinding against the wall because the bell is pushing!
-            _G.hull_integrity = math.max(0.0, (_G.hull_integrity or 100.0) - ordered * 10.0 * dt)
-            if self.hit_cooldown <= 0.0 then
-                local grind_strength = math.max(0.6, math.min(2.2, ordered * 1.6))
-                msg.post("/camera", "shake", { intensity = grind_strength, duration = 0.35 })
-                self.hit_cooldown = 0.25
-            end
-        end
-
-        self.yaw = prev_yaw
-        go.set_rotation(vmath.quat_rotation_y(self.yaw) * BASE_ROT * vmath.quat_rotation_x(self.pitch))
-        _G.heading_deg = (-math.deg(self.yaw)) % 360.0
-        _G.current_throttle = 0.0
-        _G.turn_rate_dps = 0.0
-        _G.last_step_yd = 0.0
-        _G.hull_impact = true
-        self.grounded = true
-    else
-        pos = next_pos
-        go.set_position(pos)
-        _G.last_step_yd = math.abs(step_yd)
-        _G.hull_impact = false
-        self.grounded = false
-    end
+    -- Wall collision temporarily disabled
+    pos = next_pos
+    go.set_position(pos)
+    _G.last_step_yd = math.abs(step_yd)
+    _G.hull_impact = false
+    self.grounded = false
 
     _G.sub_x = pos.x
     _G.sub_z = pos.z

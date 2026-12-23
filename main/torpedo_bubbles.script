@@ -1,0 +1,235 @@
+local quality = require("main.quality")
+
+go.property("max_bubbles", 90)
+go.property("prop_offset_z", -2.85)
+go.property("prop_radius", 0.22)
+go.property("spawn_rate", 65.0)
+-- 65 knots at 1 Defold unit = 1 yard (20 kts = 11.252 yd/s => 65 kts = 36.569 yd/s)
+go.property("speed", 36.569)
+
+function init(self)
+    self.active = {}
+    self.free = {}
+    self.spawn_accum = 0.0
+    self.vortex_angle = 0.0
+    self.elapsed = 0.0
+    self.yaw = 0.0
+    self.pitch = 0.0
+    self.cmd_pitch = 0.0
+    self.cmd_yaw = 0.0
+    self.air_vy = 0.0
+    self.air_horiz = self.speed
+    self.airborne = false
+    self.settling = false
+    self.settle_vy = 0.0
+    self.t_vec = vmath.vector4(0, 0, 0, 0)
+    self.cp_vec = vmath.vector4(0, 0, 0, 0)
+    self.dl_vec = vmath.vector4(1, 1.35, 0, 0)
+end
+
+local function acquire_bubble(self, world_pos, size)
+    if #self.active >= self.max_bubbles then
+        return nil
+    end
+    local b = table.remove(self.free)
+    if b then
+        go.set_position(world_pos, b.id)
+        go.set_scale(size, b.id)
+        msg.post(b.model_url, "enable")
+        return b
+    end
+    local id = factory.create("#bubble_factory", world_pos, nil, nil, size)
+    if not id then
+        return nil
+    end
+    return {
+        id = id,
+        model_url = msg.url(nil, id, "model"),
+        pos = vmath.vector3(),
+        vel = vmath.vector3(),
+        age = 0.0,
+        max_age = 1.0,
+        base_size = 0.08,
+    }
+end
+
+local function release_bubble(self, idx)
+    local b = self.active[idx]
+    msg.post(b.model_url, "disable")
+    local last = #self.active
+    self.active[idx] = self.active[last]
+    self.active[last] = nil
+    self.free[#self.free + 1] = b
+end
+
+function update(self, dt)
+    if not _G.paused then
+        self.elapsed = self.elapsed + dt
+        local prev_yaw = self.yaw
+        local p_ord = 0.0
+        local r_ord = 0.0
+        if (_G.focus_kind or "sub") == "torpedo" and not self.airborne then
+            p_ord = _G.plane_order or 0.0
+            r_ord = _G.rudder_order or 0.0
+        end
+        local ease = 1.0 - math.exp(-3.2 * dt)
+        self.cmd_pitch = self.cmd_pitch + (p_ord - self.cmd_pitch) * ease
+        self.cmd_yaw = self.cmd_yaw + (r_ord - self.cmd_yaw) * ease
+        if not self.airborne then
+            if math.abs(self.cmd_pitch) > 0.01 then
+                self.settling = false
+            end
+            self.pitch = math.max(-0.85, math.min(0.85, self.pitch + self.cmd_pitch * 0.85 * dt))
+            self.yaw = self.yaw + self.cmd_yaw * 0.95 * dt
+        end
+
+        local cur_pos = go.get_position()
+        local surface_y = _G.depth_m or 45.0
+        local skim_y = surface_y - 1.1
+        local yaw_quat = vmath.quat_rotation_y(self.yaw)
+        local horiz_fwd = vmath.rotate(yaw_quat, vmath.vector3(0.0, 0.0, 1.0))
+
+        if self.airborne then
+            -- Ballistic arc above the surface: gravity pulls it back down
+            self.air_vy = self.air_vy - 9.81 * dt
+            cur_pos.x = cur_pos.x + horiz_fwd.x * (self.air_horiz * dt)
+            cur_pos.z = cur_pos.z + horiz_fwd.z * (self.air_horiz * dt)
+            cur_pos.y = cur_pos.y + self.air_vy * dt
+            -- Tilt nose smoothly along the ballistic trajectory
+            local target_pitch = math.atan2(self.air_vy, math.max(1.0, self.air_horiz))
+            self.pitch = self.pitch + (target_pitch - self.pitch) * math.min(1.0, 5.0 * dt)
+            if cur_pos.y <= surface_y and self.air_vy < 0.0 then
+                -- Water-entry splash proportional to torpedo size and impact speed
+                local impact_spd = math.sqrt(self.air_horiz * self.air_horiz + self.air_vy * self.air_vy)
+                msg.post("/splash_fx", "splash", {
+                    pos = vmath.vector3(cur_pos.x, surface_y, cur_pos.z),
+                    size = 1.2,
+                    speed = impact_spd,
+                    kind = "entry",
+                })
+                -- Smooth water re-entry: preserve damped plunge velocity into a gentle buoyancy bob
+                self.airborne = false
+                self.settling = true
+                self.settle_vy = self.air_vy * 0.45
+                self.air_vy = 0.0
+            end
+        elseif self.settling then
+            -- Slightly underdamped buoyancy spring so it plunges slightly, bobs once or twice, and levels out smoothly
+            local dy = skim_y - cur_pos.y
+            local accel_y = dy * 8.5 - self.settle_vy * 2.6
+            self.settle_vy = self.settle_vy + accel_y * dt
+            cur_pos.y = cur_pos.y + self.settle_vy * dt
+            -- Keep horizontal motion steady while settling
+            cur_pos.x = cur_pos.x + horiz_fwd.x * (self.speed * dt)
+            cur_pos.z = cur_pos.z + horiz_fwd.z * (self.speed * dt)
+            -- Gently couple nose pitch to the bobbing motion and level smoothly toward 0
+            local bob_pitch = math.max(-0.35, math.min(0.35, math.atan2(self.settle_vy, self.speed) * 1.35))
+            self.pitch = self.pitch + (bob_pitch - self.pitch) * math.min(1.0, 4.5 * dt)
+
+            if math.abs(dy) < 0.04 and math.abs(self.settle_vy) < 0.06 and math.abs(self.pitch) < 0.012 then
+                cur_pos.y = skim_y
+                self.pitch = 0.0
+                self.settle_vy = 0.0
+                self.settling = false
+            end
+        else
+            local rot_move = yaw_quat * vmath.quat_rotation_x(-self.pitch)
+            local fwd = vmath.rotate(rot_move, vmath.vector3(0.0, 0.0, 1.0))
+            cur_pos = cur_pos + fwd * (self.speed * dt)
+            if cur_pos.y > surface_y then
+                -- Water-breach splash proportional to torpedo size and speed
+                msg.post("/splash_fx", "splash", {
+                    pos = vmath.vector3(cur_pos.x, surface_y, cur_pos.z),
+                    size = 1.2,
+                    speed = self.speed,
+                    kind = "breach",
+                })
+                -- Breached the surface! Launch into ballistic arc preserving momentum
+                self.airborne = true
+                self.settling = false
+                self.air_vy = fwd.y * self.speed
+                self.air_horiz = math.max(1.0, math.sqrt(fwd.x * fwd.x + fwd.z * fwd.z) * self.speed)
+            end
+        end
+        local rot = yaw_quat * vmath.quat_rotation_x(-self.pitch)
+        go.set_rotation(rot)
+        go.set_position(cur_pos)
+        -- Expose torpedo telemetry for HUD when focused
+        _G.torpedo_x = cur_pos.x
+        _G.torpedo_z = cur_pos.z
+        _G.torpedo_depth_m = math.max(0.0, surface_y - cur_pos.y)
+        _G.torpedo_speed_kts = self.speed / 0.5626
+        _G.torpedo_heading_deg = (-math.deg(self.yaw)) % 360.0
+        _G.torpedo_turn_rate_dps = -math.deg((self.yaw - prev_yaw) / math.max(dt, 0.001))
+        self.vortex_angle = self.vortex_angle + 36.0 * dt
+        self.spawn_accum = self.spawn_accum + self.spawn_rate * dt
+
+        if self.spawn_accum >= 1.0 then
+            local torp_pos = go.get_world_position()
+            local torp_rot = go.get_world_rotation()
+            while self.spawn_accum >= 1.0 do
+                self.spawn_accum = self.spawn_accum - 1.0
+                local ang = self.vortex_angle + (math.random() - 0.5) * 1.1
+                local r = self.prop_radius * (0.25 + math.random() * 0.75)
+                local local_pos = vmath.vector3(math.cos(ang) * r, math.sin(ang) * r, self.prop_offset_z)
+                local world_pos = torp_pos + vmath.rotate(torp_rot, local_pos)
+                local base_size = 0.07 + math.random() * 0.11
+                local b = acquire_bubble(self, world_pos, base_size * 0.4)
+                if b then
+                    b.pos.x, b.pos.y, b.pos.z = world_pos.x, world_pos.y, world_pos.z
+                    -- High-speed turbulent pump-jet exhaust wake streaming aft (-Z)
+                    local local_vel = vmath.vector3(
+                        -math.sin(ang) * 2.2 + (math.random() - 0.5) * 1.2,
+                         math.cos(ang) * 2.2 + (math.random() - 0.5) * 1.2,
+                        -(12.0 + math.random() * 7.0)
+                    )
+                    local wv = vmath.rotate(torp_rot, local_vel)
+                    b.vel.x, b.vel.y, b.vel.z = wv.x, wv.y, wv.z
+                    b.age = 0.0
+                    b.max_age = 0.8 + math.random() * 0.7
+                    b.base_size = base_size
+                    self.active[#self.active + 1] = b
+                end
+            end
+        end
+
+        local drag = math.exp(-1.8 * dt)
+        local i = #self.active
+        while i >= 1 do
+            local b = self.active[i]
+            b.age = b.age + dt
+            if b.age >= b.max_age then
+                release_bubble(self, i)
+            else
+                b.vel.x = b.vel.x * drag
+                b.vel.z = b.vel.z * drag
+                b.vel.y = b.vel.y * drag + 0.85 * dt
+                b.pos.x = b.pos.x + b.vel.x * dt
+                b.pos.y = b.pos.y + b.vel.y * dt
+                b.pos.z = b.pos.z + b.vel.z * dt
+                go.set_position(b.pos, b.id)
+
+                local life = b.age / b.max_age
+                local scale_mult = (life < 0.12) and (0.4 + 0.6 * (life / 0.12)) or math.max(0.01, 1.0 - ((life - 0.12) / 0.88))
+                go.set_scale(b.base_size * scale_mult, b.id)
+            end
+            i = i - 1
+        end
+    end
+
+    -- Keep shader uniforms synced to match the submarine (lighting, caustics, Shift outline)
+    local cp = go.get_world_position("/camera")
+    local q = quality.current()
+    self.t_vec.x = self.elapsed
+    self.t_vec.y = _G.depth_m or 45.0
+    self.cp_vec.x, self.cp_vec.y, self.cp_vec.z = cp.x, cp.y, cp.z
+    self.cp_vec.w = _G.show_outline or 0.0
+    self.dl_vec.x = _G.depth_light or 1.0
+    self.dl_vec.y = q.caustics_detail
+    go.set("#model", "time", self.t_vec)
+    go.set("#model", "cam_pos", self.cp_vec)
+    go.set("#model", "depth_light", self.dl_vec)
+    go.set("/torpedo_rotor#model", "time", self.t_vec)
+    go.set("/torpedo_rotor#model", "cam_pos", self.cp_vec)
+    go.set("/torpedo_rotor#model", "depth_light", self.dl_vec)
+end

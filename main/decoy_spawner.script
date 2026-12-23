@@ -1,0 +1,72 @@
+local MAX_DECOYS = 14
+
+-- 14 one-time-use launch tubes: 1..7 along port_dihedral fin, 8..14 along starboard_dihedral fin (2x scaled sub local space)
+-- P1..P3 reuse P4..P6 positions and S1..S3 reuse S4..S6 positions to clear the shroud and propeller
+local SPAWN_POINTS = {}
+local TUBE_NAMES = {}
+do
+    local z_center = 146.435
+    -- 1..7: port dihedral fin (-3.887, -3.887) -> (-9.177, -9.177)
+    for i = 0, 6 do
+        local eff_i = (i < 3) and (i + 3) or i
+        local t = 0.08 + (eff_i / 6.0) * 0.84
+        local xy = -3.887 + (-9.177 - (-3.887)) * t
+        table.insert(SPAWN_POINTS, vmath.vector3(xy, xy, z_center))
+        table.insert(TUBE_NAMES, string.format("ADC MK4 DECOY P%d", i + 1))
+    end
+    -- 8..14: starboard dihedral fin (+3.887, -3.887) -> (+9.177, -9.177)
+    for i = 0, 6 do
+        local eff_i = (i < 3) and (i + 3) or i
+        local t = 0.08 + (eff_i / 6.0) * 0.84
+        local x = 3.887 + (9.177 - 3.887) * t
+        local y = -3.887 + (-9.177 - (-3.887)) * t
+        table.insert(SPAWN_POINTS, vmath.vector3(x, y, z_center))
+        table.insert(TUBE_NAMES, string.format("ADC MK4 DECOY S%d", i + 1))
+    end
+end
+
+function init(self)
+    self.used_slots = {}
+    self.launched_count = 0
+    _G.decoys_remaining = MAX_DECOYS
+    _G.active_decoys = {}
+end
+
+function on_message(self, message_id, message, sender)
+    if message_id == hash("launch_decoy") then
+        local slot = message and message.slot
+        if not slot or slot < 1 or slot > MAX_DECOYS then
+            return
+        end
+        if self.used_slots[slot] or self.launched_count >= MAX_DECOYS then
+            return
+        end
+
+        self.used_slots[slot] = true
+        self.launched_count = self.launched_count + 1
+        _G.decoys_remaining = MAX_DECOYS - self.launched_count
+
+        local sub_pos = go.get_world_position("/submarine")
+        local sub_rot = go.get_world_rotation("/submarine")
+        local local_offset = SPAWN_POINTS[slot]
+        local spawn_pos = sub_pos + vmath.rotate(sub_rot, local_offset)
+
+        local ids = collectionfactory.create("#factory", spawn_pos, sub_rot)
+        if ids then
+            local decoy_id = ids[hash("/decoy")]
+            if not decoy_id then
+                for _, id in pairs(ids) do
+                    decoy_id = id
+                    break
+                end
+            end
+            local entry = {
+                id = decoy_id,
+                name = TUBE_NAMES[slot],
+            }
+            table.insert(_G.active_decoys, entry)
+            _G.active_decoy = decoy_id
+            msg.post("/camera", "focus_decoy", { decoy_id = decoy_id })
+        end
+    end
+end

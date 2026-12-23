@@ -5,7 +5,7 @@ fonts {
 }
 nodes {
   position {
-    x: 110.0
+    x: 92.0
     y: 44.0
     z: 0.0
     w: 1.0
@@ -17,7 +17,7 @@ nodes {
     w: 1.0
   }
   size {
-    x: 160.0
+    x: 136.0
     y: 44.0
     z: 0.0
     w: 1.0
@@ -31,6 +31,8 @@ nodes {
   type: TYPE_BOX
   blend_mode: BLEND_MODE_ALPHA
   id: "mast_btn"
+  xanchor: XANCHOR_LEFT
+  yanchor: YANCHOR_BOTTOM
   inherit_alpha: true
   alpha: 0.9
 }
@@ -48,7 +50,7 @@ nodes {
     w: 1.0
   }
   size {
-    x: 160.0
+    x: 132.0
     y: 44.0
     z: 0.0
     w: 1.0
@@ -69,7 +71,7 @@ nodes {
 }
 nodes {
   position {
-    x: 286.0
+    x: 240.0
     y: 44.0
     z: 0.0
     w: 1.0
@@ -81,7 +83,7 @@ nodes {
     w: 1.0
   }
   size {
-    x: 160.0
+    x: 136.0
     y: 44.0
     z: 0.0
     w: 1.0
@@ -95,6 +97,8 @@ nodes {
   type: TYPE_BOX
   blend_mode: BLEND_MODE_ALPHA
   id: "reset_cam_btn"
+  xanchor: XANCHOR_LEFT
+  yanchor: YANCHOR_BOTTOM
   inherit_alpha: true
   alpha: 0.9
 }
@@ -112,7 +116,7 @@ nodes {
     w: 1.0
   }
   size {
-    x: 160.0
+    x: 132.0
     y: 44.0
     z: 0.0
     w: 1.0
@@ -133,7 +137,7 @@ nodes {
 }
 nodes {
   position {
-    x: 462.0
+    x: 388.0
     y: 44.0
     z: 0.0
     w: 1.0
@@ -145,7 +149,7 @@ nodes {
     w: 1.0
   }
   size {
-    x: 160.0
+    x: 136.0
     y: 44.0
     z: 0.0
     w: 1.0
@@ -159,6 +163,8 @@ nodes {
   type: TYPE_BOX
   blend_mode: BLEND_MODE_ALPHA
   id: "quality_btn"
+  xanchor: XANCHOR_LEFT
+  yanchor: YANCHOR_BOTTOM
   inherit_alpha: true
   alpha: 0.9
 }
@@ -176,7 +182,7 @@ nodes {
     w: 1.0
   }
   size {
-    x: 160.0
+    x: 132.0
     y: 44.0
     z: 0.0
     w: 1.0
@@ -197,7 +203,7 @@ nodes {
 }
 nodes {
   position {
-    x: 780.0
+    x: 536.0
     y: 44.0
     z: 0.0
     w: 1.0
@@ -209,7 +215,73 @@ nodes {
     w: 1.0
   }
   size {
-    x: 240.0
+    x: 136.0
+    y: 44.0
+    z: 0.0
+    w: 1.0
+  }
+  color {
+    x: 0.14
+    y: 0.34
+    z: 0.46
+    w: 0.9
+  }
+  type: TYPE_BOX
+  blend_mode: BLEND_MODE_ALPHA
+  id: "decoy_btn"
+  xanchor: XANCHOR_LEFT
+  yanchor: YANCHOR_BOTTOM
+  inherit_alpha: true
+  alpha: 0.9
+}
+nodes {
+  position {
+    x: 0.0
+    y: 0.0
+    z: 0.0
+    w: 1.0
+  }
+  scale {
+    x: 1.0
+    y: 1.0
+    z: 1.0
+    w: 1.0
+  }
+  size {
+    x: 132.0
+    y: 44.0
+    z: 0.0
+    w: 1.0
+  }
+  color {
+    x: 0.95
+    y: 0.95
+    z: 0.78
+    w: 1.0
+  }
+  type: TYPE_TEXT
+  blend_mode: BLEND_MODE_ALPHA
+  text: "LAUNCH DECOY"
+  font: "default"
+  id: "decoy_label"
+  parent: "decoy_btn"
+  inherit_alpha: true
+}
+nodes {
+  position {
+    x: 800.0
+    y: 44.0
+    z: 0.0
+    w: 1.0
+  }
+  scale {
+    x: 1.0
+    y: 1.0
+    z: 1.0
+    w: 1.0
+  }
+  size {
+    x: 220.0
     y: 24.0
     z: 0.0
     w: 1.0
@@ -223,6 +295,8 @@ nodes {
   type: TYPE_BOX
   blend_mode: BLEND_MODE_ALPHA
   id: "rudder_track"
+  xanchor: XANCHOR_RIGHT
+  yanchor: YANCHOR_BOTTOM
   inherit_alpha: true
   alpha: 0.85
 }
@@ -382,9 +456,42 @@ nodes {
   }
   type: TYPE_TEXT
   blend_mode: BLEND_MODE_ALPHA
-  text: "LEG 1/4: HDG 000 N  150 yd  (45 m)"
+  text: ""
   font: "default"
   id: "leg_label"
+  parent: "compass_bg"
+  inherit_alpha: true
+}
+nodes {
+  position {
+    x: 0.0
+    y: -54.0
+    z: 0.0
+    w: 1.0
+  }
+  scale {
+    x: 1.0
+    y: 1.0
+    z: 1.0
+    w: 1.0
+  }
+  size {
+    x: 280.0
+    y: 22.0
+    z: 0.0
+    w: 1.0
+  }
+  color {
+    x: 0.95
+    y: 0.90
+    z: 0.55
+    w: 1.0
+  }
+  type: TYPE_TEXT
+  blend_mode: BLEND_MODE_ALPHA
+  text: "FOCUS: SUBMARINE"
+  font: "default"
+  id: "focus_label"
   parent: "compass_bg"
   inherit_alpha: true
 }

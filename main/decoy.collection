@@ -1,0 +1,62 @@
+name: "decoy"
+scale_along_z: 0
+embedded_instances {
+  id: "decoy"
+  children: "decoy_rotor"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/decoy_body.model\"\n"
+  "}\n"
+  "components {\n"
+  "  id: \"bubble_factory\"\n"
+  "  component: \"/main/bubble.factory\"\n"
+  "}\n"
+  "components {\n"
+  "  id: \"bubbles\"\n"
+  "  component: \"/main/decoy_bubbles.script\"\n"
+  "}\n"
+  "components {\n"
+  "  id: \"lifecycle\"\n"
+  "  component: \"/main/decoy_lifecycle.script\"\n"
+  "}\n"
+  ""
+  position {
+    x: 0.0
+    y: 0.0
+    z: 0.0
+  }
+  rotation {
+    x: 0.0
+    y: 0.0
+    z: 0.0
+    w: 1.0
+  }
+  scale3 {
+    x: 3.5
+    y: 3.5
+    z: 3.5
+  }
+}
+embedded_instances {
+  id: "decoy_rotor"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/decoy_rotor.model\"\n"
+  "}\n"
+  "components {\n"
+  "  id: \"script\"\n"
+  "  component: \"/main/decoy_rotor.script\"\n"
+  "}\n"
+  ""
+  position {
+    x: 0.0
+    y: 0.0
+    z: 0.0
+  }
+  rotation {
+    x: 0.0
+    y: 0.0
+    z: 0.0
+    w: 1.0
+  }
+}

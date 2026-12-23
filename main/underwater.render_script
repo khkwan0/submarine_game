@@ -1,6 +1,8 @@
 function init(self)
     self.sky_pred = render.predicate({"sky"})
     self.model_pred = render.predicate({"model"})
+    self.water_pred = render.predicate({"water"})
+    self.splash_pred = render.predicate({"splash"})
     self.lightshaft_pred = render.predicate({"lightshaft"})
     self.snow_pred = render.predicate({"snow"})
     self.bubble_pred = render.predicate({"bubble"})
@@ -33,30 +35,45 @@ function update(self)
     render.disable_state(graphics.STATE_BLEND)
     render.draw(self.sky_pred)
 
-    -- 2. Opaque 3D models (submarine + rotor + mast when raised) with frustum culling
+    -- 2. Opaque 3D models (skip frustum culling when Shift outline mode is held so small/distant objects stay visible)
     render.set_depth_mask(true)
     render.enable_state(graphics.STATE_DEPTH_TEST)
     render.enable_state(graphics.STATE_CULL_FACE)
     render.disable_state(graphics.STATE_BLEND)
-    render.draw(self.model_pred, self.frustum_opts)
+    if (_G.show_outline or 0.0) > 0.5 then
+        render.draw(self.model_pred)
+    else
+        render.draw(self.model_pred, self.frustum_opts)
+    end
 
-    -- 3. Volumetric underwater light shafts (single-sided additive, frustum-culled, no depth write)
+    -- 3 & 4. Underwater light shafts & marine snow (only drawn when camera is submerged)
+    if not _G.cam_above_water then
+        render.set_depth_mask(false)
+        render.enable_state(graphics.STATE_DEPTH_TEST)
+        render.enable_state(graphics.STATE_CULL_FACE)
+        render.enable_state(graphics.STATE_BLEND)
+        render.set_blend_func(graphics.BLEND_FACTOR_ONE, graphics.BLEND_FACTOR_ONE)
+        render.draw(self.lightshaft_pred, self.frustum_opts)
+
+        render.disable_state(graphics.STATE_CULL_FACE)
+        render.draw(self.snow_pred)
+    end
+
+    -- 5. Cavitation bubbles (alpha-blended glassy billboards)
     render.set_depth_mask(false)
     render.enable_state(graphics.STATE_DEPTH_TEST)
-    render.enable_state(graphics.STATE_CULL_FACE)
-    render.enable_state(graphics.STATE_BLEND)
-    render.set_blend_func(graphics.BLEND_FACTOR_ONE, graphics.BLEND_FACTOR_ONE)
-    render.draw(self.lightshaft_pred, self.frustum_opts)
-
-    -- 4. Marine snow billboards (vertex-culled in shader, additive, no depth write)
     render.disable_state(graphics.STATE_CULL_FACE)
-    render.draw(self.snow_pred)
-
-    -- 5. Cavitation bubbles (alpha-blended glassy billboards; pooled & culled in cavitation.script)
+    render.enable_state(graphics.STATE_BLEND)
     render.set_blend_func(graphics.BLEND_FACTOR_SRC_ALPHA, graphics.BLEND_FACTOR_ONE_MINUS_SRC_ALPHA)
     render.draw(self.bubble_pred)
 
-    -- 6. GUI
+    -- 6. 3D Ocean Surface (animated waves, Kelvin wakes, Fresnel, Snell's window from below)
+    render.draw(self.water_pred)
+
+    -- 7. Breach & water-entry spray plumes (drawn above ocean surface)
+    render.draw(self.splash_pred)
+
+    -- 8. GUI
     render.set_view(vmath.matrix4())
     render.set_projection(vmath.matrix4_orthographic(0, w, 0, h, -1, 1))
     render.disable_state(graphics.STATE_DEPTH_TEST)

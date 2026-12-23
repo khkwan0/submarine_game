@@ -2,12 +2,12 @@ name: "main"
 scale_along_z: 0
 embedded_instances {
   id: "submarine"
-  children: "rotor"
-  children: "mast"
   children: "bow_plane"
-  children: "stern_planes"
-  children: "rudder_top"
+  children: "mast"
+  children: "rotor"
   children: "rudder_bottom"
+  children: "rudder_top"
+  children: "stern_planes"
   data: "components {\n"
   "  id: \"model\"\n"
   "  component: \"/main/submarine.model\"\n"
@@ -22,15 +22,16 @@ embedded_instances {
   "}\n"
   ""
   position {
-    x: 0.0
-    y: 0.0
     z: -220.0
   }
   rotation {
-    x: 0.0
     y: 1.0
-    z: 0.0
     w: 0.0
+  }
+  scale3 {
+    x: 2.0
+    y: 2.0
+    z: 2.0
   }
 }
 embedded_instances {
@@ -44,17 +45,6 @@ embedded_instances {
   "  component: \"/main/rotor.script\"\n"
   "}\n"
   ""
-  position {
-    x: 0.0
-    y: 0.0
-    z: 0.0
-  }
-  rotation {
-    x: 0.0
-    y: 0.0
-    z: 0.0
-    w: 1.0
-  }
 }
 embedded_instances {
   id: "mast"
@@ -68,15 +58,7 @@ embedded_instances {
   "}\n"
   ""
   position {
-    x: 0.0
     y: -4.2
-    z: 0.0
-  }
-  rotation {
-    x: 0.0
-    y: 0.0
-    z: 0.0
-    w: 1.0
   }
 }
 embedded_instances {
@@ -87,15 +69,8 @@ embedded_instances {
   "}\n"
   ""
   position {
-    x: 0.0
     y: 1.0391
     z: -54.2658
-  }
-  rotation {
-    x: 0.0
-    y: 0.0
-    z: 0.0
-    w: 1.0
   }
 }
 embedded_instances {
@@ -106,15 +81,8 @@ embedded_instances {
   "}\n"
   ""
   position {
-    x: 0.0
     y: 1.0392
     z: 73.4056
-  }
-  rotation {
-    x: 0.0
-    y: 0.0
-    z: 0.0
-    w: 1.0
   }
 }
 embedded_instances {
@@ -125,15 +93,8 @@ embedded_instances {
   "}\n"
   ""
   position {
-    x: 0.0
     y: 5.9626
     z: 73.1363
-  }
-  rotation {
-    x: 0.0
-    y: 0.0
-    z: 0.0
-    w: 1.0
   }
 }
 embedded_instances {
@@ -144,15 +105,8 @@ embedded_instances {
   "}\n"
   ""
   position {
-    x: 0.0
     y: -4.6185
     z: 73.2173
-  }
-  rotation {
-    x: 0.0
-    y: 0.0
-    z: 0.0
-    w: 1.0
   }
 }
 embedded_instances {
@@ -162,17 +116,6 @@ embedded_instances {
   "  component: \"/main/ui.gui\"\n"
   "}\n"
   ""
-  position {
-    x: 0.0
-    y: 0.0
-    z: 0.0
-  }
-  rotation {
-    x: 0.0
-    y: 0.0
-    z: 0.0
-    w: 1.0
-  }
 }
 embedded_instances {
   id: "marine_snow"
@@ -185,17 +128,6 @@ embedded_instances {
   "  component: \"/main/marine_snow.script\"\n"
   "}\n"
   ""
-  position {
-    x: 0.0
-    y: 0.0
-    z: 0.0
-  }
-  rotation {
-    x: 0.0
-    y: 0.0
-    z: 0.0
-    w: 1.0
-  }
 }
 embedded_instances {
   id: "camera"
@@ -206,25 +138,17 @@ embedded_instances {
   "embedded_components {\n"
   "  id: \"camera\"\n"
   "  type: \"camera\"\n"
-  "  data: \"aspect_ratio: 1.0\\n\"\n"
-  "  \"fov: 0.7854\\n\"\n"
-  "  \"near_z: 0.1\\n\"\n"
-  "  \"far_z: 1000.0\\n\"\n"
-  "  \"auto_aspect_ratio: 1\\n\"\n"
-  "  \"orthographic_projection: 0\\n\"\n"
-  "  \"\"\n"
+  "  data: \"aspect_ratio: 1.0\\n"
+  "fov: 0.7854\\n"
+  "near_z: 0.1\\n"
+  "far_z: 1000.0\\n"
+  "auto_aspect_ratio: 1\\n"
+  "\"\n"
   "}\n"
   ""
   position {
     x: 35.0
     y: 12.0
-    z: 0.0
-  }
-  rotation {
-    x: 0.0
-    y: 0.0
-    z: 0.0
-    w: 1.0
   }
 }
 embedded_instances {
@@ -238,17 +162,6 @@ embedded_instances {
   "  component: \"/main/lightshaft_spawner.script\"\n"
   "}\n"
   ""
-  position {
-    x: 0.0
-    y: 0.0
-    z: 0.0
-  }
-  rotation {
-    x: 0.0
-    y: 0.0
-    z: 0.0
-    w: 1.0
-  }
 }
 embedded_instances {
   id: "ocean_bg"
@@ -257,17 +170,30 @@ embedded_instances {
   "  component: \"/main/ocean_bg.model\"\n"
   "}\n"
   ""
-  position {
-    x: 0.0
-    y: 0.0
-    z: 0.0
-  }
-  rotation {
-    x: 0.0
-    y: 0.0
-    z: 0.0
-    w: 1.0
-  }
+}
+embedded_instances {
+  id: "water_surface"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/water_surface.model\"\n"
+  "}\n"
+  "components {\n"
+  "  id: \"script\"\n"
+  "  component: \"/main/water_surface.script\"\n"
+  "}\n"
+  ""
+}
+embedded_instances {
+  id: "splash_fx"
+  data: "components {\n"
+  "  id: \"factory\"\n"
+  "  component: \"/main/splash.factory\"\n"
+  "}\n"
+  "components {\n"
+  "  id: \"script\"\n"
+  "  component: \"/main/splash_fx.script\"\n"
+  "}\n"
+  ""
 }
 embedded_instances {
   id: "cavitation"
@@ -280,15 +206,50 @@ embedded_instances {
   "  component: \"/main/cavitation.script\"\n"
   "}\n"
   ""
+}
+embedded_instances {
+  id: "decoy_spawner"
+  data: "components {\n"
+  "  id: \"factory\"\n"
+  "  component: \"/main/decoy.collectionfactory\"\n"
+  "}\n"
+  "components {\n"
+  "  id: \"script\"\n"
+  "  component: \"/main/decoy_spawner.script\"\n"
+  "}\n"
+  ""
+}
+embedded_instances {
+  id: "torpedo"
+  children: "torpedo_rotor"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/torpedo_body.model\"\n"
+  "}\n"
+  "components {\n"
+  "  id: \"bubble_factory\"\n"
+  "  component: \"/main/bubble.factory\"\n"
+  "}\n"
+  "components {\n"
+  "  id: \"bubbles\"\n"
+  "  component: \"/main/torpedo_bubbles.script\"\n"
+  "}\n"
+  ""
   position {
-    x: 0.0
-    y: 0.0
-    z: 0.0
+    x: 35.0
+    y: 12.0
+    z: -1313.6
   }
-  rotation {
-    x: 0.0
-    y: 0.0
-    z: 0.0
-    w: 1.0
-  }
+}
+embedded_instances {
+  id: "torpedo_rotor"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/torpedo_rotor.model\"\n"
+  "}\n"
+  "components {\n"
+  "  id: \"script\"\n"
+  "  component: \"/main/torpedo_rotor.script\"\n"
+  "}\n"
+  ""
 }

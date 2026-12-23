@@ -1,0 +1,6 @@
+mesh: "/decoy_rotor.glb"
+name: "decoy_rotor"
+materials {
+  name: "default"
+  material: "/main/submarine.material"
+}
