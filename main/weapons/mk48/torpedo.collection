@@ -1,0 +1,61 @@
+name: "torpedo"
+scale_along_z: 0
+embedded_instances {
+  id: "torpedo"
+  children: "torpedo_rotor"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/weapons/mk48/torpedo_body.model\"\n"
+  "}\n"
+  "components {\n"
+  "  id: \"bubble_factory\"\n"
+  "  component: \"/main/fx/bubble.factory\"\n"
+  "}\n"
+  "components {\n"
+  "  id: \"bubbles\"\n"
+  "  component: \"/main/weapons/mk48/torpedo_bubbles.script\"\n"
+  "}\n"
+  "components {\n"
+  "  id: \"ping_sound\"\n"
+  "  component: \"/main/weapons/mk48/torpedo_ping.sound\"\n"
+  "}\n"
+  "components {\n"
+  "  id: \"drive_sound\"\n"
+  "  component: \"/main/weapons/mk48/torpedo_drive.sound\"\n"
+  "}\n"
+  ""
+  position {
+    x: 0.0
+    y: 0.0
+    z: 0.0
+  }
+  rotation {
+    x: 0.0
+    y: 0.0
+    z: 0.0
+    w: 1.0
+  }
+}
+embedded_instances {
+  id: "torpedo_rotor"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/weapons/mk48/torpedo_rotor.model\"\n"
+  "}\n"
+  "components {\n"
+  "  id: \"script\"\n"
+  "  component: \"/main/weapons/mk48/torpedo_rotor.script\"\n"
+  "}\n"
+  ""
+  position {
+    x: 0.0
+    y: 0.0
+    z: 0.0
+  }
+  rotation {
+    x: 0.0
+    y: 0.0
+    z: 0.0
+    w: 1.0
+  }
+}

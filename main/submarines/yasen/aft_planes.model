@@ -1,0 +1,6 @@
+mesh: "/assets/submarines/yasen/yasen_aft_planes.glb"
+name: "aft_planes"
+materials {
+  name: "default"
+  material: "/main/submarines/virginia/submarine.material"
+}

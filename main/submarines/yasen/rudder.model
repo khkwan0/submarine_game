@@ -1,0 +1,6 @@
+mesh: "/assets/submarines/yasen/yasen_rudder.glb"
+name: "rudder"
+materials {
+  name: "default"
+  material: "/main/submarines/virginia/submarine.material"
+}

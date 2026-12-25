@@ -1,6 +1,0 @@
-mesh: "/vasub_rotor.glb"
-name: "rotor"
-materials {
-  name: "default"
-  material: "/main/submarine.material"
-}

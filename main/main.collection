@@ -1,6 +1,18 @@
 name: "main"
 scale_along_z: 0
 embedded_instances {
+  id: "game_controller"
+  data: "components {\n"
+  "  id: \"script\"\n"
+  "  component: \"/main/core/game_controller.script\"\n"
+  "}\n"
+  "components {\n"
+  "  id: \"yasen_factory\"\n"
+  "  component: \"/main/submarines/yasen/yasen.collectionfactory\"\n"
+  "}\n"
+  ""
+}
+embedded_instances {
   id: "submarine"
   children: "bow_plane"
   children: "mast"
@@ -9,41 +21,49 @@ embedded_instances {
   children: "rudder_top"
   children: "stern_planes"
   children: "sub_decals"
+  children: "shutter_port_upper"
+  children: "shutter_port_lower"
+  children: "shutter_stbd_upper"
+  children: "shutter_stbd_lower"
   data: "components {\n"
   "  id: \"model\"\n"
-  "  component: \"/main/submarine.model\"\n"
+  "  component: \"/main/submarines/virginia/submarine.model\"\n"
   "}\n"
   "components {\n"
   "  id: \"underwater\"\n"
-  "  component: \"/main/underwater.script\"\n"
+  "  component: \"/main/core/underwater.script\"\n"
+  "}\n"
+  "components {\n"
+  "  id: \"virginia\"\n"
+  "  component: \"/main/submarines/virginia/virginia.script\"\n"
   "}\n"
   "components {\n"
   "  id: \"flyby\"\n"
-  "  component: \"/main/flyby.script\"\n"
+  "  component: \"/main/core/player.script\"\n"
   "}\n"
   "components {\n"
   "  id: \"ping_sound\"\n"
-  "  component: \"/main/sub_ping.sound\"\n"
+  "  component: \"/main/submarines/virginia/sub_ping.sound\"\n"
   "}\n"
   "components {\n"
   "  id: \"recv_ping_sound\"\n"
-  "  component: \"/main/receiving_ping.sound\"\n"
+  "  component: \"/main/submarines/virginia/receiving_ping.sound\"\n"
   "}\n"
   "components {\n"
   "  id: \"torp_recv_sound\"\n"
-  "  component: \"/main/torpedo_ping_recv.sound\"\n"
+  "  component: \"/main/weapons/mk48/torpedo_ping_recv.sound\"\n"
   "}\n"
   "components {\n"
   "  id: \"creak_sound\"\n"
-  "  component: \"/main/hull_creak.sound\"\n"
+  "  component: \"/main/submarines/virginia/hull_creak.sound\"\n"
   "}\n"
   "components {\n"
   "  id: \"machinery_sound\"\n"
-  "  component: \"/main/sub_machinery.sound\"\n"
+  "  component: \"/main/submarines/virginia/sub_machinery.sound\"\n"
   "}\n"
   "components {\n"
   "  id: \"prop_sound\"\n"
-  "  component: \"/main/sub_prop.sound\"\n"
+  "  component: \"/main/submarines/virginia/sub_prop.sound\"\n"
   "}\n"
   ""
   position {
@@ -64,11 +84,11 @@ embedded_instances {
   id: "rotor"
   data: "components {\n"
   "  id: \"model\"\n"
-  "  component: \"/main/rotor.model\"\n"
+  "  component: \"/main/submarines/virginia/rotor.model\"\n"
   "}\n"
   "components {\n"
   "  id: \"script\"\n"
-  "  component: \"/main/rotor.script\"\n"
+  "  component: \"/main/submarines/virginia/rotor.script\"\n"
   "}\n"
   ""
 }
@@ -76,11 +96,11 @@ embedded_instances {
   id: "mast"
   data: "components {\n"
   "  id: \"model\"\n"
-  "  component: \"/main/mast.model\"\n"
+  "  component: \"/main/submarines/virginia/mast.model\"\n"
   "}\n"
   "components {\n"
   "  id: \"script\"\n"
-  "  component: \"/main/mast.script\"\n"
+  "  component: \"/main/submarines/virginia/mast.script\"\n"
   "}\n"
   ""
   position {
@@ -91,7 +111,7 @@ embedded_instances {
   id: "bow_plane"
   data: "components {\n"
   "  id: \"model\"\n"
-  "  component: \"/main/bow_plane.model\"\n"
+  "  component: \"/main/submarines/virginia/bow_plane.model\"\n"
   "}\n"
   ""
   position {
@@ -103,7 +123,7 @@ embedded_instances {
   id: "stern_planes"
   data: "components {\n"
   "  id: \"model\"\n"
-  "  component: \"/main/stern_planes.model\"\n"
+  "  component: \"/main/submarines/virginia/stern_planes.model\"\n"
   "}\n"
   ""
   position {
@@ -116,7 +136,7 @@ embedded_instances {
   children: "rudder_decals"
   data: "components {\n"
   "  id: \"model\"\n"
-  "  component: \"/main/rudder_top.model\"\n"
+  "  component: \"/main/submarines/virginia/rudder_top.model\"\n"
   "}\n"
   ""
   position {
@@ -128,7 +148,7 @@ embedded_instances {
   id: "rudder_decals"
   data: "components {\n"
   "  id: \"model\"\n"
-  "  component: \"/main/rudder_decals.model\"\n"
+  "  component: \"/main/submarines/virginia/rudder_decals.model\"\n"
   "}\n"
   ""
 }
@@ -136,7 +156,7 @@ embedded_instances {
   id: "rudder_bottom"
   data: "components {\n"
   "  id: \"model\"\n"
-  "  component: \"/main/rudder_bottom.model\"\n"
+  "  component: \"/main/submarines/virginia/rudder_bottom.model\"\n"
   "}\n"
   ""
   position {
@@ -148,7 +168,7 @@ embedded_instances {
   id: "sub_decals"
   data: "components {\n"
   "  id: \"model\"\n"
-  "  component: \"/main/sub_decals.model\"\n"
+  "  component: \"/main/submarines/virginia/sub_decals.model\"\n"
   "}\n"
   ""
 }
@@ -156,7 +176,7 @@ embedded_instances {
   id: "ui"
   data: "components {\n"
   "  id: \"gui\"\n"
-  "  component: \"/main/ui.gui\"\n"
+  "  component: \"/main/ui/ui.gui\"\n"
   "}\n"
   ""
 }
@@ -164,11 +184,11 @@ embedded_instances {
   id: "marine_snow"
   data: "components {\n"
   "  id: \"model\"\n"
-  "  component: \"/main/marine_snow.model\"\n"
+  "  component: \"/main/ocean/marine_snow.model\"\n"
   "}\n"
   "components {\n"
   "  id: \"script\"\n"
-  "  component: \"/main/marine_snow.script\"\n"
+  "  component: \"/main/ocean/marine_snow.script\"\n"
   "}\n"
   ""
 }
@@ -176,7 +196,7 @@ embedded_instances {
   id: "camera"
   data: "components {\n"
   "  id: \"track\"\n"
-  "  component: \"/main/camera_track.script\"\n"
+  "  component: \"/main/core/camera_track.script\"\n"
   "}\n"
   "embedded_components {\n"
   "  id: \"camera\"\n"
@@ -198,11 +218,11 @@ embedded_instances {
   id: "lightshaft_spawner"
   data: "components {\n"
   "  id: \"factory\"\n"
-  "  component: \"/main/lightshaft.factory\"\n"
+  "  component: \"/main/ocean/lightshaft.factory\"\n"
   "}\n"
   "components {\n"
   "  id: \"script\"\n"
-  "  component: \"/main/lightshaft_spawner.script\"\n"
+  "  component: \"/main/ocean/lightshaft_spawner.script\"\n"
   "}\n"
   ""
 }
@@ -210,7 +230,7 @@ embedded_instances {
   id: "ocean_bg"
   data: "components {\n"
   "  id: \"model\"\n"
-  "  component: \"/main/ocean_bg.model\"\n"
+  "  component: \"/main/ocean/ocean_bg.model\"\n"
   "}\n"
   ""
 }
@@ -218,11 +238,11 @@ embedded_instances {
   id: "water_surface"
   data: "components {\n"
   "  id: \"model\"\n"
-  "  component: \"/main/water_surface.model\"\n"
+  "  component: \"/main/ocean/water_surface.model\"\n"
   "}\n"
   "components {\n"
   "  id: \"script\"\n"
-  "  component: \"/main/water_surface.script\"\n"
+  "  component: \"/main/ocean/water_surface.script\"\n"
   "}\n"
   ""
 }
@@ -230,11 +250,11 @@ embedded_instances {
   id: "splash_fx"
   data: "components {\n"
   "  id: \"factory\"\n"
-  "  component: \"/main/splash.factory\"\n"
+  "  component: \"/main/fx/splash.factory\"\n"
   "}\n"
   "components {\n"
   "  id: \"script\"\n"
-  "  component: \"/main/splash_fx.script\"\n"
+  "  component: \"/main/fx/splash_fx.script\"\n"
   "}\n"
   ""
 }
@@ -242,15 +262,15 @@ embedded_instances {
   id: "ping_sphere"
   data: "components {\n"
   "  id: \"model\"\n"
-  "  component: \"/main/ping_sphere.model\"\n"
+  "  component: \"/main/fx/ping_sphere.model\"\n"
   "}\n"
   "components {\n"
   "  id: \"sphere_model\"\n"
-  "  component: \"/main/ping_sphere3d.model\"\n"
+  "  component: \"/main/fx/ping_sphere3d.model\"\n"
   "}\n"
   "components {\n"
   "  id: \"script\"\n"
-  "  component: \"/main/ping_sphere.script\"\n"
+  "  component: \"/main/fx/ping_sphere.script\"\n"
   "}\n"
   ""
 }
@@ -258,11 +278,11 @@ embedded_instances {
   id: "cavitation"
   data: "components {\n"
   "  id: \"factory\"\n"
-  "  component: \"/main/bubble.factory\"\n"
+  "  component: \"/main/fx/bubble.factory\"\n"
   "}\n"
   "components {\n"
   "  id: \"script\"\n"
-  "  component: \"/main/cavitation.script\"\n"
+  "  component: \"/main/fx/cavitation.script\"\n"
   "}\n"
   ""
 }
@@ -270,11 +290,11 @@ embedded_instances {
   id: "decoy_spawner"
   data: "components {\n"
   "  id: \"factory\"\n"
-  "  component: \"/main/decoy.collectionfactory\"\n"
+  "  component: \"/main/weapons/adcmk4/decoy.collectionfactory\"\n"
   "}\n"
   "components {\n"
   "  id: \"script\"\n"
-  "  component: \"/main/decoy_spawner.script\"\n"
+  "  component: \"/main/weapons/adcmk4/decoy_spawner.script\"\n"
   "}\n"
   ""
 }
@@ -286,25 +306,29 @@ embedded_instances {
   children: "enemy_rudder_bottom"
   children: "enemy_rudder_top"
   children: "enemy_stern_planes"
+  children: "enemy_shutter_port_upper"
+  children: "enemy_shutter_port_lower"
+  children: "enemy_shutter_stbd_upper"
+  children: "enemy_shutter_stbd_lower"
   data: "components {\n"
   "  id: \"model\"\n"
-  "  component: \"/main/submarine.model\"\n"
+  "  component: \"/main/submarines/yasen/submarine.model\"\n"
   "}\n"
   "components {\n"
   "  id: \"torpedo_factory\"\n"
-  "  component: \"/main/torpedo.collectionfactory\"\n"
+  "  component: \"/main/weapons/mk48/torpedo.collectionfactory\"\n"
   "}\n"
   "components {\n"
   "  id: \"script\"\n"
-  "  component: \"/main/enemy_sub.script\"\n"
+  "  component: \"/main/submarines/yasen/yasen_sub.script\"\n"
   "}\n"
   "components {\n"
   "  id: \"machinery_sound\"\n"
-  "  component: \"/main/sub_machinery.sound\"\n"
+  "  component: \"/main/submarines/virginia/sub_machinery.sound\"\n"
   "}\n"
   "components {\n"
   "  id: \"prop_sound\"\n"
-  "  component: \"/main/sub_prop.sound\"\n"
+  "  component: \"/main/submarines/virginia/sub_prop.sound\"\n"
   "}\n"
   ""
   position {
@@ -326,11 +350,11 @@ embedded_instances {
   id: "enemy_rotor"
   data: "components {\n"
   "  id: \"model\"\n"
-  "  component: \"/main/rotor.model\"\n"
+  "  component: \"/main/submarines/yasen/rotor.model\"\n"
   "}\n"
   "components {\n"
   "  id: \"script\"\n"
-  "  component: \"/main/rotor.script\"\n"
+  "  component: \"/main/submarines/virginia/rotor.script\"\n"
   "}\n"
   ""
 }
@@ -338,24 +362,26 @@ embedded_instances {
   id: "enemy_bow_plane"
   data: "components {\n"
   "  id: \"model\"\n"
-  "  component: \"/main/bow_plane.model\"\n"
+  "  component: \"/main/submarines/yasen/bow_planes.model\"\n"
   "}\n"
   ""
   position {
-    y: 1.0391
-    z: -54.2658
+    x: 7.3466
+    y: 4.6752
+    z: -20.2685
   }
 }
 embedded_instances {
   id: "enemy_stern_planes"
   data: "components {\n"
   "  id: \"model\"\n"
-  "  component: \"/main/stern_planes.model\"\n"
+  "  component: \"/main/submarines/yasen/aft_planes.model\"\n"
   "}\n"
   ""
   position {
-    y: 1.0392
-    z: 73.4056
+    x: 3.3958
+    y: -0.5569
+    z: 54.5863
   }
 }
 embedded_instances {
@@ -363,29 +389,21 @@ embedded_instances {
   children: "enemy_rudder_decals"
   data: "components {\n"
   "  id: \"model\"\n"
-  "  component: \"/main/rudder_top.model\"\n"
+  "  component: \"/main/submarines/yasen/rudder.model\"\n"
   "}\n"
   ""
   position {
-    y: 5.9626
-    z: 73.1363
+    y: 5.3704
+    z: 54.65
   }
 }
 embedded_instances {
   id: "enemy_rudder_decals"
-  data: "components {\n"
-  "  id: \"model\"\n"
-  "  component: \"/main/rudder_decals.model\"\n"
-  "}\n"
-  ""
+  data: ""
 }
 embedded_instances {
   id: "enemy_rudder_bottom"
-  data: "components {\n"
-  "  id: \"model\"\n"
-  "  component: \"/main/rudder_bottom.model\"\n"
-  "}\n"
-  ""
+  data: ""
   position {
     y: -4.6185
     z: 73.2173
@@ -393,9 +411,93 @@ embedded_instances {
 }
 embedded_instances {
   id: "enemy_decals"
+  data: ""
+}
+embedded_instances {
+  id: "shutter_port_upper"
   data: "components {\n"
   "  id: \"model\"\n"
-  "  component: \"/main/enemy_decals.model\"\n"
+  "  component: \"/main/submarines/virginia/shutter_port_upper.model\"\n"
   "}\n"
   ""
+}
+embedded_instances {
+  id: "shutter_port_lower"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/submarines/virginia/shutter_port_lower.model\"\n"
+  "}\n"
+  ""
+}
+embedded_instances {
+  id: "shutter_stbd_upper"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/submarines/virginia/shutter_stbd_upper.model\"\n"
+  "}\n"
+  ""
+}
+embedded_instances {
+  id: "shutter_stbd_lower"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/submarines/virginia/shutter_stbd_lower.model\"\n"
+  "}\n"
+  ""
+}
+embedded_instances {
+  id: "enemy_shutter_port_upper"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/submarines/virginia/shutter_port_upper.model\"\n"
+  "}\n"
+  ""
+}
+embedded_instances {
+  id: "enemy_shutter_port_lower"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/submarines/virginia/shutter_port_lower.model\"\n"
+  "}\n"
+  ""
+}
+embedded_instances {
+  id: "enemy_shutter_stbd_upper"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/submarines/virginia/shutter_stbd_upper.model\"\n"
+  "}\n"
+  ""
+}
+embedded_instances {
+  id: "enemy_shutter_stbd_lower"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/submarines/virginia/shutter_stbd_lower.model\"\n"
+  "}\n"
+  ""
+}
+embedded_instances {
+  id: "ford"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/ships/ford/ford.model\"\n"
+  "}\n"
+  ""
+  position {
+    x: 0.0
+    y: 0.0
+    z: -220.0
+  }
+  rotation {
+    x: 0.0
+    y: 0.0
+    z: 0.0
+    w: 1.0
+  }
+  scale3 {
+    x: 1.0
+    y: 1.0
+    z: 1.0
+  }
 }

@@ -1,0 +1,85 @@
+name: "yasen"
+scale_along_z: 0
+embedded_instances {
+  id: "yasen"
+  children: "yasen_rotor"
+  children: "yasen_bow_planes"
+  children: "yasen_aft_planes"
+  children: "yasen_rudder"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/submarines/yasen/submarine.model\"\n"
+  "}\n"
+  "components {\n"
+  "  id: \"torpedo_factory\"\n"
+  "  component: \"/main/weapons/mk48/torpedo.collectionfactory\"\n"
+  "}\n"
+  "components {\n"
+  "  id: \"script\"\n"
+  "  component: \"/main/submarines/yasen/yasen_sub.script\"\n"
+  "}\n"
+  "components {\n"
+  "  id: \"machinery_sound\"\n"
+  "  component: \"/main/submarines/virginia/sub_machinery.sound\"\n"
+  "}\n"
+  "components {\n"
+  "  id: \"prop_sound\"\n"
+  "  component: \"/main/submarines/virginia/sub_prop.sound\"\n"
+  "}\n"
+  ""
+  scale3 {
+    x: 2.0
+    y: 2.0
+    z: 2.0
+  }
+}
+embedded_instances {
+  id: "yasen_rotor"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/submarines/yasen/rotor.model\"\n"
+  "}\n"
+  "components {\n"
+  "  id: \"script\"\n"
+  "  component: \"/main/submarines/yasen/rotor.script\"\n"
+  "}\n"
+  ""
+}
+embedded_instances {
+  id: "yasen_bow_planes"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/submarines/yasen/bow_planes.model\"\n"
+  "}\n"
+  ""
+  position {
+    x: 7.3466
+    y: 4.6752
+    z: -20.2685
+  }
+}
+embedded_instances {
+  id: "yasen_aft_planes"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/submarines/yasen/aft_planes.model\"\n"
+  "}\n"
+  ""
+  position {
+    x: 3.3958
+    y: -0.5569
+    z: 54.5863
+  }
+}
+embedded_instances {
+  id: "yasen_rudder"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/submarines/yasen/rudder.model\"\n"
+  "}\n"
+  ""
+  position {
+    y: 5.3704
+    z: 54.65
+  }
+}

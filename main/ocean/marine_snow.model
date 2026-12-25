@@ -1,0 +1,6 @@
+mesh: "/main/ocean/marine_snow.glb"
+name: "marine_snow"
+materials {
+  name: "default"
+  material: "/main/ocean/marine_snow.material"
+}

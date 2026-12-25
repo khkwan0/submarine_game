@@ -1,0 +1,206 @@
+-- Central gameplay coordinator: owns level lifecycle, object registry, and TMA updates
+local level_loader = require("main.levels.level_loader")
+local registry = require("main.core.registry")
+local tma = require("main.core.tma")
+local world_object = require("main.core.world_object")
+
+go.property("initial_level", hash("level_01"))
+
+local LEVEL_MAP = {
+    [hash("level_01")] = "main.levels.level_01",
+}
+
+-- Data-driven factory registry: add new vessel classes here without changing spawner logic
+local CLASS_FACTORIES = {
+    yasen = { factory = "#yasen_factory", root = hash("/yasen") },
+}
+
+local function load_level(self, level_module)
+    _G.tma_contacts = {}
+    _G.registry = registry
+
+    self.level_state = level_loader.load(level_module)
+
+    -- Register all level-defined objects centrally in the engine registry and spawn dynamic ones
+    local def = self.level_state.def
+    for _, obj in ipairs(def.objects or {}) do
+        local x, y, z = level_loader.resolve_pos(obj, self.level_state)
+        local entry = registry.register(obj.id, {
+            id = obj.id,
+            class = obj.class,
+            kind = (obj.class == "ford") and "SHIP" or "SUB",
+            faction = obj.faction or "neutral",
+            role = obj.role or "ai",
+            posture = obj.posture or "patrol",
+            x = x,
+            y = y,
+            z = z,
+            heading_deg = obj.heading_deg or 0.0,
+            throttle = obj.throttle or 0.0,
+            speed_kts = 0.0,
+            cavitation = 0.0,
+            transient = nil,
+            hull = 100.0,
+            destroyed = false,
+        })
+
+        -- Agnostic factory spawner driven solely by CLASS_FACTORIES[obj.class]
+        local spec = CLASS_FACTORIES[obj.class]
+        if spec and obj.id ~= "enemy_sub" then
+            _G._pending_spawn_id = obj.id
+            local ids = collectionfactory.create(spec.factory, vmath.vector3(x, y, z))
+            if ids then
+                local root_id = ids[spec.root]
+                if not root_id then
+                    for _, gid in pairs(ids) do root_id = gid; break end
+                end
+                entry.go_id = root_id
+                if root_id then
+                    msg.post(root_id, "spawn_init", { id = obj.id, instances = ids })
+                end
+            end
+        end
+    end
+end
+
+function init(self)
+    if not _G._rng_seeded then
+        math.randomseed(os.time() + math.floor(os.clock() * 100000))
+        math.random(); math.random(); math.random()
+        _G._rng_seeded = true
+    end
+    local mod = LEVEL_MAP[self.initial_level] or "main.levels.level_01"
+    load_level(self, mod)
+end
+
+function update(self, dt)
+    if _G.paused then return end
+
+    -- Sync player submarine live telemetry into central registry
+    local player = registry.get("submarine")
+    if player then
+        player.x = _G.sub_x or player.x
+        player.y = -(_G.depth_ft or 400.0)
+        player.z = _G.sub_z or player.z
+        player.heading_deg = _G.heading_deg or player.heading_deg
+        if player.destroyed then
+            player.hull = 0.0
+            player.speed_kts = 0.0
+            player.cavitation = 0.0
+        else
+            player.speed_kts = math.abs((_G.current_throttle or 0.0) * 20.0)
+            player.cavitation = _G.cavitation or 0.0
+        end
+    end
+
+    -- Sync active torpedoes into central registry (add/update live, remove expired)
+    local live_torps = {}
+    if _G.torpedo_positions then
+        for tid, tp in pairs(_G.torpedo_positions) do
+            local key = "torp_" .. tostring(tid)
+            live_torps[key] = true
+            local entry = registry.get(key)
+            if not entry then
+                registry.register(key, {
+                    id = key,
+                    go_id = tid,
+                    class = tp.class or "torpedo",
+                    name = tp.name,
+                    kind = tp.kind or "TORP",
+                    faction = (tp.owner == "sub") and "friendly" or "hostile",
+                    role = "weapon",
+                    x = tp.x, y = tp.y or -400.0, z = tp.z,
+                    heading_deg = tp.heading_deg or 0.0,
+                    speed_kts = tp.speed_kts or 45.0,
+                    cavitation = 1.0,
+                })
+            else
+                entry.x, entry.y, entry.z = tp.x, tp.y or entry.y, tp.z
+                if tp.heading_deg then entry.heading_deg = tp.heading_deg end
+                if tp.speed_kts then entry.speed_kts = tp.speed_kts end
+            end
+        end
+    end
+    for id, obj in pairs(registry.by_kind("TORP")) do
+        if not live_torps[id] then
+            if _G.tma_contacts then _G.tma_contacts[id] = nil end
+            registry.unregister(id)
+        end
+    end
+
+    -- Sync active decoys into central registry (add/update live, remove expired)
+    local live_decoys = {}
+    if _G.decoy_positions then
+        for did, dp in pairs(_G.decoy_positions) do
+            local key = "decoy_" .. tostring(did)
+            live_decoys[key] = true
+            local entry = registry.get(key)
+            if not entry then
+                registry.register(key, {
+                    id = key,
+                    go_id = did,
+                    class = "adcmk4",
+                    kind = "DECOY",
+                    faction = (dp.owner == "sub") and "friendly" or "hostile",
+                    role = "countermeasure",
+                    x = dp.x, y = dp.y or -400.0, z = dp.z,
+                    heading_deg = 0.0,
+                    speed_kts = 0.0,
+                    cavitation = 0.85,
+                })
+            else
+                entry.x, entry.y, entry.z = dp.x, dp.y or entry.y, dp.z
+            end
+        end
+    end
+    for id, obj in pairs(registry.by_kind("DECOY")) do
+        if not live_decoys[id] then
+            registry.unregister(id)
+        end
+    end
+
+    level_loader.update(self.level_state, dt)
+    tma.step_all(_G.tma_contacts, dt)
+end
+
+function on_message(self, message_id, message, sender)
+    if message_id == hash("register_object") and message.id then
+        registry.register(message.id, message.data)
+    elseif message_id == hash("unregister_object") and message.id then
+        registry.unregister(message.id)
+    elseif message_id == hash("set_objective") and message.id and message.status then
+        level_loader.set_objective_status(self.level_state, message.id, message.status)
+    elseif message_id == hash("damage") and message.id then
+        local destroyed, hull, entry = world_object.damage(message.id, message.amount or 0.0)
+        if message.id == "submarine" then
+            _G.hull_integrity = hull
+            if destroyed then
+                _G.sub_crushed = true
+                _G.throttle = 0.0
+                _G.current_throttle = 0.0
+                _G.speed_kts = 0.0
+                _G.cavitation = 0.0
+                _G.turn_rate_dps = 0.0
+            end
+        elseif message.id == "enemy_sub" then
+            _G.enemy_hull_integrity = hull
+            if destroyed then
+                _G.enemy_destroyed = true
+                _G.enemy_sub_speed_kts = 0.0
+                _G.enemy_cavitation = 0.0
+                _G.enemy_sub_x = nil
+                _G.enemy_sub_y = nil
+                _G.enemy_sub_z = nil
+                if _G.tma_contacts then _G.tma_contacts[message.id] = nil end
+                if entry and entry.go_id then
+                    go.delete(entry.go_id, true)
+                end
+            end
+        elseif destroyed and entry and entry.role == "ai" and entry.go_id then
+            if _G.tma_contacts then _G.tma_contacts[message.id] = nil end
+            go.delete(entry.go_id, true)
+        end
+    elseif message_id == hash("load_level") and message.module then
+        load_level(self, message.module)
+    end
+end

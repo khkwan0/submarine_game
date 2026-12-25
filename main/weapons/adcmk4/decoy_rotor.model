@@ -1,0 +1,6 @@
+mesh: "/assets/weapons/adcmk4/decoy_rotor.glb"
+name: "decoy_rotor"
+materials {
+  name: "default"
+  material: "/main/submarines/virginia/submarine.material"
+}

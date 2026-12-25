@@ -1,6 +1,0 @@
-mesh: "/vasub_stern_planes.glb"
-name: "stern_planes"
-materials {
-  name: "default"
-  material: "/main/submarine.material"
-}

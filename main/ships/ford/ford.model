@@ -1,0 +1,6 @@
+mesh: "/assets/ships/ford/ford.glb"
+name: "ford"
+materials {
+  name: "default"
+  material: "/main/submarines/virginia/submarine.material"
+}

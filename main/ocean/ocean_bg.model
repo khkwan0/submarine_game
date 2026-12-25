@@ -1,0 +1,6 @@
+mesh: "/main/ocean/ocean_dome.glb"
+name: "ocean_bg"
+materials {
+  name: "default"
+  material: "/main/ocean/ocean_bg.material"
+}

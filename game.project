@@ -1,6 +1,6 @@
 [bootstrap]
 main_collection = /main/main.collectionc
-render = /main/underwater.renderc
+render = /main/core/underwater.renderc
 
 [script]
 shared_state = 1
@@ -24,9 +24,15 @@ scale_mode = stretch
 title = subgame
 
 [model]
-max_count = 1024
+max_count = 8192
 split_large_meshes = 1
 
 [collection]
-max_instances = 2048
+max_instances = 8192
+
+[sound]
+max_component_count = 128
+
+[graphics]
+max_draw_calls = 4096
 

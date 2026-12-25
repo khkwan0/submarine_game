@@ -1,6 +1,0 @@
-mesh: "/main/marine_snow.glb"
-name: "marine_snow"
-materials {
-  name: "default"
-  material: "/main/marine_snow.material"
-}

@@ -1,0 +1,6 @@
+mesh: "/assets/submarines/virginia/vasub_shutter_port_lower.glb"
+name: "shutter_port_lower"
+materials {
+  name: "default"
+  material: "/main/submarines/virginia/submarine.material"
+}

@@ -1,6 +1,0 @@
-mesh: "/main/bubble_quad.glb"
-name: "splash"
-materials {
-  name: "default"
-  material: "/main/splash.material"
-}

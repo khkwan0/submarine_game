@@ -1,0 +1,6 @@
+mesh: "/assets/submarines/virginia/vasub_rudder_bottom.glb"
+name: "rudder_bottom"
+materials {
+  name: "default"
+  material: "/main/submarines/virginia/submarine.material"
+}

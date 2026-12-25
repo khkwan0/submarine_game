@@ -1,0 +1,23 @@
+# Defold build artifacts and editor caches
+/build
+/.internal
+/.editor_settings
+/builtins
+.externalToolBuilders
+.project
+.cproject
+.lock-wscript
+
+# Large binary assets that don't need text search or context indexing
+*.blend
+*.blend1
+*.wav
+*.ogg
+*.mp3
+*.png
+*.jpg
+*.jpeg
+*.svg
+*.pyc
+.DS_Store
+Thumbs.db

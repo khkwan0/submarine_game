@@ -1,0 +1,6 @@
+mesh: "/assets/submarines/virginia/vasub_stern_planes.glb"
+name: "stern_planes"
+materials {
+  name: "default"
+  material: "/main/submarines/virginia/submarine.material"
+}

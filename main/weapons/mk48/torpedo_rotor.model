@@ -1,0 +1,10 @@
+mesh: "/assets/weapons/mk48/mk48_rotor.glb"
+name: "torpedo_rotor"
+materials {
+  name: "default"
+  material: "/main/weapons/mk48/torpedo.material"
+  textures {
+    sampler: "tex0"
+    texture: "/assets/weapons/mk48/mk48_palette.png"
+  }
+}

@@ -1,0 +1,6 @@
+mesh: "/main/fx/bubble_quad.glb"
+name: "ping_sphere"
+materials {
+  name: "default"
+  material: "/main/fx/ping_sphere.material"
+}

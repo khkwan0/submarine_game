@@ -1,0 +1,6 @@
+sound: "/main/weapons/mk48/torpedo_drive.wav"
+looping: 1
+group: "master"
+gain: 1.0
+pan: 0.0
+speed: 1.0

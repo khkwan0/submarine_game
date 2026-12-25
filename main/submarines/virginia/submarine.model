@@ -1,0 +1,6 @@
+mesh: "/assets/submarines/virginia/vasub_body.glb"
+name: "submarine"
+materials {
+  name: "default"
+  material: "/main/submarines/virginia/submarine.material"
+}

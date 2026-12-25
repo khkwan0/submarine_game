@@ -1,0 +1,37 @@
+local specs = require("main.submarines.yasen.specs")
+local world_object = require("main.core.world_object")
+
+go.property("rudder_id", hash("rudder_top"))
+go.property("bow_planes_id", hash("bow_plane"))
+go.property("aft_planes_id", hash("stern_planes"))
+
+local PART_MODELS = {
+    "/rotor#model",
+    "/bow_plane#model",
+    "/stern_planes#model",
+    "/rudder_top#model",
+}
+
+function init(self)
+    self.rudder_angle = 0.0
+    self.plane_angle = 0.0
+end
+
+function update(self, dt)
+    world_object.apply_underwater_uniforms(PART_MODELS)
+
+    if _G.paused then return end
+
+    -- Rudder deflection follows yaw/rudder order
+    local rudder_order = _G.rudder_order or 0.0
+    local target_rudder = math.max(-1.0, math.min(1.0, rudder_order)) * specs.rudder_max_rad
+    self.rudder_angle = self.rudder_angle + (target_rudder - self.rudder_angle) * math.min(1.0, 4.0 * dt)
+    go.set_rotation(vmath.quat_rotation_y(-self.rudder_angle), "/rudder_top")
+
+    -- Bow and aft planes articulate according to ordered pitch
+    local ordered_rad = math.rad(math.max(-25.0, math.min(25.0, _G.ordered_pitch_deg or 0.0)))
+    local target_plane = math.max(-specs.plane_max_rad, math.min(specs.plane_max_rad, -ordered_rad * 1.15))
+    self.plane_angle = self.plane_angle + (target_plane - self.plane_angle) * math.min(1.0, 2.5 * dt)
+    go.set_rotation(vmath.quat_rotation_x(-self.plane_angle), "/bow_plane")
+    go.set_rotation(vmath.quat_rotation_x(self.plane_angle), "/stern_planes")
+end

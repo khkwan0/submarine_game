@@ -1,0 +1,26 @@
+-- Virginia-class submarine script (uses shared world_object base)
+local world_object = require("main.core.world_object")
+
+local PART_MODELS = {
+    "/rotor#model",
+    "/bow_plane#model",
+    "/stern_planes#model",
+    "/rudder_top#model",
+    "/rudder_bottom#model",
+    "/shutter_port_upper#model",
+    "/shutter_port_lower#model",
+    "/shutter_stbd_upper#model",
+    "/shutter_stbd_lower#model",
+}
+
+local DECAL_MODELS = {
+    "/sub_decals#model",
+    "/rudder_decals#model",
+}
+
+function update(self, dt)
+    world_object.apply_underwater_uniforms(PART_MODELS, DECAL_MODELS)
+    if _G.mast_visible then
+        world_object.apply_underwater_uniforms({ "/mast#model" })
+    end
+end

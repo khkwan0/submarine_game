@@ -1,6 +1,0 @@
-mesh: "/main/ocean_dome.glb"
-name: "ping_sphere3d"
-materials {
-  name: "default"
-  material: "/main/ping_sphere3d.material"
-}

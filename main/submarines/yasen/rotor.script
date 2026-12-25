@@ -1,0 +1,20 @@
+go.property("spin_speed", 4.0)
+go.property("spool_rate", 1.8)
+
+function init(self)
+    self.current_spin = _G.throttle or 1.0
+    _G.yasen_current_spin = self.current_spin
+end
+
+function update(self, dt)
+    if _G.paused then return end
+    local target = _G.throttle or 1.0
+    -- Rotor spin speed is a function of the ordered bell (_G.throttle), smoothly spooled
+    local t = 1.0 - math.exp(-self.spool_rate * dt)
+    self.current_spin = self.current_spin + (target - self.current_spin) * t
+    _G.yasen_current_spin = self.current_spin
+
+    local rot = go.get_rotation()
+    local delta = vmath.quat_rotation_z(self.spin_speed * self.current_spin * dt)
+    go.set_rotation(rot * delta)
+end

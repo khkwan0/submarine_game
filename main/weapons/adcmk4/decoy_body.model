@@ -1,0 +1,6 @@
+mesh: "/assets/weapons/adcmk4/decoy_body.glb"
+name: "decoy_body"
+materials {
+  name: "default"
+  material: "/main/submarines/virginia/submarine.material"
+}

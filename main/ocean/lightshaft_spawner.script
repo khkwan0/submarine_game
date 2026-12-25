@@ -1,0 +1,131 @@
+local quality = require("main.core.quality")
+
+go.property("behind_dist", 100.0)
+go.property("spread_x", 150.0)
+
+-- Exact quaternion aligning cone +Y axis to sun direction normalize(0.35, 1.0, 0.45)
+local SUN_QUAT = vmath.quat(0.202216, 0.0, -0.157279, 0.966629)
+
+local INITIAL_SHAFTS = {
+    { pos = vmath.vector3(-24.0, -370.0, -90.0), scale = vmath.vector3(1.5, 1.3, 1.5) },
+    { pos = vmath.vector3(-14.0, -368.0, -20.0), scale = vmath.vector3(1.8, 1.4, 1.8) },
+    { pos = vmath.vector3( 16.0, -372.0,  45.0), scale = vmath.vector3(1.2, 1.2, 1.2) },
+    { pos = vmath.vector3(-32.0, -366.0, 110.0), scale = vmath.vector3(2.0, 1.5, 2.0) },
+}
+
+local FADE_IN_TIME = 2.5
+
+local function spawn_shaft(self, pos, scale, start_fade)
+    local id = factory.create("#factory", pos, SUN_QUAT, nil, scale)
+    if id then
+        local model_url = msg.url(nil, id, "model")
+        local dl = _G.depth_light or 1.0
+        local q = quality.current()
+        self.fade_vec.x = start_fade * dl * dl
+        self.fade_vec.y = q.caustics_detail
+        self.fade_vec.z = q.shaft_ahead
+        go.set(model_url, "fade", self.fade_vec)
+        table.insert(self.shafts, {
+            id = id,
+            model_url = model_url,
+            elapsed = 0.0,
+            alpha = start_fade,
+            disabled = false,
+        })
+    end
+end
+
+function init(self)
+    math.randomseed(os.time())
+    self.shafts = {}
+    self.t_vec = vmath.vector4(0, 0, 0, 0)
+    self.fade_vec = vmath.vector4(0, 1.0, 270.0, 0)
+    self.tmp_pos = vmath.vector3()
+    self.tmp_scale = vmath.vector3()
+
+    local q = quality.current()
+    local init_count = math.min(#INITIAL_SHAFTS, q.max_shafts)
+    for i = 1, init_count do
+        local s = INITIAL_SHAFTS[i]
+        spawn_shaft(self, s.pos, s.scale, 1.0)
+    end
+end
+
+function update(self, dt)
+    if _G.paused then return end
+
+    local q = quality.current()
+    local dl = _G.depth_light or 1.0
+    local dl_sq = dl * dl
+    local fk = _G.focus_kind or "sub"
+    local focus_pos = go.get_world_position("/submarine")
+    if fk == "enemy" and _G.enemy_sub_x then
+        focus_pos = go.get_world_position("/enemy_sub")
+    elseif fk == "torpedo" and _G.active_torpedo then
+        focus_pos = go.get_world_position(_G.active_torpedo)
+    elseif fk == "decoy" and _G.focus_decoy_id and _G.decoy_positions and _G.decoy_positions[_G.focus_decoy_id] then
+        local dp = _G.decoy_positions[_G.focus_decoy_id]
+        self.tmp_pos.x, self.tmp_pos.y, self.tmp_pos.z = dp.x, dp.y, dp.z
+        focus_pos = self.tmp_pos
+    end
+    local cam_pos = go.get_world_position("/camera")
+    local depth = math.max(0.0, -focus_pos.y / 3.28084)
+    local ahead_dist = q.shaft_ahead
+    local cull_z = math.min(focus_pos.z, cam_pos.z) - self.behind_dist
+    local max_z = math.max(focus_pos.z, cam_pos.z) + ahead_dist + 40.0
+    local max_x_dist = self.spread_x + 120.0
+
+    -- Scale active shaft budget with both quality preset and ocean depth
+    local target = 0
+    if depth < q.shaft_cull_depth then
+        local span = math.max(1.0, q.shaft_cull_depth - 25.0)
+        local shallow_ratio = 1.0 - math.max(0.0, (depth - 25.0) / span)
+        target = math.max(1, math.floor(q.max_shafts * shallow_ratio + 0.5))
+    end
+
+    -- Cull and update all shafts in one central loop (no per-object script update)
+    for i = #self.shafts, 1, -1 do
+        local s = self.shafts[i]
+        local pos = go.get_world_position(s.id)
+        if pos.z < cull_z or pos.z > max_z or math.abs(pos.x - focus_pos.x) > max_x_dist or (#self.shafts > target) then
+            go.delete(s.id)
+            table.remove(self.shafts, i)
+        else
+            if s.alpha < 1.0 then
+                s.alpha = math.min(1.0, s.alpha + dt / FADE_IN_TIME)
+            end
+            local eff = s.alpha * dl_sq
+            if eff < 0.02 then
+                if not s.disabled then
+                    s.disabled = true
+                    msg.post(s.model_url, "disable")
+                end
+            else
+                if s.disabled then
+                    s.disabled = false
+                    msg.post(s.model_url, "enable")
+                end
+                s.elapsed = s.elapsed + dt
+                self.t_vec.x = s.elapsed
+                self.fade_vec.x = eff
+                self.fade_vec.y = q.caustics_detail
+                self.fade_vec.z = q.shaft_ahead
+                go.set(s.model_url, "time", self.t_vec)
+                go.set(s.model_url, "fade", self.fade_vec)
+            end
+        end
+    end
+
+    local dir_sign = ((_G.current_throttle or 1.0) >= -0.05) and 1.0 or -1.0
+    while #self.shafts < target do
+        local side = (math.random() < 0.5) and -1.0 or 1.0
+        local x_offset = side * (12.0 + math.random() * (self.spread_x - 12.0))
+        self.tmp_pos.x = focus_pos.x + x_offset
+        self.tmp_pos.y = math.min(-10.0, focus_pos.y + 30.0 + math.random() * 25.0)
+        self.tmp_pos.z = focus_pos.z + dir_sign * ahead_dist * (0.35 + math.random() * 0.60)
+        local sx = 0.8 + math.random() * 1.4
+        local sy = 1.15 + math.random() * 0.45
+        self.tmp_scale.x, self.tmp_scale.y, self.tmp_scale.z = sx, sy, sx
+        spawn_shaft(self, self.tmp_pos, self.tmp_scale, 0.0)
+    end
+end

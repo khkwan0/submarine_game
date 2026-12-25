@@ -1,0 +1,6 @@
+mesh: "/assets/submarines/yasen/yasen_bow_planes.glb"
+name: "bow_planes"
+materials {
+  name: "default"
+  material: "/main/submarines/virginia/submarine.material"
+}

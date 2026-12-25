@@ -1,0 +1,6 @@
+mesh: "/assets/submarines/virginia/vasub_rotor.glb"
+name: "rotor"
+materials {
+  name: "default"
+  material: "/main/submarines/virginia/submarine.material"
+}

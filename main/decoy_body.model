@@ -1,6 +1,0 @@
-mesh: "/decoy_body.glb"
-name: "decoy_body"
-materials {
-  name: "default"
-  material: "/main/submarine.material"
-}

@@ -1,0 +1,10 @@
+mesh: "/assets/submarines/virginia/vasub_decals_enemy.glb"
+name: "enemy_decals"
+materials {
+  name: "default"
+  material: "/main/submarines/virginia/decal.material"
+  textures {
+    sampler: "tex0"
+    texture: "/assets/submarines/virginia/vaclass_decals.png"
+  }
+}

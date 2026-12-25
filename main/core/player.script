@@ -1,0 +1,262 @@
+local canyon = require("main.ocean.canyon")
+local specs = require("main.submarines.virginia.specs")
+local level_loader = require("main.levels.level_loader")
+local world_object = require("main.core.world_object")
+
+-- Exact 1:1 world scale: 1 Defold unit = 1 foot (sea level = y:0)
+-- 20.0 kts = 33.756 ft/s
+go.property("speed", 33.756)
+go.property("start_z", -220.0)
+go.property("flyby_done_z", 60.0)
+go.property("inertia", 0.65)
+go.property("depth_rate", 0.55)
+go.property("turn_rate", 0.35)
+
+local BASE_ROT = vmath.quat_rotation_y(math.pi)
+
+function init(self)
+    _G.throttle = _G.throttle or 0.67
+    _G.current_throttle = _G.throttle
+    _G.depth_ft = _G.depth_ft or 400.0
+    _G.target_depth_ft = _G.target_depth_ft or 400.0
+    _G.ordered_pitch_deg = _G.ordered_pitch_deg or 0.0
+    _G.pitch_manual_seq = _G.pitch_manual_seq or 0
+    _G.depth_m = _G.depth_ft / 3.28084
+    _G.pressure_atm = 1.0 + _G.depth_ft / 33.07
+    _G.cavitation = 0.0
+    _G.depth_light = 1.0
+    _G.rudder_order = _G.rudder_order or 0.0
+
+    local pos = go.get_position()
+    pos.z = self.start_z
+    go.set_position(pos)
+    self.triggered = false
+    self.pitch = 0.0
+    self.yaw = 0.0
+    self.plane_angle = 0.0
+    self.rudder_angle = 0.0
+    self.auto_leveling = false
+    self.last_pitch_seq = _G.pitch_manual_seq
+    self.grounded = false
+    self.hit_cooldown = 0.0
+    self.creak_timer = 0.0
+    _G.hull_impact = false
+    _G.hull_integrity = 100.0
+    _G.sub_crushed = false
+
+    world_object.init(self, {
+        id = "submarine",
+        class = "virginia",
+        kind = "SUB",
+        faction = "friendly",
+        role = "player",
+        apply_level_pos = false,
+    })
+end
+
+function update(self, dt)
+    if _G.paused then return end
+    if world_object.is_destroyed(self) then
+        _G.throttle = 0.0
+        _G.current_throttle = 0.0
+        _G.speed_kts = 0.0
+        _G.cavitation = 0.0
+        _G.turn_rate_dps = 0.0
+        return
+    end
+
+    -- Smooth exponential ease for heavy submarine hull inertia (universal world_object damage speed multiplier)
+    local target = _G.throttle or 1.0
+    local spd_mult = world_object.speed_multiplier(self)
+    if spd_mult < 1.0 then
+        target = math.max(-spd_mult, math.min(spd_mult, target))
+    end
+    local current = _G.current_throttle or target
+    local t = 1.0 - math.exp(-self.inertia * dt)
+    current = current + (target - current) * t
+    _G.current_throttle = current
+
+    -- Ordered depth does NOT automatically change pitch; pitch slider / W-S controls pitch angle
+    local target_depth_ft = math.max(0.0, _G.target_depth_ft or 400.0)
+    _G.target_depth_ft = target_depth_ft
+    local prev_depth_ft = _G.depth_ft or 400.0
+
+    local is_sub = ((_G.focus_kind or "sub") == "sub")
+    local plane_ord = is_sub and (_G.plane_order or 0.0) or 0.0
+    -- W/S nudges the ordered pitch angle directly (clamped to real-world +-25 deg bubble)
+    if math.abs(plane_ord) > 0.01 then
+        _G.ordered_pitch_deg = math.max(-25.0, math.min(25.0, (_G.ordered_pitch_deg or 0.0) + plane_ord * 16.0 * dt))
+        _G.pitch_manual_seq = (_G.pitch_manual_seq or 0) + 1
+    end
+
+    -- Any manual pitch change immediately cancels automatic level-off easing
+    if (_G.pitch_manual_seq or 0) ~= self.last_pitch_seq then
+        self.last_pitch_seq = _G.pitch_manual_seq or 0
+        self.auto_leveling = false
+    end
+
+    local depth_err = target_depth_ft - prev_depth_ft -- > 0 means ordered depth is deeper
+    local ordered_rad = math.rad(math.max(-25.0, math.min(25.0, _G.ordered_pitch_deg or 0.0)))
+    local forward_fps = self.speed * current
+    local vz_depth = -forward_fps * math.sin(self.pitch) -- > 0 = diving deeper, < 0 = rising
+
+    -- Auto-level ONLY if currently moving toward ordered depth and entering the smooth capture window
+    local moving_toward = (depth_err * vz_depth > 0.0) or (depth_err * (-forward_fps * math.sin(ordered_rad)) > 0.0)
+    local capture_ft = math.max(18.0, math.abs(vz_depth) * 3.8)
+    if not self.auto_leveling and moving_toward and math.abs(depth_err) <= capture_ft and math.abs(ordered_rad) > 0.005 then
+        self.auto_leveling = true
+    end
+
+    local desired_pitch
+    if self.auto_leveling then
+        if math.abs(depth_err) < 0.35 and math.abs(self.pitch) < 0.008 then
+            desired_pitch = 0.0
+            _G.ordered_pitch_deg = 0.0
+            self.auto_leveling = false
+        else
+            -- Smooth proportional pitch easing that finishes cleanly at ordered depth
+            local needed_sin = math.max(-0.42, math.min(0.42, -depth_err / math.max(25.0, math.abs(forward_fps) * 2.4)))
+            local dir_sign = (forward_fps >= 0.0) and 1.0 or -1.0
+            desired_pitch = math.asin(needed_sin * dir_sign)
+            _G.ordered_pitch_deg = math.deg(desired_pitch)
+        end
+    else
+        desired_pitch = ordered_rad
+    end
+
+    -- Ease submarine hull smoothly to the desired pitch angle
+    self.pitch = self.pitch + (desired_pitch - self.pitch) * math.min(1.0, 0.85 * dt)
+
+    -- True 3D kinematics: depth changes from forward/backward motion & pitch angle,
+    -- OR via noisy ballast tank buoyancy when at an ALL STOP bell.
+    local actual_vz_depth = -forward_fps * math.sin(self.pitch)
+    local at_all_stop = math.abs(current) < specs.all_stop_threshold
+    local depth_err = target_depth_ft - prev_depth_ft
+    local ballast_active = false
+    if at_all_stop and math.abs(depth_err) > 0.25 then
+        local ballast_rate = specs.ballast_rate_fps -- ft/s vertical buoyancy rate
+        local dir = (depth_err > 0.0) and 1.0 or -1.0
+        actual_vz_depth = dir * math.min(ballast_rate, math.abs(depth_err) / math.max(dt, 0.001))
+        ballast_active = true
+    end
+    _G.ballast_active = ballast_active
+    _G.ballast_noise = ballast_active and specs.ballast_noise or 0.0
+    local depth_ft = math.max(0.0, prev_depth_ft + actual_vz_depth * dt)
+    if (self.auto_leveling or ballast_active) and math.abs(target_depth_ft - depth_ft) < 0.25 then
+        depth_ft = target_depth_ft
+    end
+    _G.depth_ft = depth_ft
+    _G.depth_m = depth_ft / 3.28084
+    _G.sub_auto_leveling = self.auto_leveling
+    local depth = _G.depth_m
+    local prev_depth = prev_depth_ft / 3.28084
+    local depth_vel = (depth - prev_depth) / math.max(dt, 0.001)
+
+    -- Hull creaking between 1500 ft and 2000 ft, crush at 2000 ft
+    if depth_ft >= 2000.0 then
+        world_object.damage(self, 1000.0)
+        msg.post("/game_controller", "damage", { id = self.obj_id, amount = 1000.0 })
+        sound.play("/submarine#creak_sound", { gain = 1.0, speed = 0.75 })
+        msg.post("/camera", "shake", { intensity = 10.0, duration = 2.2 })
+        return
+    elseif depth_ft >= 1500.0 then
+        local stress = (depth_ft - 1500.0) / 500.0 -- [0..1]
+        self.creak_timer = self.creak_timer - dt
+        if self.creak_timer <= 0.0 then
+            local gain = 0.35 + stress * 0.65
+            sound.play("/submarine#creak_sound", { gain = gain, speed = 0.9 + stress * 0.25 })
+            msg.post("/camera", "shake", { intensity = 0.5 + stress * 1.8, duration = 0.6 })
+            self.creak_timer = 3.2 - stress * 2.0
+        end
+    else
+        self.creak_timer = 0.0
+    end
+
+    -- Trigger scaled water breach / submerge splash when submarine sail (11m) or hull (3.5m) crosses surface
+    local sub_p = go.get_position()
+    local eff_spd = math.max(4.0, math.abs(self.speed * current) + math.abs(depth_vel) * 2.5)
+    if prev_depth > 11.0 and depth <= 11.0 then
+        msg.post("/splash_fx", "splash", { pos = vmath.vector3(sub_p.x, 0.0, sub_p.z), size = 6.5, speed = eff_spd, kind = "breach" })
+    elseif prev_depth <= 11.0 and depth > 11.0 then
+        msg.post("/splash_fx", "splash", { pos = vmath.vector3(sub_p.x, 0.0, sub_p.z), size = 6.5, speed = eff_spd, kind = "entry" })
+    elseif prev_depth > 3.5 and depth <= 3.5 then
+        msg.post("/splash_fx", "splash", { pos = vmath.vector3(sub_p.x, 0.0, sub_p.z), size = 12.0, speed = eff_spd, kind = "breach" })
+    elseif prev_depth <= 3.5 and depth > 3.5 then
+        msg.post("/splash_fx", "splash", { pos = vmath.vector3(sub_p.x, 0.0, sub_p.z), size = 12.0, speed = eff_spd, kind = "entry" })
+    end
+
+    -- Rudder deflection & yaw steering (turning scales with forward speed through water)
+    local target_rudder = (is_sub and (_G.rudder_order or 0.0) or 0.0) * 0.45
+    self.rudder_angle = self.rudder_angle + (target_rudder - self.rudder_angle) * math.min(1.0, 4.0 * dt)
+    go.set_rotation(vmath.quat_rotation_y(-self.rudder_angle), "/rudder_top")
+    go.set_rotation(vmath.quat_rotation_y(-self.rudder_angle), "/rudder_bottom")
+
+    local prev_yaw = self.yaw
+    self.yaw = self.yaw + self.rudder_angle * self.turn_rate * current * dt
+    local yaw_quat = vmath.quat_rotation_y(self.yaw)
+    go.set_rotation(yaw_quat * BASE_ROT * vmath.quat_rotation_x(self.pitch))
+    -- Convert yaw (radians) to compass bearing [0..360) and live turn rate (deg/s)
+    local deg = (-math.deg(self.yaw)) % 360.0
+    _G.heading_deg = deg
+    _G.turn_rate_dps = -math.deg((self.yaw - prev_yaw) / math.max(dt, 0.001))
+
+    -- Articulate bow and stern dive planes to match the active pitch command
+    local plane_angle = math.max(-0.42, math.min(0.42, -desired_pitch * 1.15))
+    self.plane_angle = self.plane_angle + (plane_angle - self.plane_angle) * math.min(1.0, 2.5 * dt)
+    go.set_rotation(vmath.quat_rotation_x(-self.plane_angle), "/bow_plane")
+    go.set_rotation(vmath.quat_rotation_x(self.plane_angle), "/stern_planes")
+
+    -- Hydrostatic pressure in seawater (~1 atm surface + 1 atm per 10.08 m)
+    local pressure_atm = 1.0 + depth / 10.08
+    _G.pressure_atm = pressure_atm
+
+    local spin = _G.current_spin or current
+    local slip = math.abs(spin - current) * 0.30
+    local effective_rpm = math.abs(spin) + slip
+    local cav_onset = 0.42 * math.sqrt(pressure_atm)
+    _G.cav_onset = cav_onset
+    _G.cavitation = math.max(0.0, math.min(1.0, (effective_rpm - cav_onset) / 0.50))
+    if _G.ballast_active then
+        _G.cavitation = math.max(_G.cavitation, _G.ballast_noise or 0.45)
+    end
+
+    -- Ambient sunlight attenuation with depth (brighter curve so 400 ft stays clearly lit)
+    local depth_norm = math.max(0.0, math.min(1.0, (depth - 15.0) / 185.0))
+    _G.depth_light = 1.45 - 0.65 * math.pow(depth_norm, 0.75)
+
+    -- Move forward along heading and displace vertically (-7 ft waterline offset keeps shroud submerged at 0 ft)
+    local forward = vmath.rotate(yaw_quat, vmath.vector3(0.0, 0.0, 1.0))
+    local pos = go.get_position()
+
+    -- Keep submarine above the level's sea floor contour at its current position
+    local floor_ft = level_loader.get_sea_floor_ft(_G.level_state, pos.x, pos.z)
+    _G.sea_floor_depth_at_sub = floor_ft
+    if depth_ft > floor_ft - 20.0 then
+        depth_ft = floor_ft - 20.0
+        _G.depth_ft = depth_ft
+        _G.depth_m = depth_ft / 3.28084
+    end
+
+    local step_ft = self.speed * current * dt
+    local next_pos = pos + forward * step_ft
+    next_pos.y = -depth_ft - 12.0
+
+    if self.hit_cooldown > 0.0 then
+        self.hit_cooldown = math.max(0.0, self.hit_cooldown - dt)
+    end
+
+    -- Wall collision temporarily disabled
+    pos = next_pos
+    go.set_position(pos)
+    _G.last_step_yd = math.abs(step_ft) / 3.0
+    _G.hull_impact = false
+    self.grounded = false
+
+    _G.sub_x = pos.x
+    _G.sub_z = pos.z
+
+    if not self.triggered and pos.z >= self.flyby_done_z then
+        self.triggered = true
+        msg.post("/camera", "flyby_done")
+    end
+end
