@@ -26,7 +26,7 @@ local function fire_sub_ping(self)
         sound.play("/submarine#recv_ping_sound")
     end
     msg.post("/ping_sphere", "fire_ping")
-    msg.post("/enemy_sub", "player_pinged", { x = _G.sub_x or 0.0, z = _G.sub_z or -220.0 })
+    msg.post("/game_controller", "player_pinged", { x = _G.sub_x or 0.0, y = -(_G.depth_ft or 400.0), z = _G.sub_z or -220.0 })
 
     local sx = _G.sub_x or 0.0
     local sz = _G.sub_z or -220.0
@@ -555,39 +555,94 @@ function init(self)
     gui.set_color(help_close_lbl, vmath.vector4(0.55, 0.78, 0.85, 0.85))
     gui.set_parent(help_close_lbl, self.help_panel)
     gui.set_enabled(self.help_panel, false)
-    -- Place FOCUS label cleanly between the target bar (-30) and the passive sonar strip (-84)
-    gui.set_position(self.focus_label, vmath.vector3(0, -58.0, 0))
+    -- Thermocline Layer marker directly on the Depth Slider (visual reference for crossing the layer)
+    local init_layer = _G.layer_depth_ft or 300.0
+    local init_lnorm = (init_layer - MIN_DEPTH) / (MAX_DEPTH - MIN_DEPTH)
+    local init_ly = math.max(-TRACK_HALF_H, math.min(TRACK_HALF_H, (1.0 - init_lnorm) * TRACK_HALF_H * 2.0 - TRACK_HALF_H))
+    self.thermo_line = gui.new_box_node(vmath.vector3(0, init_ly, 0), vmath.vector3(48.0, 3.0, 0))
+    gui.set_color(self.thermo_line, vmath.vector4(0.18, 0.90, 1.0, 0.92))
+    gui.set_parent(self.thermo_line, self.depth_track)
+    self.thermo_label = gui.new_text_node(vmath.vector3(-44.0, init_ly, 0), string.format("L:%d", math.floor(init_layer + 0.5)))
+    gui.set_font(self.thermo_label, "default")
+    gui.set_scale(self.thermo_label, vmath.vector3(0.56, 0.56, 1.0))
+    gui.set_color(self.thermo_label, vmath.vector4(0.28, 0.94, 1.0, 0.95))
+    gui.set_parent(self.thermo_label, self.depth_track)
+    self.last_thermo_ft = init_layer
+
+    -- Place FOCUS label cleanly between the target bar (-30) and the scrolling sonar waterfall (-92)
+    gui.set_position(self.focus_label, vmath.vector3(0, -54.0, 0))
     gui.set_scale(self.focus_label, vmath.vector3(0.72, 0.72, 1.0))
 
-    self.dev_warn_label = gui.new_text_node(vmath.vector3(0, -128.0, 0), "")
+    self.dev_warn_label = gui.new_text_node(vmath.vector3(0, -146.0, 0), "")
     gui.set_font(self.dev_warn_label, "default")
+    gui.set_scale(self.dev_warn_label, vmath.vector3(0.76, 0.76, 1.0))
     gui.set_color(self.dev_warn_label, vmath.vector4(1.0, 0.78, 0.22, 1.0))
     gui.set_parent(self.dev_warn_label, gui.get_node("compass_bg"))
 
-    -- Compact 1D Broadband Passive Sonar Strip (parented to compass_bg, cleanly below FOCUS label)
+    -- Compact Real-Time Scrolling Passive Sonar Waterfall (bearing X vs scrolling time history Y)
     self.passive_strip_w = 340.0
-    self.passive_bg = gui.new_box_node(vmath.vector3(0, -84.0, 0), vmath.vector3(self.passive_strip_w, 18.0, 0))
-    gui.set_color(self.passive_bg, vmath.vector4(0.02, 0.08, 0.09, 0.88))
+    self.wf_h = 48.0
+    self.wf_tex_w = 170
+    self.wf_tex_h = 32
+    self.wf_accum = 0.0
+    self.wf_rows = {}
+    local empty_px = string.char(4, 16, 19, 232)
+    local empty_row = string.rep(empty_px, self.wf_tex_w)
+    for r = 1, self.wf_tex_h do
+        self.wf_rows[r] = empty_row
+    end
+    local wf_ok, wf_created = pcall(gui.new_texture, "sonar_waterfall_tex", self.wf_tex_w, self.wf_tex_h, "rgba", table.concat(self.wf_rows), true)
+    self.wf_tex_ready = (wf_ok and wf_created == true)
+
+    self.passive_bg = gui.new_box_node(vmath.vector3(0, -92.0, 0), vmath.vector3(self.passive_strip_w, self.wf_h, 0))
+    gui.set_color(self.passive_bg, vmath.vector4(1.0, 1.0, 1.0, 0.94))
+    if self.wf_tex_ready then
+        gui.set_texture(self.passive_bg, "sonar_waterfall_tex")
+        gui.set_size_mode(self.passive_bg, gui.SIZE_MODE_MANUAL)
+    else
+        gui.set_color(self.passive_bg, vmath.vector4(0.02, 0.08, 0.09, 0.92))
+    end
     gui.set_parent(self.passive_bg, compass_bg)
+
+    -- Subtle rear baffle shading on far-left & far-right edges (±155..180 deg)
+    local baf_w = (25.0 / 180.0) * (self.passive_strip_w * 0.5)
+    for _, side in ipairs({ -1, 1 }) do
+        local baf = gui.new_box_node(vmath.vector3(side * (self.passive_strip_w * 0.5 - baf_w * 0.5), 0, 0), vmath.vector3(baf_w, self.wf_h, 0))
+        gui.set_color(baf, vmath.vector4(0.01, 0.02, 0.03, 0.45))
+        gui.set_parent(baf, self.passive_bg)
+    end
+
     -- Bearing ticks: -180, -90, 0 (BOW), +90, +180
     for i = -2, 2 do
         local tx = (i / 2.0) * (self.passive_strip_w * 0.48)
-        local tick = gui.new_box_node(vmath.vector3(tx, 0, 0), vmath.vector3((i == 0) and 2 or 1, (i == 0) and 18 or 10, 0))
-        gui.set_color(tick, (i == 0) and vmath.vector4(0.35, 0.95, 0.68, 0.65) or vmath.vector4(0.28, 0.62, 0.58, 0.45))
+        local tick = gui.new_box_node(vmath.vector3(tx, 0, 0), vmath.vector3((i == 0) and 2 or 1, (i == 0) and self.wf_h or 10, 0))
+        gui.set_color(tick, (i == 0) and vmath.vector4(0.35, 0.95, 0.68, 0.48) or vmath.vector4(0.28, 0.62, 0.58, 0.35))
         gui.set_parent(tick, self.passive_bg)
     end
+
+    -- Clickable cyan focus beam cursor tracking the player's focused waterfall bearing
+    self.wf_focus_cursor = gui.new_box_node(vmath.vector3(0, 0, 0), vmath.vector3(12, self.wf_h, 0))
+    gui.set_color(self.wf_focus_cursor, vmath.vector4(0.18, 0.92, 1.0, 0.24))
+    gui.set_parent(self.wf_focus_cursor, self.passive_bg)
+    local focus_cap = gui.new_box_node(vmath.vector3(0, self.wf_h * 0.5 - 2, 0), vmath.vector3(14, 4, 0))
+    gui.set_color(focus_cap, vmath.vector4(0.28, 0.98, 1.0, 0.96))
+    gui.set_parent(focus_cap, self.wf_focus_cursor)
+    gui.set_enabled(self.wf_focus_cursor, false)
+
+    -- Top-edge live contact pips (up to 8 simultaneous traces)
     self.passive_blips = {}
-    for i = 1, 2 do
-        local blip = gui.new_box_node(vmath.vector3(0, 0, 0), vmath.vector3(6, 16, 0))
+    for i = 1, 8 do
+        local blip = gui.new_box_node(vmath.vector3(0, self.wf_h * 0.5 - 4, 0), vmath.vector3(6, 8, 0))
         gui.set_color(blip, vmath.vector4(1.0, 0.78, 0.22, 0.0))
         gui.set_parent(blip, self.passive_bg)
         gui.set_enabled(blip, false)
         self.passive_blips[i] = blip
     end
-    self.passive_label = gui.new_text_node(vmath.vector3(0, -106.0, 0), "PASSIVE: CLEAR")
+
+    self.passive_label = gui.new_text_node(vmath.vector3(0, -126.0, 0), "PASSIVE: CLEAR | LAYER 300ft [BELOW]")
     gui.set_font(self.passive_label, "default")
-    gui.set_scale(self.passive_label, vmath.vector3(0.68, 0.68, 1.0))
-    gui.set_color(self.passive_label, vmath.vector4(0.45, 0.88, 0.68, 0.90))
+    gui.set_scale(self.passive_label, vmath.vector3(0.64, 0.64, 1.0))
+    gui.set_color(self.passive_label, vmath.vector4(0.45, 0.88, 0.68, 0.92))
     gui.set_parent(self.passive_label, compass_bg)
     self.passive_tma = {}
 
@@ -662,54 +717,56 @@ function update(self, dt)
         end
     end
 
-    -- Update passive TMA contacts for ALL enemies BEFORE drawing tactical dots/bubbles
-    if not _G.paused and (_G.focus_kind or "sub") == "sub" then
-        local sx = _G.sub_x or 0.0
-        local sy = -(_G.depth_ft or 400.0)
-        local sz = _G.sub_z or -220.0
-        local own_spd = math.abs((_G.current_throttle or 0.0) * 20.0)
-        local self_noise = 0.12 + math.max(0.0, own_spd - 14.0) * 0.045 + (_G.cavitation or 0.0) * 0.65
-
-        local enemy_list = registry.by_faction("hostile")
-        if next(enemy_list) == nil and _G.enemy_sub_x then
-            enemy_list = {
-                enemy = {
-                    id = "enemy",
-                    kind = "SUB",
-                    x = _G.enemy_sub_x,
-                    y = _G.enemy_sub_y or -400.0,
-                    z = _G.enemy_sub_z,
-                    heading_deg = _G.enemy_sub_heading_deg or 0.0,
-                    speed_kts = _G.enemy_sub_speed_kts or 0.0,
-                    cavitation = _G.enemy_cavitation or 0.0,
-                    transient = _G.enemy_transient,
-                },
-            }
-        end
-        if enemy_list then
-            for eid, e in pairs(enemy_list) do
-                local e_spd = math.abs(e.speed_kts or 0.0)
-                local e_noise = 0.22 + (e_spd / 25.0) * 0.48 + (e.cavitation or 0.0) * 1.15
-                local dx = e.x - sx
-                local dy = (e.y or -400.0) - sy
-                local dz = e.z - sz
-                local dist_ft = math.sqrt(dx * dx + dy * dy + dz * dz)
-                local snr = (e_noise * (6000.0 / (math.max(100.0, dist_ft) + 1200.0))) / math.max(0.05, self_noise)
-                local enemy_mistake = ((e.cavitation or 0.0) > 0.05) or (e.transient ~= nil)
-                if enemy_mistake and snr >= 0.85 then
-                    _G.tma_contacts = _G.tma_contacts or {}
-                    local tc = _G.tma_contacts[eid]
-                    if not tc then
-                        tc = tma_mod.new_contact(eid, e.kind or "SUB")
-                        _G.tma_contacts[eid] = tc
+    -- Passive sonar & TMA evaluation now runs centrally in game_controller.script -> _G.tma_contacts & _G.waterfall_snapshot.
+    -- Scroll the compact sonar waterfall texture at 5 Hz (0.20s/row => ~6.4s live bearing history).
+    if not _G.paused and (_G.focus_kind or "sub") == "sub" and self.wf_tex_ready then
+        self.wf_accum = (self.wf_accum or 0.0) + dt
+        if self.wf_accum >= 0.20 then
+            self.wf_accum = self.wf_accum - 0.20
+            local snap = _G.waterfall_snapshot
+            local traces = (snap and snap.traces) or {}
+            local sn = (snap and snap.self_noise) or 0.12
+            local w = self.wf_tex_w
+            local r_buf, g_buf, b_buf = {}, {}, {}
+            local noise_boost = math.min(24, math.floor(sn * 28))
+            for x = 1, w do
+                local grain = math.random(0, 10 + noise_boost)
+                r_buf[x] = 3 + math.floor(grain * 0.35)
+                g_buf[x] = 14 + grain
+                b_buf[x] = 17 + math.floor(grain * 0.8)
+            end
+            for i = 1, #traces do
+                local tr = traces[i]
+                local rel = tr.rel_bearing_deg or 0.0
+                local cx = math.floor(((rel + 180.0) / 360.0) * (w - 1) + 1.5)
+                cx = math.max(1, math.min(w, cx))
+                local is_red = (tr.color_kind == "active") or (tr.kind == "TORP")
+                local flash = tr.transient_flash or 0.0
+                local inten = math.min(1.0, math.max(0.18, (tr.snr or 0.3) * 0.72) + flash * 0.55)
+                local spread = (flash > 0.35 or is_red) and 2 or 1
+                for ox = -spread, spread do
+                    local px = cx + ox
+                    if px >= 1 and px <= w then
+                        local k = inten * (1.0 - math.abs(ox) / (spread + 1.2))
+                        if is_red then
+                            r_buf[px] = math.min(255, math.floor(r_buf[px] + 245 * k))
+                            g_buf[px] = math.min(255, math.floor(g_buf[px] + (45 + 110 * flash) * k))
+                            b_buf[px] = math.min(255, math.floor(b_buf[px] + 40 * k))
+                        else
+                            r_buf[px] = math.min(255, math.floor(r_buf[px] + (235 + 20 * flash) * k))
+                            g_buf[px] = math.min(255, math.floor(g_buf[px] + (185 + 65 * flash) * k))
+                            b_buf[px] = math.min(255, math.floor(b_buf[px] + (35 + 150 * flash) * k))
+                        end
                     end
-                    local tr = self.passive_tma and self.passive_tma[eid]
-                    local tr_t = tr and tr.t or 0.0
-                    local q = math.max(0.35, math.min(0.90, (tr_t / 15.0) * 0.55 + 0.35))
-                    tc.min_floor = tma_mod.proximity_floor(dist_ft)
-                    tma_mod.update_fix(tc, e.x, e.y or -400.0, e.z, math.rad((e.heading_deg or 0.0) % 360.0), e_spd * 1.68781, "passive", q, nil, dt)
                 end
             end
+            local row_chars = {}
+            for x = 1, w do
+                row_chars[x] = string.char(r_buf[x], g_buf[x], b_buf[x], 236)
+            end
+            table.insert(self.wf_rows, 1, table.concat(row_chars))
+            table.remove(self.wf_rows)
+            pcall(gui.set_texture_data, "sonar_waterfall_tex", self.wf_tex_w, self.wf_tex_h, "rgba", table.concat(self.wf_rows), true)
         end
     end
 
@@ -876,10 +933,12 @@ function update(self, dt)
             end
         end
 
-        -- Render coasting / passive TMA contacts with their probability bubble
+        -- Render Stage 2 (Bubble, >= 20%) & Stage 3 (Solution, >= 65%) TMA contacts in 3D space.
+        -- Stage 1 (< 20% passive) stays strictly on the scrolling sonar waterfall until developed!
         if _G.tma_contacts then
             for ck, tc in pairs(_G.tma_contacts) do
-                if tc.active and (tc.confidence or 0.0) >= 0.01 and not listed[ck] then
+                local show_3d = tc.active and (tc.color_kind == "active" or tc.stage == "bubble" or tc.stage == "solution" or (tc.confidence or 0.0) >= 0.20)
+                if show_3d and (tc.confidence or 0.0) >= 0.01 and not listed[ck] then
                     local tx, ty, tz = tc.datum_x, tc.datum_y, tc.datum_z
                     local reg_obj = registry.get(ck)
                     if reg_obj then
@@ -903,6 +962,10 @@ function update(self, dt)
                         z = tz,
                         col = col,
                         ping = false,
+                        stage = tc.stage,
+                        est_spd_kts = (tc.est_speed_fps or 0.0) / 1.68781,
+                        est_hdg_deg = math.deg(tc.est_heading_rad or 0.0) % 360.0,
+                        bearing_deg = tc.bearing_deg,
                         uncertainty_ft = tc.uncertainty_ft,
                         confidence = tc.confidence,
                     }
@@ -961,17 +1024,28 @@ function update(self, dt)
                 local s = it.ping_src_pulse and (1.15 + 0.35 * it.ping_src_pulse) or 1.0
                 gui.set_scale(td.dot, vmath.vector3(s, s, 1.0))
                 gui.set_scale(td.lbl, vmath.vector3(0.64 / s, 0.64 / s, 1.0))
+                gui.set_position(td.lbl, vmath.vector3(0, -18.0 / s, 0))
                 local is_locked = (self.locked_target_key ~= nil) and (it.key == self.locked_target_key or it.key == "src_" .. tostring(self.locked_target_key))
                 local show_brackets = is_locked or (it.is_look == true)
                 td.key = it.key
                 td.visible = true
                 gui.set_color(td.dot, it.col)
                 gui.set_color(td.lbl, is_locked and vmath.vector4(1.0, 0.90, 0.28, 1.0) or it.col)
-                local txt = format_tma(it.name, it.key, dist_yd, it.ping)
+                local txt
+                if it.stage == "solution" and not it.ping then
+                    local brg = math.floor((it.bearing_deg or 0.0) + 0.5) % 360
+                    txt = string.format("%s %d yd BRG %03d\n%d kts HDG %03d",
+                        it.name, math.floor(dist_yd + 0.5), brg, math.floor((it.est_spd_kts or 0.0) + 0.5), math.floor((it.est_hdg_deg or 0.0) + 0.5) % 360)
+                else
+                    txt = format_tma(it.name, it.key, dist_yd, it.ping)
+                end
                 if it.confidence then
                     txt = string.format("%s [%d%%]", txt, math.floor(it.confidence * 100.0 + 0.5))
                 end
-                if is_locked then txt = "[LOCK] " .. txt end
+                if is_locked then
+                    local ltag = (it.stage == "solution" or it.ping) and "[SOL LOCK] " or "[SNAP LOCK] "
+                    txt = ltag .. txt
+                end
                 gui.set_text(td.lbl, txt)
                 for j = 1, #td.brackets do
                     gui.set_enabled(td.brackets[j], show_brackets)
@@ -1232,25 +1306,6 @@ function update(self, dt)
         focus_str = focus_str .. string.format(" [%s]", _G.torpedo_lock_name)
     elseif focus_kind == "enemy" then
         focus_str = focus_str .. string.format(" [%s]", _G.enemy_posture or "SEARCHING")
-    elseif focus_kind == "sub" then
-        local sub_sol = 0
-        local tr = (_G.tma_tracks and (_G.tma_tracks["enemy"] or _G.tma_tracks["src_enemy"])) or nil
-        if tr then
-            if tr.est_hdg and tr.est_kts then
-                sub_sol = 92
-            elseif tr.est_kts then
-                sub_sol = 65
-            else
-                sub_sol = 35
-            end
-        end
-        local ptr = self.passive_tma and self.passive_tma["enemy"]
-        if ptr and ptr.t then
-            local p_sol = math.min(85, math.floor((ptr.t / 15.0) * 85.0))
-            if p_sol > sub_sol then sub_sol = p_sol end
-        end
-        _G.player_solution_quality = sub_sol / 100.0
-        focus_str = focus_str
     end
     if _G.look_name then
         focus_str = focus_str .. "  |  LOOK: " .. _G.look_name
@@ -1310,111 +1365,135 @@ function update(self, dt)
     end
     gui.set_text(self.leg_label, "")
 
-    -- Passive Sonar: bearing-only broadband strip + automatic TMA over time (rewarding quiet running)
+    -- Update Thermocline marker position on Depth Slider if level layer depth changed
+    local layer_ft = _G.layer_depth_ft or 300.0
+    if self.thermo_line and math.abs(layer_ft - (self.last_thermo_ft or -1.0)) > 0.5 then
+        self.last_thermo_ft = layer_ft
+        local lnorm = (layer_ft - MIN_DEPTH) / (MAX_DEPTH - MIN_DEPTH)
+        local ly = math.max(-TRACK_HALF_H, math.min(TRACK_HALF_H, (1.0 - lnorm) * TRACK_HALF_H * 2.0 - TRACK_HALF_H))
+        gui.set_position(self.thermo_line, vmath.vector3(0, ly, 0))
+        gui.set_position(self.thermo_label, vmath.vector3(-44.0, ly, 0))
+        gui.set_text(self.thermo_label, string.format("L:%d", math.floor(layer_ft + 0.5)))
+    end
+
+    -- Passive Sonar Waterfall top pips, focus cursor & actionable TMA/layer guidance (from game_controller snapshot)
     if not _G.paused and is_sub then
-        local sx = _G.sub_x or 0.0
-        local sy = -(_G.depth_ft or 400.0)
-        local sz = _G.sub_z or -220.0
-        local own_hdg = (_G.heading_deg or 0.0) % 360.0
-        local own_spd = math.abs((_G.current_throttle or 0.0) * 20.0)
-        -- Player self-noise penalty: quiet below 18 kts, degrades passive hearing above 18 kts
-        local self_noise = 0.12 + math.max(0.0, own_spd - 14.0) * 0.045 + (_G.cavitation or 0.0) * 0.65
+        local snap = _G.waterfall_snapshot
+        local traces = (snap and snap.traces) or {}
+        local below_layer = (snap and snap.below_layer)
+        if below_layer == nil then below_layer = ((_G.depth_ft or 400.0) >= layer_ft) end
+        local layer_tag = string.format("LAYER %dft [%s]", math.floor(layer_ft + 0.5), below_layer and "BELOW" or "ABOVE")
+        local own_spd = (snap and snap.own_speed_kts) or math.abs((_G.current_throttle or 0.0) * 20.0)
 
-        local candidates = {}
-        if _G.enemy_sub_x then
-            local e_spd = math.abs(_G.enemy_sub_speed_kts or 0.0)
-            local e_noise = 0.22 + (e_spd / 25.0) * 0.48 + (_G.enemy_cavitation or 0.0) * 1.15
-            candidates[#candidates + 1] = {
-                key = "enemy", kind = "SUB",
-                x = _G.enemy_sub_x, y = _G.enemy_sub_y or -400.0, z = _G.enemy_sub_z,
-                noise = e_noise, spd = e_spd, hdg = (_G.enemy_sub_heading_deg or 0.0) % 360.0,
-            }
-        end
-        if _G.active_torpedo and _G.torpedo_x then
-            candidates[#candidates + 1] = {
-                key = "torpedo", kind = "TORP",
-                x = _G.torpedo_x, y = _G.torpedo_y or -400.0, z = _G.torpedo_z,
-                noise = 1.65, spd = _G.torpedo_speed_kts or 65.0, hdg = (_G.torpedo_heading_deg or 0.0) % 360.0,
-            }
-        end
-
-        local best_txt = nil
-        local best_snr = 0.0
+        local focused_tr = nil
+        local best_tr = nil
+        local best_snr = -1.0
         for i = 1, #self.passive_blips do
             local blip = self.passive_blips[i]
-            local c = candidates[i]
-            if c then
-                local dx, dy, dz = c.x - sx, c.y - sy, c.z - sz
-                local dist_ft = math.sqrt(dx * dx + dy * dy + dz * dz)
-                local range_atten = 1.0 / (1.0 + (dist_ft / 15000.0) ^ 1.45)
-                local snr = (c.noise * range_atten) / math.max(0.15, self_noise)
-                local tr = self.passive_tma[c.key] or { t = 0.0 }
-                self.passive_tma[c.key] = tr
-                local trans = (c.kind == "SUB") and _G.enemy_transient or nil
-                local enemy_mistake = (c.kind ~= "SUB") or ((_G.enemy_cavitation or 0.0) > 0.05) or (trans ~= nil)
-                if enemy_mistake and snr >= 0.85 then
-                    tr.t = math.min(30.0, tr.t + dt * math.min(2.5, snr))
-                    local brg = (-math.deg(math.atan2(dx, dz))) % 360.0
-                    local rel = ((brg - own_hdg + 540.0) % 360.0) - 180.0
-                    local bx = (rel / 180.0) * (self.passive_strip_w * 0.48)
-                    local intensity = math.min(1.0, (snr - 0.35) * 0.85)
-                    local col = (c.kind == "TORP")
-                        and vmath.vector4(1.0, 0.28, 0.22, 0.45 + 0.55 * intensity)
-                        or  vmath.vector4(0.98, 0.80, 0.25, 0.35 + 0.65 * intensity)
-                    gui.set_position(blip, vmath.vector3(bx, 0, 0))
-                    gui.set_size(blip, vmath.vector3((c.kind == "TORP") and 8 or (4 + intensity * 6), 16, 0))
-                    gui.set_color(blip, col)
-                    gui.set_enabled(blip, true)
-
-                    if snr > best_snr then
-                        best_snr = snr
-                        local dist_yd = math.floor(dist_ft / 3.0 + 0.5)
-                        if tr.t >= 15.0 then
-                            best_txt = string.format("PASSIVE: BRG %03d %s ~%d yd  %d kts HDG %03d",
-                                math.floor(brg + 0.5) % 360, c.kind, dist_yd, math.floor(c.spd + 0.5), math.floor(c.hdg + 0.5) % 360)
-                        elseif tr.t >= 5.0 or (c.kind == "SUB" and (_G.enemy_cavitation or 0.0) > 0.25) or c.kind == "TORP" then
-                            best_txt = string.format("PASSIVE: BRG %03d — %s [TMA %d%%]",
-                                math.floor(brg + 0.5) % 360, c.kind, math.min(100, math.floor((tr.t / 15.0) * 100.0)))
-                        else
-                            best_txt = string.format("PASSIVE: BRG %03d — UNKNOWN", math.floor(brg + 0.5) % 360)
-                        end
-                    end
-                else
-                    tr.t = math.max(0.0, tr.t - dt * 0.4)
-                    gui.set_enabled(blip, false)
+            local tr = traces[i]
+            if tr then
+                local bx = ((tr.rel_bearing_deg or 0.0) / 180.0) * (self.passive_strip_w * 0.48)
+                local is_red = (tr.color_kind == "active") or (tr.kind == "TORP")
+                local flash = tr.transient_flash or 0.0
+                local inten = math.min(1.0, math.max(0.25, (tr.snr or 0.3) * 0.75) + flash * 0.45)
+                local col = is_red
+                    and vmath.vector4(1.0, 0.25, 0.20, 0.55 + 0.45 * inten)
+                    or  vmath.vector4(1.0, 0.82 + 0.16 * flash, 0.24 + 0.55 * flash, 0.45 + 0.55 * inten)
+                gui.set_position(blip, vmath.vector3(bx, self.wf_h * 0.5 - 4, 0))
+                gui.set_size(blip, vmath.vector3(is_red and 8 or (5 + flash * 4), 8, 0))
+                gui.set_color(blip, col)
+                gui.set_enabled(blip, true)
+                if tr.focused then focused_tr = tr end
+                if (tr.snr or 0.0) > best_snr then
+                    best_snr = tr.snr or 0.0
+                    best_tr = tr
                 end
             else
                 gui.set_enabled(blip, false)
             end
         end
 
-        if best_txt then
-            gui.set_text(self.passive_label, best_txt)
+        if focused_tr then
+            local fx_pos = ((focused_tr.rel_bearing_deg or 0.0) / 180.0) * (self.passive_strip_w * 0.48)
+            gui.set_position(self.wf_focus_cursor, vmath.vector3(fx_pos, 0, 0))
+            gui.set_enabled(self.wf_focus_cursor, true)
+        else
+            gui.set_enabled(self.wf_focus_cursor, false)
+        end
+
+        local active_tr = focused_tr or best_tr
+        if focused_tr then
+            local pct = math.floor((focused_tr.confidence or 0.0) * 100.0 + 0.5)
+            local brg = math.floor((focused_tr.bearing_deg or 0.0) + 0.5) % 360
+            if (focused_tr.leg_notice_ttl or 0.0) > 0.0 then
+                local lg = math.floor((focused_tr.last_leg_gain or 0.24) * 100.0 + 0.5)
+                gui.set_text(self.passive_label, string.format("TRK %s | TMA LEG LOCKED (+%d%%) -> %d%% | %s",
+                    focused_tr.label, lg, pct, layer_tag))
+                gui.set_color(self.passive_label, vmath.vector4(0.32, 1.0, 0.58, 0.98))
+            elseif focused_tr.in_baffles then
+                gui.set_text(self.passive_label, string.format("TRK %s | BRG %03d [%d%%] - IN BAFFLES (CLEAR ASTERN)",
+                    focused_tr.label, brg, pct))
+                gui.set_color(self.passive_label, vmath.vector4(1.0, 0.55, 0.30, 0.96))
+            elseif focused_tr.across_layer and (focused_tr.snr or 0.0) < 0.35 then
+                gui.set_text(self.passive_label, string.format("TRK %s | BRG %03d [%d%%] - ACROSS LAYER (%s)",
+                    focused_tr.label, brg, pct, layer_tag))
+                gui.set_color(self.passive_label, vmath.vector4(0.30, 0.92, 1.0, 0.96))
+            elseif focused_tr.stage == "solution" then
+                local yd = math.floor((focused_tr.range_ft or 0.0) / 3.0 + 0.5)
+                gui.set_text(self.passive_label, string.format("TRK %s | SOL %d%% ~%dyd %dkt HDG %03d | %s",
+                    focused_tr.label, pct, yd, math.floor((focused_tr.est_spd_kts or 0.0) + 0.5),
+                    math.floor((focused_tr.est_hdg_deg or 0.0) + 0.5) % 360, layer_tag))
+                gui.set_color(self.passive_label, vmath.vector4(0.36, 1.0, 0.62, 0.98))
+            elseif focused_tr.stage == "bubble" then
+                local cue = ((focused_tr.leg_turn_deg or 0.0) >= 25.0) and "HOLD STEADY" or "TURN 25+ FOR LEG"
+                gui.set_text(self.passive_label, string.format("TRK %s | BRG %03d | BUBBLE %d%% - %s | %s",
+                    focused_tr.label, brg, pct, cue, layer_tag))
+                gui.set_color(self.passive_label, vmath.vector4(1.0, 0.86, 0.34, 0.98))
+            else
+                local cue = ((focused_tr.leg_turn_deg or 0.0) >= 25.0) and "HOLD STEADY" or "TURN 25+ FOR LEG"
+                gui.set_text(self.passive_label, string.format("TRK %s | BRG %03d [%d%%] - %s | %s",
+                    focused_tr.label, brg, pct, cue, layer_tag))
+                gui.set_color(self.passive_label, vmath.vector4(0.32, 0.94, 1.0, 0.98))
+            end
+        elseif active_tr then
+            local brg = math.floor((active_tr.bearing_deg or 0.0) + 0.5) % 360
+            local pct = math.floor((active_tr.confidence or 0.0) * 100.0 + 0.5)
+            local ttag = active_tr.transient and (" [" .. active_tr.transient .. "]") or ""
+            gui.set_text(self.passive_label, string.format("CONTACT BRG %03d%s (%d%%) - CLICK TRACE TO TRACK | %s",
+                brg, ttag, pct, layer_tag))
             gui.set_color(self.passive_label, vmath.vector4(1.0, 0.84, 0.34, 0.96))
         else
-            gui.set_text(self.passive_label, (own_spd > 18.0) and "PASSIVE: DEAF (SELF-NOISE HIGH)" or "PASSIVE: CLEAR")
-            gui.set_color(self.passive_label, (own_spd > 18.0)
-                and vmath.vector4(1.0, 0.48, 0.30, 0.92)
-                or  vmath.vector4(0.45, 0.88, 0.68, 0.90))
+            if own_spd > 16.0 then
+                gui.set_text(self.passive_label, "PASSIVE: SELF-NOISE HIGH (SLOW TO LISTEN) | " .. layer_tag)
+                gui.set_color(self.passive_label, vmath.vector4(1.0, 0.48, 0.30, 0.94))
+            else
+                gui.set_text(self.passive_label, "PASSIVE: CLEAR | " .. layer_tag)
+                gui.set_color(self.passive_label, vmath.vector4(0.45, 0.88, 0.68, 0.92))
+            end
         end
     end
 
-    -- Depth deviation warning at the top of the screen when submarine deviates from ordered depth
+    -- Thermocline crossing banner (takes priority for 4s) or Depth deviation warning
     if is_sub then
-        local cur_ft = _G.depth_ft or 400.0
-        local ord_ft = _G.target_depth_ft or 400.0
-        local dev = cur_ft - ord_ft -- > 0 = deeper than ordered, < 0 = shallower than ordered
-        if math.abs(dev) >= 10.0 then
-            local tag = (dev > 0) and "DEEP" or "SHALLOW"
-            local mode_tag = _G.sub_auto_leveling and " [LEVELING]" or ""
-            gui.set_text(self.dev_warn_label, string.format("DEPTH DEV: %+d ft (%s)%s", math.floor(dev + 0.5), tag, mode_tag))
-            if math.abs(dev) >= 75.0 then
-                gui.set_color(self.dev_warn_label, vmath.vector4(1.0, 0.30, 0.25, 1.0))
-            else
-                gui.set_color(self.dev_warn_label, vmath.vector4(1.0, 0.80, 0.25, 1.0))
-            end
+        if _G.layer_cross_notice and (_G.layer_cross_ttl or 0.0) > 0.0 then
+            gui.set_text(self.dev_warn_label, _G.layer_cross_notice)
+            gui.set_color(self.dev_warn_label, vmath.vector4(0.24, 0.96, 1.0, 1.0))
         else
-            gui.set_text(self.dev_warn_label, "")
+            local cur_ft = _G.depth_ft or 400.0
+            local ord_ft = _G.target_depth_ft or 400.0
+            local dev = cur_ft - ord_ft -- > 0 = deeper than ordered, < 0 = shallower than ordered
+            if math.abs(dev) >= 10.0 then
+                local tag = (dev > 0) and "DEEP" or "SHALLOW"
+                local mode_tag = _G.sub_auto_leveling and " [LEVELING]" or ""
+                gui.set_text(self.dev_warn_label, string.format("DEPTH DEV: %+d ft (%s)%s", math.floor(dev + 0.5), tag, mode_tag))
+                if math.abs(dev) >= 75.0 then
+                    gui.set_color(self.dev_warn_label, vmath.vector4(1.0, 0.30, 0.25, 1.0))
+                else
+                    gui.set_color(self.dev_warn_label, vmath.vector4(1.0, 0.80, 0.25, 1.0))
+                end
+            else
+                gui.set_text(self.dev_warn_label, "")
+            end
         end
     else
         gui.set_text(self.dev_warn_label, "")
@@ -1438,22 +1517,28 @@ function update(self, dt)
         math.abs(lon), (lon >= 0) and "E" or "W"))
 
     local cav_state = (cav > 0.55) and 2 or ((cav > 0.05) and 1 or 0)
-    local self_noise_high = (is_sub and math.abs(speed_kts) > 18.0)
-    local combined_cav_key = cav_state * 2 + (self_noise_high and 1 or 0)
+    local self_noise_high = (is_sub and math.abs(speed_kts) > 14.0)
+    local own_trans = is_sub and _G.player_transient or nil
+    local combined_cav_key = string.format("%d_%s_%s", cav_state, tostring(self_noise_high), tostring(own_trans))
     if combined_cav_key ~= self.last_cav_state then
         self.last_cav_state = combined_cav_key
         local sn_tag = self_noise_high and " | LOUD" or ""
-        if cav_state == 2 then
+        if own_trans then
+            gui.set_text(self.hud_cavitation, "TRANSIENT: " .. own_trans .. sn_tag)
+            gui.set_color(self.hud_cavitation, (own_trans == "PING" or own_trans == "LAUNCH")
+                and vmath.vector4(1.0, 0.34, 0.26, 1.0)
+                or  vmath.vector4(1.0, 0.78, 0.25, 1.0))
+        elseif cav_state == 2 then
             gui.set_text(self.hud_cavitation, "CAVITATION: HEAVY" .. sn_tag)
             gui.set_color(self.hud_cavitation, vmath.vector4(1.0, 0.42, 0.32, 1.0))
         elseif cav_state == 1 then
             gui.set_text(self.hud_cavitation, "CAVITATION: LIGHT" .. sn_tag)
             gui.set_color(self.hud_cavitation, vmath.vector4(1.0, 0.82, 0.35, 1.0))
         elseif self_noise_high then
-            gui.set_text(self.hud_cavitation, "CAVITATION: NONE" .. sn_tag)
+            gui.set_text(self.hud_cavitation, "ACOUSTICS: FLOW NOISE" .. sn_tag)
             gui.set_color(self.hud_cavitation, vmath.vector4(1.0, 0.82, 0.35, 1.0))
         else
-            gui.set_text(self.hud_cavitation, "CAVITATION: NONE")
+            gui.set_text(self.hud_cavitation, "ACOUSTICS: QUIET")
             gui.set_color(self.hud_cavitation, vmath.vector4(0.45, 0.85, 0.65, 1.0))
         end
     end
@@ -1504,18 +1589,44 @@ function on_input(self, action_id, action)
                 gui.set_enabled(self.help_panel, self.help_open)
                 return true
             end
+            -- Click a trace on the scrolling sonar waterfall to assign/toggle the narrowband focus beam
+            if ((_G.focus_kind or "sub") == "sub") and gui.pick_node(self.passive_bg, action.x, action.y) then
+                local local_x = 0.0
+                if gui.screen_to_local then
+                    local lp = gui.screen_to_local(self.passive_bg, vmath.vector3(action.x, action.y, 0))
+                    local_x = lp.x
+                else
+                    local cpos = gui.get_position(gui.get_node("compass_bg"))
+                    local_x = action.x - cpos.x
+                end
+                local click_rel = (local_x / (self.passive_strip_w * 0.48)) * 180.0
+                local snap = _G.waterfall_snapshot
+                local best_id, best_diff = nil, 22.0
+                if snap and snap.traces then
+                    for i = 1, #snap.traces do
+                        local tr = snap.traces[i]
+                        local d = math.abs((tr.rel_bearing_deg or 0.0) - click_rel)
+                        if d < best_diff then
+                            best_diff = d
+                            best_id = tr.id
+                        end
+                    end
+                end
+                msg.post("/game_controller", "focus_waterfall_contact", { id = best_id })
+                return true
+            end
             if gui.pick_node(self.doors_open_btn, action.x, action.y) then
-                msg.post("/enemy_sub", "test_shutters", { open = true })
+                msg.post("/submarine", "test_shutters", { open = true })
                 return true
             end
             if gui.pick_node(self.doors_close_btn, action.x, action.y) then
-                msg.post("/enemy_sub", "test_shutters", { open = false })
+                msg.post("/submarine", "test_shutters", { open = false })
                 return true
             end
             if self.test_fire_btns then
                 for t = 1, #self.test_fire_btns do
                     if gui.pick_node(self.test_fire_btns[t], action.x, action.y) then
-                        msg.post("/enemy_sub", "fire_player_torpedo", { target = self.locked_target_key or "enemy", tube = t })
+                        msg.post("/game_controller", "fire_player_torpedo", { target = self.locked_target_key or _G.focused_contact_id or "enemy_sub", tube = t })
                         return true
                     end
                 end
@@ -1526,7 +1637,7 @@ function on_input(self, action_id, action)
                     if tb.reload <= 0.0 and gui.pick_node(tb.box, action.x, action.y) then
                         tb.reload = 180.0 -- 3 minute reload per launched tube
                         self.torp_global_cd = 28.0 -- 28s between launches
-                        msg.post("/enemy_sub", "fire_player_torpedo", { target = self.locked_target_key, tube = i })
+                        msg.post("/game_controller", "fire_player_torpedo", { target = self.locked_target_key, tube = i })
                         return true
                     end
                 end
@@ -1697,5 +1808,12 @@ function on_input(self, action_id, action)
             update_rudder_from_x(self, (action.x - track_pos.x) + (self.drag_offset or 0.0))
             return true
         end
+    end
+end
+
+function final(self)
+    if self.wf_tex_ready then
+        pcall(gui.delete_texture, "sonar_waterfall_tex")
+        self.wf_tex_ready = false
     end
 end

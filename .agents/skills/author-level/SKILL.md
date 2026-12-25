@@ -12,12 +12,16 @@ description: >-
 Return a Lua table with these sections:
 
 - **Metadata**: `id`, `name`, `briefing`.
+- **`rules`** (optional overrides enforced by `game_controller.script` via `_G.level_rules`):
+  - `allow_enemy_search_ping`: boolean (default `true`).
+  - `enemy_transient_interval`: `{ min = 18.0, max = 40.0 }` seconds between AI transients.
+  - `enemy_stealth`: `[0.0..1.0]` (`0` = reckless/noisy, `1` = very stealthy; scales transient interval).
 - **`environment`**:
   - `sea_floor_ft`: baseline bottom depth in feet.
   - `sea_floor_contours`: list of bathymetry features evaluated by `level_loader.get_sea_floor_ft(state, x, z)` and `sample_sea_floor_grid(...)`:
     - `{ kind = "seamount" | "peak" | "ridge", x, z, radius, height_ft }`
     - `{ kind = "canyon" | "trench", x1, z1, x2, z2, width_ft, depth_ft }`
-  - `water_temp_c`, `visibility_ft`.
+  - `water_temp_c`, `layer_depth_ft` (thermocline depth in feet, default `300.0`), `visibility_ft`.
 - **`objectives`**:
   - `main = { { id = "...", text = "...", status = "active" }, ... }`
   - `side = { { id = "...", text = "...", status = "active" }, ... }`

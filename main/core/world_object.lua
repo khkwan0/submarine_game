@@ -97,7 +97,7 @@ function M.sync(self, state)
         if state.heading_deg ~= nil then entry.heading_deg = state.heading_deg end
         if state.speed_kts ~= nil then entry.speed_kts = state.speed_kts end
         if state.cavitation ~= nil then entry.cavitation = state.cavitation end
-        if state.transient ~= nil then entry.transient = state.transient end
+        entry.transient = state.transient
         if state.posture ~= nil then entry.posture = state.posture end
         if state.hull ~= nil and not entry.destroyed then entry.hull = state.hull end
     end

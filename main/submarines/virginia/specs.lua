@@ -27,12 +27,24 @@ local M = {
     sonar = {
         active_base_gain = 0.20,
         active_quality_gain = 0.55,
-        passive_base_gain = 0.12,
-        passive_quality_gain = 0.22,
+        passive_base_gain = 0.10,
+        passive_quality_gain = 0.16,
         max_confidence = 0.95,
         cue_cooldown_sec = 1.5,
         proximity_range_ft = 4500.0,
         proximity_min_floor = 0.55,
+        -- Passive waterfall, focus beam, baffles & TMA leg development
+        waterfall_min_snr = 0.18,
+        focus_min_snr = 0.30,
+        focus_beam_gain = 1.55,
+        focus_passive_cap = 0.38,
+        focus_rate_per_sec = 0.025,
+        bubble_threshold = 0.20,
+        solution_threshold = 0.65,
+        leg_turn_deg = 25.0,
+        leg_hold_sec = 4.0,
+        leg_gain = 0.24,
+        baffle_half_angle_deg = 25.0,
     },
 
     -- Weapons & Torpedo Room

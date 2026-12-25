@@ -1,5 +1,6 @@
 -- Mk 48 ADCAP Torpedo specifications (1 Defold unit = 1 ft)
 local M = {
+    class = "mk48",
     name = "Mk 48 ADCAP",
 
     -- Propulsion & Range

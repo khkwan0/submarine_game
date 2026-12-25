@@ -1,5 +1,6 @@
 -- Virginia-class submarine script (uses shared world_object base)
 local world_object = require("main.core.world_object")
+local specs = require("main.submarines.virginia.specs")
 
 local PART_MODELS = {
     "/rotor#model",
@@ -18,9 +19,69 @@ local DECAL_MODELS = {
     "/rudder_decals#model",
 }
 
+local SHUTTERS = {}
+for i, t in ipairs(specs.tubes or {}) do
+    SHUTTERS[i] = { url = "/shutter_" .. t.id, dir = t.dir, muzzle = t.muzzle, yaw_offset = t.yaw_offset, is_open = false }
+end
+local SHUTTER_OPEN_DEG = specs.shutter_open_deg or 28.0
+
+local function compute_tube_launch(shutter)
+    local sub_pos = go.get_world_position("/submarine")
+    local sub_rot = go.get_world_rotation("/submarine")
+    local bow_fwd = vmath.rotate(sub_rot, vmath.vector3(0.0, 0.0, -1.0))
+    local sub_scale = go.get_world_scale("/submarine")
+    local spawn_pos = sub_pos + vmath.rotate(sub_rot, vmath.mul_per_elem(shutter.muzzle, sub_scale))
+    local launch_yaw = math.atan2(bow_fwd.x, bow_fwd.z) + (shutter.yaw_offset or 0.0)
+    return spawn_pos, launch_yaw
+end
+
+local function open_and_fire(shutter, on_open)
+    if not shutter then return end
+    if shutter.is_open then
+        if on_open then on_open() end
+        return
+    end
+    local target = shutter.dir * SHUTTER_OPEN_DEG
+    go.cancel_animations(shutter.url, "euler.z")
+    go.animate(shutter.url, "euler.z", go.PLAYBACK_ONCE_FORWARD, target, go.EASING_OUTCUBIC, 0.45, 0.0, function()
+        shutter.is_open = true
+        if on_open then on_open() end
+        go.animate(shutter.url, "euler.z", go.PLAYBACK_ONCE_FORWARD, 0.0, go.EASING_INOUTCUBIC, 0.65, 1.8, function()
+            shutter.is_open = false
+        end)
+    end)
+end
+
 function update(self, dt)
     world_object.apply_underwater_uniforms(PART_MODELS, DECAL_MODELS)
     if _G.mast_visible then
         world_object.apply_underwater_uniforms({ "/mast#model" })
+    end
+end
+
+function on_message(self, message_id, message, sender)
+    if message_id == hash("test_shutters") then
+        local is_open = message and message.open
+        for _, shutter in ipairs(SHUTTERS) do
+            go.cancel_animations(shutter.url, "euler.z")
+            shutter.is_open = is_open and true or false
+            local target = is_open and (shutter.dir * SHUTTER_OPEN_DEG) or 0.0
+            go.animate(shutter.url, "euler.z", go.PLAYBACK_ONCE_FORWARD, target, go.EASING_INOUTCUBIC, 0.5)
+        end
+    elseif message_id == hash("open_tube_and_fire") then
+        local tube_idx = (message and message.tube) or 1
+        local shutter = SHUTTERS[tube_idx] or SHUTTERS[1]
+        local target_key = message and message.target
+        local weapon_class = (message and message.weapon_class) or "mk48"
+        open_and_fire(shutter, function()
+            local spawn_pos, launch_yaw = compute_tube_launch(shutter)
+            msg.post("/game_controller", "spawn_player_weapon", {
+                tube = tube_idx,
+                target = target_key,
+                weapon_class = weapon_class,
+                spawn_pos = spawn_pos,
+                launch_yaw = launch_yaw,
+            })
+        end)
     end
 end

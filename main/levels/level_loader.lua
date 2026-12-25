@@ -43,6 +43,7 @@ function M.load(level_module)
     if def.environment and def.environment.sea_floor_ft then
         _G.sea_floor_ft = def.environment.sea_floor_ft
     end
+    _G.layer_depth_ft = (def.environment and def.environment.layer_depth_ft) or 300.0
 
     return state
 end

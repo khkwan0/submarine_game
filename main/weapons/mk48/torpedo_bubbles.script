@@ -65,8 +65,10 @@ local function cleanup_and_delete(self)
     self.active = {}
     self.free = {}
     local my_id = go.get_id()
+    local torp_key = "torp_" .. tostring(my_id)
     if _G.torpedo_positions then _G.torpedo_positions[my_id] = nil end
-    if _G.tma_contacts then _G.tma_contacts["torp_" .. tostring(my_id)] = nil end
+    if _G.tma_contacts then _G.tma_contacts[torp_key] = nil end
+    if _G.ping_sources then _G.ping_sources[torp_key] = nil end
     if _G.active_torpedoes then
         for i = #_G.active_torpedoes, 1, -1 do
             if _G.active_torpedoes[i].id == my_id then
@@ -109,8 +111,10 @@ local function detonate(self, target_id, hit_pos)
         strength = 1.0,
     }
     msg.post("/ping_sphere", "fire_ping_at", { origin = hit_pos, source = "impact" })
-    if not _G.enemy_destroyed then
-        msg.post("/enemy_sub", "player_pinged", { x = hit_pos.x, z = hit_pos.z })
+    for _, obj in pairs(registry.by_faction("hostile")) do
+        if not world_object.is_destroyed(obj) and obj.go_id then
+            msg.post(obj.go_id, "player_pinged", { x = hit_pos.x, y = hit_pos.y, z = hit_pos.z })
+        end
     end
     msg.post("/camera", "shake", { intensity = 8.5, duration = 1.6 })
     msg.post("/splash_fx", "splash", {
@@ -211,12 +215,25 @@ function update(self, dt)
             if self.owner == "sub" then
                 -- Player-fired torpedo: turn directly onto locked target, hold 2s, then apply perturbation
                 local lk = self.locked_target_key
+                if lk == "enemy" then lk = "enemy_sub" end
+                if lk == "sub" then lk = "submarine" end
                 local target_pos = nil
                 local target_name = "LOCKED"
-                if lk == "enemy" and _G.enemy_sub_x then
+                local reg_t = lk and registry.get(lk) or nil
+                if reg_t and not world_object.is_destroyed(reg_t) then
+                    if reg_t.go_id then
+                        local ok, wp = pcall(go.get_world_position, reg_t.go_id)
+                        if ok and wp then target_pos = wp end
+                    end
+                    if not target_pos and reg_t.x then
+                        target_pos = vmath.vector3(reg_t.x, reg_t.y or -400.0, reg_t.z)
+                    end
+                    local num = tostring(lk):match("_(%d+)$") or "1"
+                    target_name = reg_t.name or ((reg_t.faction == "hostile") and ("ENEMY " .. num) or (reg_t.kind or "TARGET"))
+                elseif lk == "enemy_sub" and _G.enemy_sub_x then
                     target_pos = go.get_world_position("/enemy_sub")
-                    target_name = "ENEMY SUB"
-                elseif lk == "sub" then
+                    target_name = "ENEMY 1"
+                elseif lk == "submarine" then
                     target_pos = go.get_world_position("/submarine")
                     target_name = "SUBMARINE"
                 elseif lk and _G.decoy_positions and _G.decoy_positions[lk] then
@@ -419,7 +436,17 @@ function update(self, dt)
         go.set_position(cur_pos)
         -- Expose torpedo telemetry for HUD when focused (and per-torpedo position for multi-torpedo look-at dots)
         _G.torpedo_positions = _G.torpedo_positions or {}
-        _G.torpedo_positions[go.get_id()] = { x = cur_pos.x, y = cur_pos.y, z = cur_pos.z, owner = self.owner }
+        _G.torpedo_positions[go.get_id()] = {
+            x = cur_pos.x,
+            y = cur_pos.y,
+            z = cur_pos.z,
+            owner = self.owner,
+            class = specs.class or "mk48",
+            name = specs.name or "TORPEDO",
+            kind = "TORP",
+            heading_deg = (-math.deg(self.yaw)) % 360.0,
+            speed_kts = self.speed / 1.68781,
+        }
         if _G.active_torpedo == go.get_id() then
             _G.torpedo_x = cur_pos.x
             _G.torpedo_y = cur_pos.y

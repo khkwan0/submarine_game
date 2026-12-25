@@ -21,6 +21,7 @@ Defold 3D submarine simulation (1 Defold unit = 1 ft, sea level = `y: 0`).
    - Vessel scripts inherit common engine plumbing (`init`, `sync`, `damage`, `is_destroyed`, `speed_multiplier`, `apply_underwater_uniforms`, `final`) from `main/core/world_object.lua`.
    - All hull damage, destruction (`0%` hull -> `destroyed = true`, `0.0 kts`, no movement), and damage-cripple rules (`< 50%` hull -> `50%` max speed) flow through `game_controller.script` (`"damage"` message) and `world_object.lua` + `registry.lua` — never ad-hoc per-script `_G` flags. Every vessel script must gate movement on `world_object.is_destroyed(self)` and scale speed with `world_object.speed_multiplier(self)`.
    - Factory spawning in `game_controller.script` must remain data-driven via `CLASS_FACTORIES[obj.class]` and generic `"spawn_init"` messages—no `if obj.class == "..."` branches.
+   - Level behavior rules (e.g. `allow_enemy_search_ping`, `enemy_transient_interval`, `enemy_stealth`) follow a 3-layer override flow: object scripts hold safe defaults, level files optionally override them under `rules = { ... }`, and `game_controller.script` merges and publishes them via `_G.level_rules`. Never disable level-tunable behavior inside a class script.
 5. **Defold bundler constraint**: Always register dynamically loaded Lua modules (such as levels in `level_loader.lua`) in a static `require("...")` table so Defold bundles them.
 
 ## Sonar, TMA & HUD Rules

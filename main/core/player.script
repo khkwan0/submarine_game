@@ -40,9 +40,15 @@ function init(self)
     self.grounded = false
     self.hit_cooldown = 0.0
     self.creak_timer = 0.0
+    self.transient_timer = 0.0
+    self.transient_kind = nil
+    self.last_below_layer = (_G.depth_ft or 400.0) >= (_G.layer_depth_ft or 300.0)
     _G.hull_impact = false
     _G.hull_integrity = 100.0
     _G.sub_crushed = false
+    _G.player_transient = nil
+    _G.layer_cross_notice = nil
+    _G.layer_cross_ttl = 0.0
 
     world_object.init(self, {
         id = "submarine",
@@ -255,8 +261,51 @@ function update(self, dt)
     _G.sub_x = pos.x
     _G.sub_z = pos.z
 
+    -- Detect thermocline layer crossing (gives tactical cue when diving below or rising above layer)
+    local layer_ft = _G.layer_depth_ft or 300.0
+    local now_below = (depth_ft >= layer_ft)
+    if self.last_below_layer ~= nil and now_below ~= self.last_below_layer then
+        _G.layer_cross_notice = now_below
+            and string.format("THERMOCLINE CROSSED - BELOW LAYER (%d ft)", math.floor(layer_ft + 0.5))
+            or  string.format("THERMOCLINE CROSSED - ABOVE LAYER (%d ft)", math.floor(layer_ft + 0.5))
+        _G.layer_cross_ttl = 4.0
+    end
+    self.last_below_layer = now_below
+    if (_G.layer_cross_ttl or 0.0) > 0.0 then
+        _G.layer_cross_ttl = math.max(0.0, _G.layer_cross_ttl - dt)
+        if _G.layer_cross_ttl <= 0.0 then
+            _G.layer_cross_notice = nil
+        end
+    end
+
+    -- Ownship acoustic transients (maneuver-vs-stealth tradeoff: rushing turns/dives exposes you!)
+    if self.transient_timer > 0.0 then
+        self.transient_timer = math.max(0.0, self.transient_timer - dt)
+        if self.transient_timer <= 0.0 then
+            self.transient_kind = nil
+        end
+    end
+    local active_trans = self.transient_kind
+    if not active_trans then
+        if _G.ballast_active or (math.abs(self.pitch) > 0.20 and math.abs(current) > 0.50) then
+            active_trans = "BALLAST"
+        elseif math.abs(self.rudder_angle) > 0.22 and math.abs(current) > 0.45 then
+            -- Hard turn above ~9 kts produces a detectable rudder knuckle; slow gentle turns stay silent
+            active_trans = "KNUCKLE"
+        end
+    end
+    _G.player_transient = active_trans
+
     if not self.triggered and pos.z >= self.flyby_done_z then
         self.triggered = true
         msg.post("/camera", "flyby_done")
+    end
+end
+
+function on_message(self, message_id, message, sender)
+    if message_id == hash("emit_transient") and message and message.kind then
+        self.transient_kind = message.kind
+        self.transient_timer = math.max(self.transient_timer or 0.0, message.duration or 3.0)
+        _G.player_transient = self.transient_kind
     end
 end

@@ -1,4 +1,4 @@
--- Central gameplay coordinator: owns level lifecycle, object registry, and TMA updates
+-- Central gameplay coordinator: owns level lifecycle, object registry, passive sonar/TMA, and weapon spawning
 local level_loader = require("main.levels.level_loader")
 local registry = require("main.core.registry")
 local tma = require("main.core.tma")
@@ -10,19 +10,57 @@ local LEVEL_MAP = {
     [hash("level_01")] = "main.levels.level_01",
 }
 
+-- Static require table for vessel specs (Defold bundler constraint)
+local CLASS_SPECS = {
+    virginia = require("main.submarines.virginia.specs"),
+    yasen    = require("main.submarines.yasen.specs"),
+}
+
 -- Data-driven factory registry: add new vessel classes here without changing spawner logic
 local CLASS_FACTORIES = {
     yasen = { factory = "#yasen_factory", root = hash("/yasen") },
 }
 
+-- Data-driven weapon factory registry (torpedoes, future VLS missiles, etc.)
+local WEAPON_FACTORIES = {
+    mk48 = {
+        factory = "#mk48_factory",
+        root = hash("/torpedo"),
+        rotor = hash("/torpedo_rotor"),
+        specs = require("main.weapons.mk48.specs"),
+    },
+}
+
+local function format_contact_label(eid, obj)
+    if obj and obj.name then
+        return obj.name
+    end
+    if obj and obj.kind == "TORP" then
+        return "TORP"
+    end
+    local num = tostring(eid):match("_(%d+)$") or "1"
+    if obj and obj.faction == "hostile" then
+        return "ENEMY " .. num
+    end
+    return ((obj and obj.kind) or "SUB") .. " " .. num
+end
+
 local function load_level(self, level_module)
     _G.tma_contacts = {}
     _G.registry = registry
+    self.focused_contact_id = nil
+    _G.focused_contact_id = nil
 
     self.level_state = level_loader.load(level_module)
 
     -- Register all level-defined objects centrally in the engine registry and spawn dynamic ones
     local def = self.level_state.def
+    local r = def.rules or {}
+    _G.level_rules = {
+        allow_enemy_search_ping = (r.allow_enemy_search_ping ~= false and def.allow_enemy_search_ping ~= false),
+        enemy_transient_interval = r.enemy_transient_interval or { min = 18.0, max = 40.0 },
+        enemy_stealth = r.enemy_stealth or 0.5,
+    }
     for _, obj in ipairs(def.objects or {}) do
         local x, y, z = level_loader.resolve_pos(obj, self.level_state)
         local entry = registry.register(obj.id, {
@@ -73,6 +111,142 @@ function init(self)
     load_level(self, mod)
 end
 
+local function step_player_passive_sonar(self, player, dt)
+    local pspecs = CLASS_SPECS[player.class or "virginia"]
+    local sonar_specs = pspecs and pspecs.sonar or nil
+    local layer_ft = _G.layer_depth_ft or 300.0
+
+    local observer = {
+        x = player.x or 0.0,
+        y = player.y or -400.0,
+        z = player.z or -220.0,
+        heading_deg = player.heading_deg or 0.0,
+        speed_kts = player.speed_kts or 0.0,
+        cavitation = player.cavitation or 0.0,
+        transient = player.transient,
+        turn_rate_dps = _G.turn_rate_dps or 0.0,
+    }
+    local own_noise = tma.self_noise(observer.speed_kts, observer.cavitation, observer.transient)
+
+    _G.tma_contacts = _G.tma_contacts or {}
+    local traces = {}
+
+    -- Clear focus if focused contact is gone or destroyed
+    if self.focused_contact_id then
+        local fc = _G.tma_contacts[self.focused_contact_id]
+        local reg_f = registry.get(self.focused_contact_id)
+        if not fc or not fc.active or (reg_f and reg_f.destroyed) then
+            self.focused_contact_id = nil
+            _G.focused_contact_id = nil
+        end
+    end
+
+    for oid, obj in pairs(registry.all()) do
+        if oid ~= "submarine" and not obj.destroyed and (obj.faction == "hostile" or (obj.kind == "TORP" and obj.faction == "hostile")) then
+            local tc = _G.tma_contacts[oid]
+            local is_focused = (self.focused_contact_id == oid)
+            local temp_c = tc or tma.new_contact(oid, format_contact_label(oid, obj))
+            local snr, across_layer, in_baffles = tma.step_passive_contact(temp_c, observer, obj, sonar_specs, layer_ft, is_focused, dt)
+
+            if temp_c.active then
+                _G.tma_contacts[oid] = temp_c
+                local wf_min = (sonar_specs and sonar_specs.waterfall_min_snr) or 0.18
+                local visible_snr = (snr >= wf_min * 0.75) or (temp_c.transient_flash or 0.0) > 0.05 or (temp_c.color_kind == "active")
+                if visible_snr then
+                    traces[#traces + 1] = {
+                        id = oid,
+                        label = temp_c.label,
+                        kind = obj.kind,
+                        bearing_deg = temp_c.bearing_deg,
+                        rel_bearing_deg = temp_c.rel_bearing_deg,
+                        snr = snr,
+                        confidence = temp_c.confidence,
+                        target_confidence = temp_c.target_confidence,
+                        stage = temp_c.stage,
+                        color_kind = temp_c.color_kind,
+                        across_layer = across_layer,
+                        in_baffles = in_baffles,
+                        focused = is_focused,
+                        holding_track = temp_c.holding_track,
+                        transient = temp_c.last_transient,
+                        transient_flash = temp_c.transient_flash,
+                        leg_turn_deg = temp_c.leg_turn_deg or 0.0,
+                        leg_hold_t = temp_c.leg_hold_t or 0.0,
+                        leg_notice_ttl = temp_c.leg_notice_ttl or 0.0,
+                        last_leg_gain = temp_c.last_leg_gain or 0.0,
+                        range_ft = temp_c.range_ft,
+                        est_spd_kts = (temp_c.est_speed_fps or 0.0) / 1.68781,
+                        est_hdg_deg = math.deg(temp_c.est_heading_rad or 0.0) % 360.0,
+                    }
+                end
+            end
+        end
+    end
+
+    -- Also include active ping sources on the waterfall (even if target was just pinged)
+    if _G.ping_sources then
+        for pk, ps in pairs(_G.ping_sources) do
+            if pk ~= "sub" and pk ~= "impact" then
+                local already = false
+                for i = 1, #traces do
+                    if traces[i].id == pk then
+                        traces[i].color_kind = "active"
+                        traces[i].transient_flash = math.max(traces[i].transient_flash or 0.0, 0.9)
+                        already = true
+                        break
+                    end
+                end
+                if not already then
+                    local dx = (ps.x or 0.0) - observer.x
+                    local dz = (ps.z or 0.0) - observer.z
+                    local brg = (-math.deg(math.atan2(dx, dz))) % 360.0
+                    local rel = tma.angle_diff_deg(brg, observer.heading_deg)
+                    local tc = _G.tma_contacts[pk]
+                    traces[#traces + 1] = {
+                        id = pk,
+                        label = ps.name or tostring(pk),
+                        kind = "SUB",
+                        bearing_deg = brg,
+                        rel_bearing_deg = rel,
+                        snr = 1.5,
+                        confidence = tc and tc.confidence or 0.75,
+                        stage = tc and tc.stage or "solution",
+                        color_kind = "active",
+                        across_layer = false,
+                        in_baffles = false,
+                        focused = (self.focused_contact_id == pk),
+                        holding_track = true,
+                        transient = "PING",
+                        transient_flash = 1.0,
+                        range_ft = math.sqrt(dx * dx + dz * dz),
+                    }
+                end
+            end
+        end
+    end
+
+    table.sort(traces, function(a, b) return tostring(a.id) < tostring(b.id) end)
+
+    _G.waterfall_snapshot = {
+        own_hdg_deg = observer.heading_deg,
+        own_depth_ft = math.abs(observer.y),
+        own_speed_kts = observer.speed_kts,
+        layer_depth_ft = layer_ft,
+        below_layer = (math.abs(observer.y) >= layer_ft),
+        self_noise = own_noise,
+        own_transient = observer.transient,
+        focused_id = self.focused_contact_id,
+        traces = traces,
+    }
+
+    -- Publish live solution quality for the locked/focused contact
+    local sol_key = _G.locked_target_key or self.focused_contact_id
+    local sol_c = sol_key and _G.tma_contacts[sol_key] or nil
+    _G.player_solution_quality = sol_c and (sol_c.confidence or 0.0) or 0.0
+
+    tma.step_all(_G.tma_contacts, dt, sonar_specs)
+end
+
 function update(self, dt)
     if _G.paused then return end
 
@@ -87,9 +261,11 @@ function update(self, dt)
             player.hull = 0.0
             player.speed_kts = 0.0
             player.cavitation = 0.0
+            player.transient = nil
         else
             player.speed_kts = math.abs((_G.current_throttle or 0.0) * 20.0)
             player.cavitation = _G.cavitation or 0.0
+            player.transient = _G.player_transient
         end
     end
 
@@ -160,7 +336,12 @@ function update(self, dt)
     end
 
     level_loader.update(self.level_state, dt)
-    tma.step_all(_G.tma_contacts, dt)
+
+    if player and not player.destroyed then
+        step_player_passive_sonar(self, player, dt)
+    else
+        tma.step_all(_G.tma_contacts, dt)
+    end
 end
 
 function on_message(self, message_id, message, sender)
@@ -170,6 +351,75 @@ function on_message(self, message_id, message, sender)
         registry.unregister(message.id)
     elseif message_id == hash("set_objective") and message.id and message.status then
         level_loader.set_objective_status(self.level_state, message.id, message.status)
+    elseif message_id == hash("focus_waterfall_contact") then
+        local cid = message and message.id or nil
+        if cid and cid == self.focused_contact_id then
+            self.focused_contact_id = nil
+        else
+            self.focused_contact_id = cid
+            local tc = cid and _G.tma_contacts and _G.tma_contacts[cid]
+            local player = registry.get("submarine")
+            if tc and player then
+                tc.leg_ref_hdg = player.heading_deg or 0.0
+                tc.leg_turn_deg = 0.0
+                tc.leg_hold_t = 0.0
+            end
+        end
+        _G.focused_contact_id = self.focused_contact_id
+    elseif message_id == hash("player_pinged") then
+        -- Emit a PING transient on player sub and broadcast to ALL live hostile AI subs
+        msg.post("/submarine", "emit_transient", { kind = "PING", duration = 2.5 })
+        local px = (message and message.x) or _G.sub_x or 0.0
+        local py = (message and message.y) or -(_G.depth_ft or 400.0)
+        local pz = (message and message.z) or _G.sub_z or -220.0
+        for eid, obj in pairs(registry.by_faction("hostile")) do
+            if not obj.destroyed and obj.go_id then
+                msg.post(obj.go_id, "player_pinged", { x = px, y = py, z = pz })
+            end
+        end
+    elseif message_id == hash("fire_player_torpedo") then
+        local player = registry.get("submarine")
+        if not player or player.destroyed then return end
+        msg.post("/submarine", "open_tube_and_fire", {
+            tube = (message and message.tube) or 1,
+            target = (message and message.target) or _G.locked_target_key or self.focused_contact_id or "enemy_sub",
+            weapon_class = (message and message.weapon_class) or "mk48",
+        })
+    elseif message_id == hash("spawn_player_weapon") then
+        local wclass = (message and message.weapon_class) or "mk48"
+        local wspec = WEAPON_FACTORIES[wclass] or WEAPON_FACTORIES.mk48
+        if not wspec then return end
+        local target_key = (message and message.target) or "enemy_sub"
+        if target_key == "enemy" then target_key = "enemy_sub" end
+        local tc = _G.tma_contacts and _G.tma_contacts[target_key]
+        local sol_q = (tc and tc.confidence) or _G.player_solution_quality or 0.25
+        local spawn_pos = message.spawn_pos or vmath.vector3(_G.sub_x or 0.0, -(_G.depth_ft or 400.0), _G.sub_z or -220.0)
+        local launch_yaw = message.launch_yaw or 0.0
+
+        _G.active_torpedo_owner = "sub"
+        _G.torp_launch_yaw = launch_yaw
+        _G.torpedo_locked_target = target_key
+        _G.torpedo_solution_quality = math.max(0.15, math.min(0.95, sol_q))
+        local ids = collectionfactory.create(wspec.factory, spawn_pos, vmath.quat_rotation_y(launch_yaw))
+        if ids then
+            local torp_id = ids[wspec.root]
+            if not torp_id then
+                for _, id in pairs(ids) do torp_id = id; break end
+            end
+            _G.active_torpedo = torp_id
+            _G.active_torpedo_rotor = wspec.rotor and ids[wspec.rotor] or nil
+            _G.active_torpedoes = _G.active_torpedoes or {}
+            table.insert(_G.active_torpedoes, {
+                id = torp_id,
+                owner = "sub",
+                class = wclass,
+                name = (wspec.specs and wspec.specs.name) or "TORPEDO",
+            })
+            _G.torp_ping_enabled = true
+            _G.player_torpedo_ammo = math.max(0, (_G.player_torpedo_ammo or 24) - 1)
+            -- Torpedo launch emits a loud 3s LAUNCH transient detectable by enemies
+            msg.post("/submarine", "emit_transient", { kind = "LAUNCH", duration = 3.0 })
+        end
     elseif message_id == hash("damage") and message.id then
         local destroyed, hull, entry = world_object.damage(message.id, message.amount or 0.0)
         if message.id == "submarine" then
@@ -181,6 +431,7 @@ function on_message(self, message_id, message, sender)
                 _G.speed_kts = 0.0
                 _G.cavitation = 0.0
                 _G.turn_rate_dps = 0.0
+                _G.player_transient = nil
             end
         elseif message.id == "enemy_sub" then
             _G.enemy_hull_integrity = hull
@@ -192,12 +443,14 @@ function on_message(self, message_id, message, sender)
                 _G.enemy_sub_y = nil
                 _G.enemy_sub_z = nil
                 if _G.tma_contacts then _G.tma_contacts[message.id] = nil end
+                if _G.ping_sources then _G.ping_sources[message.id] = nil end
                 if entry and entry.go_id then
                     go.delete(entry.go_id, true)
                 end
             end
         elseif destroyed and entry and entry.role == "ai" and entry.go_id then
             if _G.tma_contacts then _G.tma_contacts[message.id] = nil end
+            if _G.ping_sources then _G.ping_sources[message.id] = nil end
             go.delete(entry.go_id, true)
         end
     elseif message_id == hash("load_level") and message.module then

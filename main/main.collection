@@ -10,6 +10,10 @@ embedded_instances {
   "  id: \"yasen_factory\"\n"
   "  component: \"/main/submarines/yasen/yasen.collectionfactory\"\n"
   "}\n"
+  "components {\n"
+  "  id: \"mk48_factory\"\n"
+  "  component: \"/main/weapons/mk48/torpedo.collectionfactory\"\n"
+  "}\n"
   ""
 }
 embedded_instances {

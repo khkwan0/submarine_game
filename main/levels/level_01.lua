@@ -3,6 +3,11 @@ local level = {
     id = "level_01",
     name = "North Atlantic Transit",
     briefing = "Locate and track the hostile Yasen-class submarine while protecting the carrier.",
+    rules = {
+        allow_enemy_search_ping = false, -- Testing: enemies only ping before firing a torpedo
+        enemy_transient_interval = { min = 18.0, max = 40.0 },
+        enemy_stealth = 0.5, -- [0..1] 0 = reckless/noisy, 1 = very stealthy
+    },
 
     environment = {
         sea_floor_ft = 2400.0,
@@ -13,6 +18,7 @@ local level = {
             { kind = "canyon",   x1 = -1000.0, z1 = 1000.0, x2 = 1500.0, z2 = -18000.0, width_ft = 1400.0, depth_ft = 900.0 },
         },
         water_temp_c = 6.0,
+        layer_depth_ft = 300.0, -- Thermocline layer depth (attenuates sonar across the layer)
         visibility_ft = 2500.0,
     },
 

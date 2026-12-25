@@ -27,12 +27,24 @@ local M = {
     sonar = {
         active_base_gain = 0.18,
         active_quality_gain = 0.50,
-        passive_base_gain = 0.14,
-        passive_quality_gain = 0.24,
+        passive_base_gain = 0.11,
+        passive_quality_gain = 0.17,
         max_confidence = 0.95,
         cue_cooldown_sec = 1.5,
         proximity_range_ft = 4000.0,
         proximity_min_floor = 0.48,
+        -- Passive waterfall, focus beam, baffles & TMA leg development
+        waterfall_min_snr = 0.20,
+        focus_min_snr = 0.32,
+        focus_beam_gain = 1.45,
+        focus_passive_cap = 0.36,
+        focus_rate_per_sec = 0.022,
+        bubble_threshold = 0.20,
+        solution_threshold = 0.65,
+        leg_turn_deg = 25.0,
+        leg_hold_sec = 4.5,
+        leg_gain = 0.22,
+        baffle_half_angle_deg = 28.0,
     },
 }
 
