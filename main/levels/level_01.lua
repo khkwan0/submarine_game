@@ -5,8 +5,9 @@ local level = {
     briefing = "Locate and track the hostile Yasen-class submarine while protecting the carrier.",
     rules = {
         allow_enemy_search_ping = false, -- Testing: enemies only ping before firing a torpedo
-        enemy_transient_interval = { min = 18.0, max = 40.0 },
-        enemy_stealth = 0.5, -- [0..1] 0 = reckless/noisy, 1 = very stealthy
+        enemy_first_transient_sec = { min = 20.0, max = 60.0 }, -- Quiet opening window before each enemy's first traceable mistake
+        enemy_transient_interval = { min = 12.0, max = 24.0 },
+        enemy_stealth = 0.35, -- [0..1] 0 = reckless/noisy, 1 = very stealthy
     },
 
     environment = {
@@ -50,6 +51,8 @@ local level = {
             role = "ai",
             posture = "search", -- "patrol" | "search" | "attack" | "evade"
             pos = "random",
+            min_range_ft = 6000.0,
+            max_range_ft = 12000.0,
             heading_deg = 180.0,
             throttle = 0.6,
         },
@@ -60,6 +63,8 @@ local level = {
             role = "ai",
             posture = "patrol",
             pos = "random",
+            min_range_ft = 6000.0,
+            max_range_ft = 12000.0,
             heading_deg = 135.0,
             throttle = 0.5,
         },

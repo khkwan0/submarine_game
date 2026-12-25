@@ -142,8 +142,8 @@ function M.resolve_pos(obj, state)
     if obj and type(obj.pos) == "table" then
         return obj.pos.x or 0.0, obj.pos.y or -400.0, obj.pos.z or 0.0
     end
-    local min_r = (obj and obj.min_range_ft) or 8000.0
-    local max_r = (obj and obj.max_range_ft) or 20000.0
+    local min_r = (obj and obj.min_range_ft) or 3500.0
+    local max_r = (obj and obj.max_range_ft) or 9000.0
     local angle = math.random() * math.pi * 2.0
     local dist = min_r + math.random() * (max_r - min_r)
     local x = math.sin(angle) * dist

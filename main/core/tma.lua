@@ -129,6 +129,8 @@ function M.new_contact(id, label)
         holding_track = false,
         last_transient = nil,
         transient_flash = 0.0,
+        active_mistake_kind = nil,
+        mistake_clear_t = 0.0,
         -- TMA course-change leg triangulation state
         leg_ref_hdg = nil,
         leg_turn_deg = 0.0,
@@ -206,7 +208,19 @@ function M.update_fix(c, x, y, z, heading_rad, speed_fps, sensor_kind, quality, 
             cue_conf = math.max(0.10, math.min(0.60, (1.0 - (new_u / c.max_uncertainty_ft)) * 0.65))
         end
         local base_t = math.max(prev_conf, c.target_confidence or 0.0)
-        c.target_confidence = math.max(0.0, math.min(max_conf, base_t + cue_conf))
+        local limit = max_conf
+        if sensor_kind == "passive" and c.last_transient ~= "TORP" then
+            if not c.focused then
+                -- Unfocused passive mistakes stay in Stage 1 (waterfall only) until the player clicks to track
+                limit = (s.bubble_threshold or DEFAULT_SONAR.bubble_threshold) - 0.04
+            else
+                -- Bearing-only passive cues cannot triangulate range without TMA legs; cap by parallax progress
+                local single_leg_cap = s.focus_passive_cap or DEFAULT_SONAR.focus_passive_cap
+                local leg_step = s.leg_gain or DEFAULT_SONAR.leg_gain
+                limit = math.min(max_conf, single_leg_cap + (c.leg_count or 0) * leg_step)
+            end
+        end
+        c.target_confidence = math.max(base_t, math.min(limit, base_t + cue_conf))
         c.time_since_fix = 0.0
     end
     c.uncertainty_ft = (1.0 - (c.confidence or 0.0)) * c.max_uncertainty_ft
@@ -250,13 +264,41 @@ function M.step_passive_contact(c, observer, target, sonar_specs, layer_depth_ft
     local tgt_spd_fps = math.abs(target.speed_kts or 0.0) * 1.68781
     local tgt_hdg_rad = math.rad((target.heading_deg or 0.0) % 360.0)
 
-    local has_mistake = (target.kind == "TORP") or ((target.cavitation or 0.0) > 0.05) or (target.transient ~= nil)
-    if has_mistake and snr >= wf_min and not in_baffles then
-        local q = math.max(0.25, math.min(1.0, snr * 0.65))
-        M.update_fix(c, target.x, target.y or -400.0, target.z, tgt_hdg_rad, tgt_spd_fps, "passive", q, s, dt)
-        c.transient_flash = 1.0
-        c.last_transient = target.transient or ((target.kind == "TORP") and "TORP" or "CAV")
+    local prox_floor = (not in_baffles) and M.proximity_floor(dist_ft, s) or 0.0
+    local mistake_kind = target.transient
+        or ((target.kind == "TORP") and "TORP" or nil)
+        or (((target.cavitation or 0.0) > 0.05) and "CAV" or nil)
+
+    if mistake_kind and snr >= wf_min and not in_baffles then
+        c.mistake_clear_t = 0.0
+        local is_new_event = (not c.active) or (mistake_kind ~= c.active_mistake_kind) or (target.kind == "TORP")
+        c.last_transient = mistake_kind
+        if is_new_event then
+            local q = math.max(0.25, math.min(1.0, snr * 0.65))
+            M.update_fix(c, target.x, target.y or -400.0, target.z, tgt_hdg_rad, tgt_spd_fps, "passive", q, s, dt)
+            c.active_mistake_kind = mistake_kind
+            c.transient_flash = 1.0
+        else
+            -- Same ongoing mistake (e.g. multi-second CLANK/KNUCKLE/CAV): hold track & keep waterfall bright without stacking duplicate fixes
+            c.datum_x = target.x
+            c.datum_y = target.y or -400.0
+            c.datum_z = target.z
+            c.est_heading_rad = tgt_hdg_rad
+            c.est_speed_fps = tgt_spd_fps
+            c.transient_flash = math.max(c.transient_flash or 0.0, 0.85)
+        end
         c.holding_track = true
+    else
+        if c.active_mistake_kind then
+            c.mistake_clear_t = (c.mistake_clear_t or 0.0) + dt
+            if c.mistake_clear_t >= 1.5 then
+                c.active_mistake_kind = nil
+                c.mistake_clear_t = 0.0
+            end
+        end
+        if prox_floor > 0.0 and c.active and snr >= wf_min and not in_baffles then
+            c.holding_track = true
+        end
     end
 
     -- Active development: focused narrowband beam + TMA course-change leg triangulation
@@ -311,9 +353,17 @@ function M.step_passive_contact(c, observer, target, sonar_specs, layer_depth_ft
         c.leg_hold_t = 0.0
     end
 
-    -- Proximity floor applies only while target is within close acoustic range and not in baffles
+    -- Proximity floor keeps close contacts from dropping off, but stays in Stage 1 (waterfall)
+    -- until the contact is developed via focus beam, TMA legs, or repeated cues.
     if c.active and not in_baffles then
-        c.min_floor = M.proximity_floor(dist_ft, s)
+        local raw_floor = M.proximity_floor(dist_ft, s)
+        local bubble_t = s.bubble_threshold or DEFAULT_SONAR.bubble_threshold
+        local cur_conf = math.max(c.confidence or 0.0, c.target_confidence or 0.0)
+        if not is_focused and cur_conf < bubble_t then
+            c.min_floor = math.min(raw_floor, bubble_t - 0.04)
+        else
+            c.min_floor = raw_floor
+        end
     else
         c.min_floor = 0.0
     end

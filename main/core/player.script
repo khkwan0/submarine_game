@@ -307,5 +307,37 @@ function on_message(self, message_id, message, sender)
         self.transient_kind = message.kind
         self.transient_timer = math.max(self.transient_timer or 0.0, message.duration or 3.0)
         _G.player_transient = self.transient_kind
+    elseif message_id == hash("reset_state") then
+        local hdg = (message and message.heading_deg) or 0.0
+        local thr = (message and message.throttle) or 0.67
+        local x = (message and message.x) or 0.0
+        local y = (message and message.y) or -400.0
+        local z = (message and message.z) or self.start_z
+        self.yaw = -math.rad(hdg)
+        self.pitch = 0.0
+        self.plane_angle = 0.0
+        self.rudder_angle = 0.0
+        self.auto_leveling = false
+        self.grounded = false
+        self.hit_cooldown = 0.0
+        self.creak_timer = 0.0
+        self.transient_timer = 0.0
+        self.transient_kind = nil
+        self.triggered = false
+        _G.throttle = thr
+        _G.current_throttle = thr
+        _G.depth_ft = math.abs(y)
+        _G.target_depth_ft = math.abs(y)
+        _G.depth_m = _G.depth_ft / 3.28084
+        _G.heading_deg = hdg
+        _G.ordered_pitch_deg = 0.0
+        _G.rudder_order = 0.0
+        _G.cavitation = 0.0
+        _G.turn_rate_dps = 0.0
+        _G.player_transient = nil
+        _G.hull_integrity = 100.0
+        _G.sub_crushed = false
+        go.set_position(vmath.vector3(x, y, z))
+        go.set_rotation(vmath.quat_rotation_y(self.yaw) * BASE_ROT)
     end
 end

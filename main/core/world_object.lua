@@ -57,8 +57,13 @@ end
 function M.get_entry(self_or_id)
     if type(self_or_id) == "string" then
         return registry.get(self_or_id)
-    elseif type(self_or_id) == "table" then
-        return self_or_id.registry_entry or (self_or_id.obj_id and registry.get(self_or_id.obj_id)) or self_or_id
+    elseif self_or_id ~= nil then
+        local live = self_or_id.obj_id and registry.get(self_or_id.obj_id) or nil
+        if live then
+            self_or_id.registry_entry = live
+            return live
+        end
+        return self_or_id.registry_entry or self_or_id
     end
     return nil
 end
@@ -68,7 +73,7 @@ function M.is_destroyed(self_or_id)
     if entry and (entry.destroyed or (entry.hull ~= nil and entry.hull <= 0.0)) then
         return true
     end
-    if type(self_or_id) == "table" and (self_or_id.destroyed or (self_or_id.hull ~= nil and self_or_id.hull <= 0.0)) then
+    if self_or_id ~= nil and type(self_or_id) ~= "string" and (self_or_id.destroyed or (self_or_id.hull ~= nil and self_or_id.hull <= 0.0)) then
         return true
     end
     return false
@@ -80,7 +85,7 @@ function M.speed_multiplier(self_or_id)
         return 0.0
     end
     local entry = M.get_entry(self_or_id)
-    local hull = (entry and entry.hull) or (type(self_or_id) == "table" and self_or_id.hull) or 100.0
+    local hull = (entry and entry.hull) or (self_or_id ~= nil and type(self_or_id) ~= "string" and self_or_id.hull) or 100.0
     if hull < 50.0 then
         return 0.50
     end
@@ -111,10 +116,11 @@ end
 -- Apply hull damage and enforce 0% speed when destroyed (accepts script self or registry id)
 function M.damage(self_or_id, amount)
     local entry = M.get_entry(self_or_id)
-    local cur_hull = (entry and entry.hull) or (type(self_or_id) == "table" and self_or_id.hull) or 100.0
+    local is_obj = (self_or_id ~= nil and type(self_or_id) ~= "string")
+    local cur_hull = (entry and entry.hull) or (is_obj and self_or_id.hull) or 100.0
     local new_hull = math.max(0.0, cur_hull - (amount or 0.0))
     local destroyed = (new_hull <= 0.0)
-    if type(self_or_id) == "table" and self_or_id.obj_id then
+    if is_obj and self_or_id.obj_id then
         self_or_id.hull = new_hull
         if destroyed then self_or_id.destroyed = true end
     end
@@ -151,10 +157,13 @@ function M.apply_underwater_uniforms(part_models, decal_models)
     end
 end
 
--- Cleanly unregister when the GameObject is deleted
+-- Cleanly unregister when the GameObject is deleted (guard against deferred delete wiping a freshly respawned replacement)
 function M.final(self)
     if self.obj_id then
-        registry.unregister(self.obj_id)
+        local entry = registry.get(self.obj_id)
+        if entry and (entry.go_id == nil or entry.go_id == go.get_id()) then
+            registry.unregister(self.obj_id)
+        end
     end
 end
 

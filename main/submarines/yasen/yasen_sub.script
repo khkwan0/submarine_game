@@ -36,9 +36,10 @@ function init(self)
     self.wander_phase = math.random() * math.pi * 2.0
     self.depth_phase = math.random() * math.pi * 2.0
     self.speed_phase = math.random() * math.pi * 2.0
-    self.mistake_timer = 14.0 + math.random() * 18.0
+    self.first_transient_sec = 20.0
+    self.mistake_timer = 24.0 + math.random() * 12.0
     self.mistake_duration = 0.0
-    self.transient_timer = 12.0 + math.random() * 14.0
+    self.transient_timer = 20.0
     self.transient_duration = 0.0
     self.transient_kind = nil
     self.wander_sign = (math.random() < 0.5) and -1.0 or 1.0
@@ -88,6 +89,12 @@ function init(self)
         role = "ai",
         pos = "random",
     })
+    if entry and entry.first_transient_sec then
+        self._rules_applied = true
+        self.first_transient_sec = entry.first_transient_sec
+        self.transient_timer = entry.first_transient_sec
+        self.mistake_timer = entry.first_transient_sec + 4.0 + math.random() * 12.0
+    end
     local p = go.get_position()
     -- Start facing generally toward the player (±25 deg) so the enemy doesn't immediately whip a hard turn knuckle at spawn
     local dx_p = 0.0 - p.x
@@ -115,6 +122,50 @@ function on_message(self, message_id, message, sender)
                 self.part_models[#self.part_models + 1] = msg.url(nil, id, "model")
             end
         end
+        if message.first_transient_sec then
+            self._rules_applied = true
+            self.first_transient_sec = message.first_transient_sec
+            self.transient_timer = message.first_transient_sec
+            self.mistake_timer = message.first_transient_sec + 4.0 + math.random() * 12.0
+        end
+        return
+    end
+    if message_id == hash("reset_state") then
+        local first_t = (message and message.first_transient_sec) or 20.0
+        self.first_transient_sec = first_t
+        self._rules_applied = true
+        self.elapsed = 0.0
+        self.fire_timer = 0.0
+        self.launch_countdown = -1.0
+        self.fired_count = 0
+        self.active_torp_id = nil
+        self.pitch = 0.0
+        self.plane_angle = 0.0
+        self.rudder_angle = 0.0
+        self.throttle = 0.60
+        self.current_throttle = 0.60
+        self.mistake_timer = first_t + 4.0 + math.random() * 12.0
+        self.mistake_duration = 0.0
+        self.transient_timer = first_t
+        self.transient_duration = 0.0
+        self.transient_kind = nil
+        self.active_transient = nil
+        self.ping_lock_timer = 0.0
+        self.ping_datum = nil
+        self.player_tma = tma.new_contact("submarine", "PLAYER")
+        self.tma_leg_timer = 0.0
+        self.uncertainty = 1.0
+        self.solution_quality = 0.0
+        self.cavitation = 0.0
+        self.posture = "SEARCHING"
+        if message and message.x and message.y and message.z then
+            self.depth_ft = math.abs(message.y)
+            self.target_depth_ft = self.depth_ft
+            go.set_position(vmath.vector3(message.x, message.y, message.z))
+            local dx_p = 0.0 - message.x
+            local dz_p = -220.0 - message.z
+            self.yaw = math.atan2(dx_p, dz_p) + math.rad((math.random() - 0.5) * 50.0)
+        end
         return
     end
     if message_id == hash("player_pinged") then
@@ -136,8 +187,14 @@ function on_message(self, message_id, message, sender)
     end
 end
 
+local function has_live_torpedo(self)
+    return self.active_torp_id ~= nil
+        and _G.torpedo_positions ~= nil
+        and _G.torpedo_positions[self.active_torp_id] ~= nil
+end
+
 local function fire_torpedo(self, launch_yaw)
-    if self.fired_count >= self.max_torpedoes or _G.active_torpedo then
+    if self.fired_count >= self.max_torpedoes or has_live_torpedo(self) then
         return
     end
     local my_pos = go.get_world_position()
@@ -161,16 +218,29 @@ local function fire_torpedo(self, launch_yaw)
             end
         end
         self.fired_count = self.fired_count + 1
+        local rotor_id = ids[hash("/torpedo_rotor")]
+        self.active_torp_id = torp_id
         _G.active_torpedo = torp_id
-        _G.active_torpedo_rotor = ids[hash("/torpedo_rotor")]
+        _G.active_torpedo_rotor = rotor_id
         _G.active_torpedoes = _G.active_torpedoes or {}
-        table.insert(_G.active_torpedoes, { id = torp_id, owner = "enemy" })
+        table.insert(_G.active_torpedoes, { id = torp_id, rotor = rotor_id, owner = "enemy" })
+        msg.post(torp_id, "spawn_init", { rotor = rotor_id })
         _G.torp_ping_enabled = true
     end
 end
 
 function update(self, dt)
     if not _G.paused and not world_object.is_destroyed(self) then
+        if not self._rules_applied then
+            local entry = world_object.get_entry(self)
+            if entry and entry.first_transient_sec then
+                self._rules_applied = true
+                local first_t = entry.first_transient_sec
+                self.first_transient_sec = first_t
+                self.transient_timer = first_t
+                self.mistake_timer = first_t + 4.0 + math.random() * 12.0
+            end
+        end
         self.elapsed = self.elapsed + dt
 
         local pos = go.get_position()
@@ -407,8 +477,10 @@ function update(self, dt)
         end
 
         -- Symmetric maneuvering-transient thresholds (same as player: rushing turns or steep dives exposes you!)
+        -- Respect each enemy's rolled quiet opening window (self.first_transient_sec) so they don't expose themselves early.
+        local first_t = self.first_transient_sec or 20.0
         local active_trans = self.transient_kind
-        if not active_trans then
+        if not active_trans and self.elapsed >= first_t then
             if math.abs(self.rudder_angle) > 0.22 and math.abs(self.current_throttle) > 0.45 then
                 active_trans = "KNUCKLE"
             elseif math.abs(self.pitch) > 0.20 and math.abs(self.current_throttle) > 0.50 then
@@ -416,6 +488,14 @@ function update(self, dt)
             end
         end
         self.active_transient = active_trans
+        -- Sync live telemetry to the central engine registry right away (before shader/sound calls)
+        world_object.sync(self, {
+            heading_deg = (-math.deg(self.yaw)) % 360.0,
+            speed_kts = (self.current_throttle or 0.0) * dmg_spd_mult * 20.0,
+            cavitation = self.cavitation or 0.0,
+            transient = self.active_transient,
+            posture = self.posture or "SEARCHING",
+        })
         local my_hdg_deg = (-math.deg(self.yaw)) % 360.0
         local my_spd_kts = self.current_throttle * dmg_spd_mult * 20.0
         if self.launch_countdown >= 0.0 then
@@ -447,7 +527,7 @@ function update(self, dt)
 
         -- Attack sequence: when enemy has high certainty within torpedo range,
         -- emit a submarine active ping (player hears hollow_hull_ping-v2.wav), then fire torpedo
-        if not _G.active_torpedo and self.fired_count < self.max_torpedoes then
+        if not has_live_torpedo(self) and self.fired_count < self.max_torpedoes then
             if self.launch_countdown >= 0.0 then
                 self.launch_countdown = self.launch_countdown - dt
                 if self.launch_countdown <= 0.0 then
@@ -568,14 +648,6 @@ function update(self, dt)
         self.prop_playing = false
     end
 
-    -- Sync live telemetry to the central engine registry via world_object
-    world_object.sync(self, {
-        heading_deg = (-math.deg(self.yaw)) % 360.0,
-        speed_kts = (self.current_throttle or 0.0) * world_object.speed_multiplier(self) * 20.0,
-        cavitation = self.cavitation or 0.0,
-        transient = self.active_transient,
-        posture = self.posture or "SEARCHING",
-    })
 end
 
 function final(self)

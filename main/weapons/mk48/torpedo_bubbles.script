@@ -48,19 +48,23 @@ function init(self)
     _G.torpedo_ping_interval = 1.0
     _G.torpedo_lock_name = "SEARCHING"
     self.drive_playing = false
+    self.rotor_id = nil
+    self.cleaned_up = false
 end
 
-local function cleanup_and_delete(self)
+local function cleanup_state(self)
+    if self.cleaned_up then return end
+    self.cleaned_up = true
     if self.drive_playing then
-        sound.stop("#drive_sound")
+        pcall(sound.stop, "#drive_sound")
         self.drive_playing = false
     end
     pcall(sound.stop, "#ping_sound")
     for i = #self.active, 1, -1 do
-        go.delete(self.active[i].id)
+        pcall(go.delete, self.active[i].id)
     end
     for i = #self.free, 1, -1 do
-        go.delete(self.free[i].id)
+        pcall(go.delete, self.free[i].id)
     end
     self.active = {}
     self.free = {}
@@ -69,6 +73,7 @@ local function cleanup_and_delete(self)
     if _G.torpedo_positions then _G.torpedo_positions[my_id] = nil end
     if _G.tma_contacts then _G.tma_contacts[torp_key] = nil end
     if _G.ping_sources then _G.ping_sources[torp_key] = nil end
+    registry.unregister(torp_key)
     if _G.active_torpedoes then
         for i = #_G.active_torpedoes, 1, -1 do
             if _G.active_torpedoes[i].id == my_id then
@@ -76,15 +81,33 @@ local function cleanup_and_delete(self)
             end
         end
     end
-    if _G.active_torpedo == go.get_id() then
+    if _G.active_torpedo == my_id then
         local last_t = _G.active_torpedoes and _G.active_torpedoes[#_G.active_torpedoes]
         _G.active_torpedo = last_t and last_t.id or nil
         _G.active_torpedo_owner = last_t and last_t.owner or nil
-        if not last_t then _G.active_torpedo_rotor = nil end
+        _G.active_torpedo_rotor = last_t and last_t.rotor or nil
+        if not last_t then
+            _G.torpedo_lock_name = nil
+            _G.torpedo_ping_interval = 1.0
+        end
     end
-    _G.torpedo_lock_name = nil
-    _G.torpedo_ping_interval = 1.0
+end
+
+local function cleanup_and_delete(self)
+    cleanup_state(self)
     go.delete(true)
+end
+
+function on_message(self, message_id, message, sender)
+    if message_id == hash("spawn_init") and message then
+        if message.rotor then
+            self.rotor_id = message.rotor
+        end
+    end
+end
+
+function final(self)
+    cleanup_state(self)
 end
 
 local function hits_hull(torp_pos, target_id, half_w, half_h, half_l)
@@ -531,12 +554,12 @@ function update(self, dt)
     go.set("#model", "cam_pos", self.cp_vec)
     go.set("#model", "depth_light", self.dl_vec)
     go.set("#model", "ping_wave", self.pw_vec)
-    if _G.active_torpedo_rotor then
-        local r_url = msg.url(nil, _G.active_torpedo_rotor, "model")
-        go.set(r_url, "time", self.t_vec)
-        go.set(r_url, "cam_pos", self.cp_vec)
-        go.set(r_url, "depth_light", self.dl_vec)
-        go.set(r_url, "ping_wave", self.pw_vec)
+    if self.rotor_id then
+        local r_url = msg.url(nil, self.rotor_id, "model")
+        pcall(go.set, r_url, "time", self.t_vec)
+        pcall(go.set, r_url, "cam_pos", self.cp_vec)
+        pcall(go.set, r_url, "depth_light", self.dl_vec)
+        pcall(go.set, r_url, "ping_wave", self.pw_vec)
     end
 
     -- Proximity torpedo pump-jet drive sound

@@ -90,3 +90,7 @@ key_trigger {
   input: KEY_P
   action: "toggle_torp_ping"
 }
+key_trigger {
+  input: KEY_F5
+  action: "restart_level"
+}
