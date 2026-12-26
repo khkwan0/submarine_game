@@ -55,6 +55,8 @@ function init(self)
     self.turn_rate_dps = 0.0
     self.target_depth_ft = 400.0
     self.depth_ft = 400.0
+    self.towed_array_state = "retracted"
+    self.towed_array_progress = 0.0
     _G.enemy_cavitation = 0.0
     _G.enemy_transient = nil
 
@@ -158,6 +160,8 @@ function on_message(self, message_id, message, sender)
         self.solution_quality = 0.0
         self.cavitation = 0.0
         self.posture = "SEARCHING"
+        self.towed_array_state = "retracted"
+        self.towed_array_progress = 0.0
         if message and message.x and message.y and message.z then
             self.depth_ft = math.abs(message.y)
             self.target_depth_ft = self.depth_ft
@@ -252,15 +256,35 @@ function update(self, dt)
 
         -- Symmetric passive sonar & TMA using the exact same acoustic physics as the player
         local dmg_spd_mult = world_object.speed_multiplier(self)
+        -- Step Yasen-class towed sonar array (deploy while listening quietly, retract during high-speed intercept)
+        local ta = specs.towed_array
+        local cur_spd_kts = math.abs(self.current_throttle * dmg_spd_mult * 20.0)
+        if ta and ta.enabled then
+            local want_deploy = (self.ping_lock_timer <= 0.0) and (cur_spd_kts <= (ta.max_ops_speed_kts or 15.0)) and (self.mistake_duration <= 0.0)
+            if want_deploy and (self.towed_array_state == "retracted" or self.towed_array_state == "retracting") and self.elapsed >= (self.first_transient_sec or 20.0) then
+                self.towed_array_state = "deploying"
+            elseif not want_deploy and (self.towed_array_state == "deployed" or self.towed_array_state == "deploying") then
+                self.towed_array_state = "retracting"
+            end
+            if self.towed_array_state == "deploying" then
+                self.towed_array_progress = math.min(1.0, (self.towed_array_progress or 0.0) + dt / math.max(0.5, ta.deploy_time_sec or 22.0))
+                if self.towed_array_progress >= 1.0 then self.towed_array_state = "deployed" end
+            elseif self.towed_array_state == "retracting" then
+                self.towed_array_progress = math.max(0.0, (self.towed_array_progress or 0.0) - dt / math.max(0.5, ta.retract_time_sec or 18.0))
+                if self.towed_array_progress <= 0.0 then self.towed_array_state = "retracted" end
+            end
+        end
+
         local my_obs = {
             x = pos.x,
             y = pos.y,
             z = pos.z,
             heading_deg = (-math.deg(self.yaw)) % 360.0,
-            speed_kts = math.abs(self.current_throttle * dmg_spd_mult * 20.0),
+            speed_kts = cur_spd_kts,
             cavitation = self.cavitation or 0.0,
             transient = self.active_transient,
             turn_rate_dps = self.turn_rate_dps or 0.0,
+            towed_array_state = self.towed_array_state,
         }
         local player_entry = registry.get("submarine") or {
             id = "submarine",
@@ -275,8 +299,13 @@ function update(self, dt)
         }
         local ptma = self.player_tma
         if ptma and not world_object.is_destroyed(player_entry) then
+            local has_cue = (player_entry.transient ~= nil)
+                or ((player_entry.cavitation or 0.0) > 0.05)
+                or (ptma.active_mistake_kind ~= nil)
+                or (self.ping_lock_timer > 0.0)
+            local ai_focused = ptma.active and has_cue
             local p_snr, p_across_layer = tma.step_passive_contact(
-                ptma, my_obs, player_entry, specs.sonar, layer_ft, ptma.active, dt
+                ptma, my_obs, player_entry, specs.sonar, layer_ft, ai_focused, dt, specs.towed_array
             )
             tma.step(ptma, dt, specs.sonar)
             self.player_across_layer = p_across_layer
@@ -484,7 +513,9 @@ function update(self, dt)
             if math.abs(self.rudder_angle) > 0.22 and math.abs(self.current_throttle) > 0.45 then
                 active_trans = "KNUCKLE"
             elseif math.abs(self.pitch) > 0.20 and math.abs(self.current_throttle) > 0.50 then
-                active_trans = "BALLAST"
+                active_trans = "FLOW"
+            elseif self.towed_array_state == "deploying" or self.towed_array_state == "retracting" then
+                active_trans = (specs.towed_array and specs.towed_array.winch_transient) or "WINCH"
             end
         end
         self.active_transient = active_trans
@@ -495,6 +526,7 @@ function update(self, dt)
             cavitation = self.cavitation or 0.0,
             transient = self.active_transient,
             posture = self.posture or "SEARCHING",
+            player_track_prob = self.solution_quality or 0.0,
         })
         local my_hdg_deg = (-math.deg(self.yaw)) % 360.0
         local my_spd_kts = self.current_throttle * dmg_spd_mult * 20.0

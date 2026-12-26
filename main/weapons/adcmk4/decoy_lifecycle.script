@@ -18,6 +18,25 @@ function init(self)
     self.cp_vec = vmath.vector4(0, 0, 0, 1)
     self.dl_vec = vmath.vector4(1, 1, 0, 0)
     self.pw_vec = vmath.vector4(0, 0, 0, -9999.0)
+
+    _G.decoy_positions = _G.decoy_positions or {}
+    _G.decoy_positions[go.get_id()] = go.get_world_position()
+end
+
+local function cleanup_decoy_globals(my_id)
+    if _G.active_decoys then
+        for i = #_G.active_decoys, 1, -1 do
+            if _G.active_decoys[i].id == my_id then
+                table.remove(_G.active_decoys, i)
+            end
+        end
+    end
+    if _G.active_decoy == my_id then
+        _G.active_decoy = (_G.active_decoys and #_G.active_decoys > 0) and _G.active_decoys[#_G.active_decoys].id or nil
+    end
+    if _G.decoy_positions then _G.decoy_positions[my_id] = nil end
+    if _G.ping_detected then _G.ping_detected[my_id] = nil end
+    if _G.hull_scans then _G.hull_scans[my_id] = nil end
 end
 
 function update(self, dt)
@@ -25,17 +44,7 @@ function update(self, dt)
 
     self.age = self.age + dt
     if self.age >= self.lifetime then
-        local my_id = go.get_id()
-        if _G.active_decoys then
-            for i = #_G.active_decoys, 1, -1 do
-                if _G.active_decoys[i].id == my_id then
-                    table.remove(_G.active_decoys, i)
-                end
-            end
-        end
-        if _G.active_decoy == my_id then
-            _G.active_decoy = (_G.active_decoys and #_G.active_decoys > 0) and _G.active_decoys[#_G.active_decoys].id or nil
-        end
+        cleanup_decoy_globals(go.get_id())
         go.delete(true)
         return
     end
@@ -81,9 +90,19 @@ function update(self, dt)
     end
 
     local outline_val = math.max(_G.show_outline or 0.0, ping_k)
+    local my_id = go.get_id()
     local my_pos = go.get_world_position()
     _G.decoy_positions = _G.decoy_positions or {}
-    _G.decoy_positions[go.get_id()] = my_pos
+    _G.decoy_positions[my_id] = my_pos
+    if _G.active_decoys then
+        local rem_sec = math.max(0.0, self.lifetime - self.age)
+        for i = 1, #_G.active_decoys do
+            if _G.active_decoys[i].id == my_id then
+                _G.active_decoys[i].remaining_sec = rem_sec
+                break
+            end
+        end
+    end
     -- Distance-adaptive enlargement when painted by a sonar ping or Shift outline
     -- so small decoys keep a clear, readable silhouette at any range
     local cam_dist = vmath.length(my_pos - cp)
@@ -110,4 +129,8 @@ function update(self, dt)
     go.set("decoy_rotor#model", "cam_pos", self.cp_vec)
     go.set("decoy_rotor#model", "depth_light", self.dl_vec)
     go.set("decoy_rotor#model", "ping_wave", self.pw_vec)
+end
+
+function final(self)
+    cleanup_decoy_globals(go.get_id())
 end

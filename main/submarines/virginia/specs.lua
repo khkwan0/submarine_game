@@ -29,9 +29,14 @@ local M = {
         active_quality_gain = 0.55,
         passive_base_gain = 0.10,
         passive_quality_gain = 0.16,
+        first_mistake_min = 0.12,           -- 12%–18% on first passive mistake
+        first_mistake_max = 0.18,
+        subsequent_mistake_gain = 0.04,     -- ~2–3 additional mistakes to reach Stage 2 bubble (20%)
         max_confidence = 0.95,
         cue_cooldown_sec = 1.5,
-        proximity_range_ft = 4500.0,
+        proximity_range_ft = 3000.0,        -- 1,000 yd threshold where proximity bonus starts
+        proximity_start_bonus = 0.15,       -- +15% initial bonus at 1,000 yd
+        proximity_bonus_per_ft = 0.01 / 30.0, -- +1% per 30 ft (10 yd) closer
         proximity_min_floor = 0.55,
         -- Passive waterfall, focus beam, baffles & TMA leg development
         waterfall_min_snr = 0.18,
@@ -39,12 +44,25 @@ local M = {
         focus_beam_gain = 1.55,
         focus_passive_cap = 0.38,
         focus_rate_per_sec = 0.025,
-        bubble_threshold = 0.20,
+        bubble_threshold = 0.35,
         solution_threshold = 0.65,
         leg_turn_deg = 25.0,
         leg_hold_sec = 4.0,
         leg_gain = 0.24,
         baffle_half_angle_deg = 25.0,
+    },
+
+    -- Towed Sonar Array (TB-29/TB-34 thin-line towed array)
+    towed_array = {
+        enabled = true,
+        deploy_time_sec = 18.0,        -- seconds to reel out to full operating length
+        retract_time_sec = 14.0,       -- seconds to reel back in
+        max_ops_speed_kts = 16.0,      -- flow noise degrades array above this speed
+        baffle_half_angle_deg = 6.0,   -- tiny endfire cone replaces hull ±25° rear baffles
+        baffle_attenuation = 0.45,     -- endfire sensitivity floor (vs 0.15 hull-only)
+        passive_snr_gain = 1.25,       -- extra passive SNR gain when deployed & streaming straight
+        turn_degrade_dps = 1.5,        -- cable curves above this turn rate, temporarily degrading gain
+        winch_transient = "WINCH",     -- acoustic transient emitted while deploying/retracting
     },
 
     -- Weapons & Torpedo Room

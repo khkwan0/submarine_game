@@ -140,12 +140,22 @@ local function detonate(self, target_id, hit_pos)
         end
     end
     msg.post("/camera", "shake", { intensity = 8.5, duration = 1.6 })
-    msg.post("/splash_fx", "splash", {
-        pos = hit_pos,
-        size = 4.5,
-        speed = 85.0,
-        kind = "breach",
-    })
+    -- Lightweight underwater explosion bubble at hit_pos (expands and deletes itself)
+    local exp_id = factory.create("#bubble_factory", hit_pos, nil, nil, 0.8)
+    if exp_id then
+        go.animate(exp_id, "scale", go.PLAYBACK_ONCE_FORWARD, vmath.vector3(18.0, 18.0, 18.0), go.EASING_OUTCUBIC, 0.55, 0.0, function()
+            pcall(go.delete, exp_id)
+        end)
+    end
+    -- Only spawn surface splash when detonating near sea level
+    if hit_pos.y >= -40.0 then
+        msg.post("/splash_fx", "splash", {
+            pos = hit_pos,
+            size = 4.5,
+            speed = 85.0,
+            kind = "breach",
+        })
+    end
     local dmg = 70.0 + math.random() * 60.0 -- 70% to 130% damage
     local reg_id = target_id
     if reg_id == "enemy" then reg_id = "enemy_sub"
@@ -310,6 +320,7 @@ function update(self, dt)
                         -- Torpedo detonates on the decoy!
                         local d_id = dlist[idx].id
                         table.remove(dlist, idx)
+                        if _G.decoy_positions then _G.decoy_positions[d_id] = nil end
                         go.delete(d_id, true)
                         cleanup_and_delete(self)
                         return

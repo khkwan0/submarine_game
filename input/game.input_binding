@@ -3,6 +3,10 @@ mouse_trigger {
   action: "touch"
 }
 mouse_trigger {
+  input: MOUSE_BUTTON_MIDDLE
+  action: "camera_orbit"
+}
+mouse_trigger {
   input: MOUSE_WHEEL_UP
   action: "zoom_in"
 }
@@ -93,4 +97,8 @@ key_trigger {
 key_trigger {
   input: KEY_F5
   action: "restart_level"
+}
+key_trigger {
+  input: KEY_LALT
+  action: "debug_hud"
 }

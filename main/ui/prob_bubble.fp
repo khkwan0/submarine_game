@@ -123,13 +123,13 @@ void main()
     highp float conf_vis = smoothstep(0.0, 0.25, conf) * (0.62 + 0.38 * conf);
 
     // Transparent hollow center with bright Fresnel rim and random glowing surface energy
-    highp float body_alpha = (0.06 + 0.11 * n1 + 0.22 * ridge + 0.05 * back_swirl) * (0.6 + 0.4 * diff);
-    highp float rim_alpha = fresnel * 0.58 + rim_shell * 0.48;
-    highp float alpha = clamp((body_alpha + rim_alpha) * edge_aa * conf_vis * tex.a, 0.0, 0.92);
+    highp float body_alpha = (0.02 + 0.05 * n1 + 0.11 * ridge + 0.025 * back_swirl) * (0.6 + 0.4 * diff);
+    highp float rim_alpha = fresnel * 0.34 + rim_shell * 0.28;
+    highp float alpha = clamp((body_alpha + rim_alpha) * edge_aa * conf_vis * tex.a, 0.0, 0.58);
 
     // Specular highlight stays crisp even over transparent areas (premultiplied alpha output)
-    highp vec3 spec_glow = mix(tint, vec3(1.0), 0.78) * (spec1 * 0.85 + spec2) * edge_aa * conf_vis;
+    highp vec3 spec_glow = mix(tint, vec3(1.0), 0.78) * (spec1 * 0.55 + spec2 * 0.65) * edge_aa * conf_vis;
     highp vec3 premul_rgb = surf_col * alpha + spec_glow;
 
-    gl_FragColor = vec4(premul_rgb, clamp(alpha + (spec1 * 0.45 + spec2 * 0.2) * edge_aa * conf_vis, 0.0, 1.0));
+    gl_FragColor = vec4(premul_rgb, clamp(alpha + (spec1 * 0.28 + spec2 * 0.12) * edge_aa * conf_vis, 0.0, 0.72));
 }

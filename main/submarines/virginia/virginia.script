@@ -52,15 +52,61 @@ local function open_and_fire(shutter, on_open)
     end)
 end
 
+function init(self)
+    self.towed_array_state = "retracted" -- "retracted" | "deploying" | "deployed" | "retracting"
+    self.towed_array_progress = 0.0
+    _G.towed_array_state = self.towed_array_state
+    _G.towed_array_progress = self.towed_array_progress
+end
+
 function update(self, dt)
     world_object.apply_underwater_uniforms(PART_MODELS, DECAL_MODELS)
     if _G.mast_visible then
         world_object.apply_underwater_uniforms({ "/mast#model" })
     end
+
+    -- Step Virginia-class towed sonar array deployment/retraction state machine
+    local ta = specs.towed_array
+    if ta and ta.enabled and not _G.paused and not world_object.is_destroyed("submarine") then
+        if self.towed_array_state == "deploying" then
+            local rate = 1.0 / math.max(0.5, ta.deploy_time_sec or 18.0)
+            self.towed_array_progress = math.min(1.0, (self.towed_array_progress or 0.0) + rate * dt)
+            if self.towed_array_progress >= 1.0 then
+                self.towed_array_state = "deployed"
+            end
+        elseif self.towed_array_state == "retracting" then
+            local rate = 1.0 / math.max(0.5, ta.retract_time_sec or 14.0)
+            self.towed_array_progress = math.max(0.0, (self.towed_array_progress or 0.0) - rate * dt)
+            if self.towed_array_progress <= 0.0 then
+                self.towed_array_state = "retracted"
+            end
+        end
+        _G.towed_array_state = self.towed_array_state
+        _G.towed_array_progress = self.towed_array_progress
+        local entry = world_object.get_entry("submarine")
+        if entry then
+            entry.towed_array_state = self.towed_array_state
+            entry.towed_array_progress = self.towed_array_progress
+        end
+    end
 end
 
 function on_message(self, message_id, message, sender)
-    if message_id == hash("test_shutters") then
+    if message_id == hash("toggle_towed_array") then
+        if not (specs.towed_array and specs.towed_array.enabled) then return end
+        if world_object.is_destroyed("submarine") then return end
+        if self.towed_array_state == "retracted" or self.towed_array_state == "retracting" then
+            self.towed_array_state = "deploying"
+        else
+            self.towed_array_state = "retracting"
+        end
+        _G.towed_array_state = self.towed_array_state
+    elseif message_id == hash("reset_state") then
+        self.towed_array_state = "retracted"
+        self.towed_array_progress = 0.0
+        _G.towed_array_state = self.towed_array_state
+        _G.towed_array_progress = self.towed_array_progress
+    elseif message_id == hash("test_shutters") then
         local is_open = message and message.open
         for _, shutter in ipairs(SHUTTERS) do
             go.cancel_animations(shutter.url, "euler.z")

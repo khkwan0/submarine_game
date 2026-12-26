@@ -287,11 +287,15 @@ function update(self, dt)
     end
     local active_trans = self.transient_kind
     if not active_trans then
-        if _G.ballast_active or (math.abs(self.pitch) > 0.20 and math.abs(current) > 0.50) then
+        if _G.ballast_active then
             active_trans = "BALLAST"
+        elseif math.abs(self.pitch) > 0.20 and math.abs(current) > 0.50 then
+            active_trans = "FLOW"
         elseif math.abs(self.rudder_angle) > 0.22 and math.abs(current) > 0.45 then
             -- Hard turn above ~9 kts produces a detectable rudder knuckle; slow gentle turns stay silent
             active_trans = "KNUCKLE"
+        elseif _G.towed_array_state == "deploying" or _G.towed_array_state == "retracting" then
+            active_trans = "WINCH"
         end
     end
     _G.player_transient = active_trans

@@ -33,6 +33,14 @@ function init(self)
 end
 
 function on_message(self, message_id, message, sender)
+    if message_id == hash("reset_state") then
+        self.used_slots = {}
+        self.launched_count = 0
+        _G.decoys_remaining = MAX_DECOYS
+        _G.active_decoys = {}
+        _G.active_decoy = nil
+        return
+    end
     if message_id == hash("launch_decoy") then
         local slot = message and message.slot
         if not slot or slot < 1 or slot > MAX_DECOYS then
@@ -63,9 +71,13 @@ function on_message(self, message_id, message, sender)
             local entry = {
                 id = decoy_id,
                 name = TUBE_NAMES[slot],
+                owner = "sub",
+                remaining_sec = 180.0,
             }
             table.insert(_G.active_decoys, entry)
             _G.active_decoy = decoy_id
+            _G.decoy_positions = _G.decoy_positions or {}
+            _G.decoy_positions[decoy_id] = spawn_pos
             msg.post("/camera", "focus_decoy", { decoy_id = decoy_id })
         end
     end

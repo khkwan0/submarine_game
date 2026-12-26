@@ -356,8 +356,23 @@ end
 
 function on_input(self, action_id, action)
     if action_id == hash("reset_sub_camera") and action.pressed then
+        self.focus_kind = "sub"
+        self.focus_decoy_id = nil
+        self.focus_enemy_id = nil
+        self.target = "/submarine"
         self.look_kind = nil
         self.look_decoy_id = nil
+        self.look_torpedo_id = nil
+        _G.focus_kind = "sub"
+        _G.focus_name = "SUBMARINE"
+        _G.focus_decoy_id = nil
+        _G.focus_enemy_id = nil
+        _G.look_kind = nil
+        _G.look_name = nil
+        _G.look_decoy_id = nil
+        _G.look_torpedo_id = nil
+        self.distance = math.max(self.distance or 260.0, 260.0)
+        return true
     elseif message_id == hash("register_target") and message then
         self.dynamic_targets = self.dynamic_targets or {}
         local key = message.url or tostring(sender)
@@ -526,7 +541,7 @@ function on_input(self, action_id, action)
             self.pitch = 0.38
         end
         return true
-    elseif action_id == hash("touch") then
+    elseif action_id == hash("camera_orbit") then
         if action.pressed then
             self.dragging = true
         elseif action.released then
@@ -661,13 +676,9 @@ function update(self, dt)
         go.set_position(cam_pos)
     end
 
-    -- Override look-at target if a secondary target is selected with 1-9
-    if self.look_kind == "sub" then
-        look_target = go.get_world_position(SUB_TARGET.url) + SUB_TARGET.look_offset
-    elseif self.look_kind == "enemy" then
-        if not _G.enemy_destroyed then
-            look_target = go.get_world_position(get_enemy_url(self.look_enemy_id)) + ENEMY_TARGET.look_offset
-        else
+    -- Keep selected indicator state clean if the target is destroyed, without overriding the camera's FOCUS look-at
+    if self.look_kind == "enemy" then
+        if _G.enemy_destroyed then
             self.look_kind = nil
             _G.look_kind = nil
             _G.look_name = nil
@@ -680,20 +691,18 @@ function update(self, dt)
                 if _G.active_torpedoes[i].id == lt_id then lt_alive = true; break end
             end
         end
-        if lt_alive then
-            look_target = go.get_world_position(lt_id) + TORPEDO_TARGET.look_offset
-        else
+        if not lt_alive then
             self.look_kind = nil
             self.look_torpedo_id = nil
+            _G.look_kind = nil
             _G.look_name = nil
         end
     elseif self.look_kind == "decoy" and self.look_decoy_id then
         local idx = find_decoy_index(self.look_decoy_id)
-        if idx then
-            look_target = go.get_world_position(self.look_decoy_id) + DECOY_CFG.look_offset
-        else
+        if not idx then
             self.look_kind = nil
             self.look_decoy_id = nil
+            _G.look_kind = nil
             _G.look_name = nil
         end
     end

@@ -136,6 +136,7 @@ end
 local function step_player_passive_sonar(self, player, dt)
     local pspecs = CLASS_SPECS[player.class or "virginia"]
     local sonar_specs = pspecs and pspecs.sonar or nil
+    local towed_specs = pspecs and pspecs.towed_array or nil
     local layer_ft = _G.layer_depth_ft or 300.0
 
     local observer = {
@@ -147,6 +148,7 @@ local function step_player_passive_sonar(self, player, dt)
         cavitation = player.cavitation or 0.0,
         transient = player.transient,
         turn_rate_dps = _G.turn_rate_dps or 0.0,
+        towed_array_state = _G.towed_array_state or player.towed_array_state or "retracted",
     }
     local own_noise = tma.self_noise(observer.speed_kts, observer.cavitation, observer.transient)
 
@@ -163,43 +165,103 @@ local function step_player_passive_sonar(self, player, dt)
         end
     end
 
-    for oid, obj in pairs(registry.all()) do
-        if oid ~= "submarine" and not obj.destroyed and (obj.faction == "hostile" or (obj.kind == "TORP" and obj.faction == "hostile")) then
-            local tc = _G.tma_contacts[oid]
-            local is_focused = (self.focused_contact_id == oid)
-            local temp_c = tc or tma.new_contact(oid, format_contact_label(oid, obj))
-            local snr, across_layer, in_baffles = tma.step_passive_contact(temp_c, observer, obj, sonar_specs, layer_ft, is_focused, dt)
+    local wf_min = (sonar_specs and sonar_specs.waterfall_min_snr) or 0.18
 
-            if temp_c.active then
-                _G.tma_contacts[oid] = temp_c
-                local wf_min = (sonar_specs and sonar_specs.waterfall_min_snr) or 0.18
-                local visible_snr = (snr >= wf_min * 0.75) or (temp_c.transient_flash or 0.0) > 0.05 or (temp_c.color_kind == "active")
-                if visible_snr then
+    for oid, obj in pairs(registry.all()) do
+        if oid ~= "submarine" and not obj.destroyed and (obj.faction == "hostile" or obj.kind == "DECOY" or (obj.kind == "TORP" and obj.faction == "hostile")) then
+            if obj.kind == "DECOY" and obj.faction == "friendly" then
+                -- Own acoustic decoy radiates noise on the waterfall as a known friendly countermeasure (no TMA bubble)
+                local snr, across_layer, in_baffles, true_brg, rel_brg, dist_ft =
+                    tma.passive_acoustic_state(observer, obj, sonar_specs, layer_ft, 1.0, towed_specs)
+                if snr >= wf_min then
                     traces[#traces + 1] = {
                         id = oid,
-                        label = temp_c.label,
-                        kind = obj.kind,
-                        bearing_deg = temp_c.bearing_deg,
-                        rel_bearing_deg = temp_c.rel_bearing_deg,
+                        label = obj.name or "DECOY",
+                        kind = "DECOY",
+                        faction = "friendly",
+                        bearing_deg = true_brg,
+                        rel_bearing_deg = rel_brg,
                         snr = snr,
-                        confidence = temp_c.confidence,
-                        target_confidence = temp_c.target_confidence,
-                        stage = temp_c.stage,
-                        color_kind = temp_c.color_kind,
+                        confidence = 1.0,
+                        target_confidence = 1.0,
+                        stage = "friendly",
+                        color_kind = "friendly",
                         across_layer = across_layer,
                         in_baffles = in_baffles,
-                        focused = is_focused,
-                        holding_track = temp_c.holding_track,
-                        transient = temp_c.last_transient,
-                        transient_flash = temp_c.transient_flash,
-                        leg_turn_deg = temp_c.leg_turn_deg or 0.0,
-                        leg_hold_t = temp_c.leg_hold_t or 0.0,
-                        leg_notice_ttl = temp_c.leg_notice_ttl or 0.0,
-                        last_leg_gain = temp_c.last_leg_gain or 0.0,
-                        range_ft = temp_c.range_ft,
-                        est_spd_kts = (temp_c.est_speed_fps or 0.0) / 1.68781,
-                        est_hdg_deg = math.deg(temp_c.est_heading_rad or 0.0) % 360.0,
+                        focused = false,
+                        holding_track = true,
+                        transient = "DECOY",
+                        transient_flash = 0.25,
+                        range_ft = dist_ft,
+                        remaining_sec = obj.remaining_sec,
                     }
+                end
+            else
+                local tc = _G.tma_contacts[oid]
+                local is_focused = (self.focused_contact_id == oid)
+                local temp_c = tc or tma.new_contact(oid, (obj.kind == "DECOY") and "SUB" or format_contact_label(oid, obj))
+                local snr, across_layer, in_baffles
+                if obj.kind == "DECOY" then
+                    -- Hostile decoys start at 0% and linearly ramp up to 90% probability as submarines to non-deployers
+                    local d_snr, d_layer, d_baffles, true_brg, rel_brg, dist_ft =
+                        tma.passive_acoustic_state(observer, obj, sonar_specs, layer_ft, 1.0, towed_specs)
+                    local is_new = (not temp_c.active)
+                    temp_c.active = true
+                    if is_new then
+                        temp_c.confidence = 0.0
+                    end
+                    temp_c.target_confidence = 0.90
+                    temp_c.confidence = math.min(0.90, (temp_c.confidence or 0.0) + 0.30 * dt)
+                    temp_c.stage = tma.get_stage(temp_c, sonar_specs)
+                    temp_c.datum_x, temp_c.datum_y, temp_c.datum_z = obj.x, obj.y or -400.0, obj.z
+                    temp_c.bearing_deg = true_brg
+                    temp_c.rel_bearing_deg = rel_brg
+                    temp_c.range_ft = dist_ft
+                    temp_c.snr = math.max(d_snr, 0.85)
+                    temp_c.holding_track = true
+                    temp_c.last_transient = "SUB"
+                    snr, across_layer, in_baffles = temp_c.snr, d_layer, d_baffles
+                else
+                    snr, across_layer, in_baffles = tma.step_passive_contact(temp_c, observer, obj, sonar_specs, layer_ft, is_focused, dt, towed_specs)
+                end
+
+                if temp_c.active then
+                    _G.tma_contacts[oid] = temp_c
+                    local conf = temp_c.confidence or 0.0
+                    local min_c = temp_c.min_confidence or 0.01
+                    local alive_trace = (conf >= min_c)
+                        and ((temp_c.holding_track == true)
+                            or ((temp_c.transient_flash or 0.0) > 0.05)
+                            or (temp_c.color_kind == "active")
+                            or (conf >= 0.05))
+                    if alive_trace then
+                        traces[#traces + 1] = {
+                            id = oid,
+                            label = temp_c.label,
+                            kind = obj.kind,
+                            faction = obj.faction,
+                            bearing_deg = temp_c.bearing_deg,
+                            rel_bearing_deg = temp_c.rel_bearing_deg,
+                            snr = snr,
+                            confidence = temp_c.confidence,
+                            target_confidence = temp_c.target_confidence,
+                            stage = temp_c.stage,
+                            color_kind = temp_c.color_kind,
+                            across_layer = across_layer,
+                            in_baffles = in_baffles,
+                            focused = is_focused,
+                            holding_track = temp_c.holding_track,
+                            transient = temp_c.last_transient,
+                            transient_flash = temp_c.transient_flash,
+                            leg_turn_deg = temp_c.leg_turn_deg or 0.0,
+                            leg_hold_t = temp_c.leg_hold_t or 0.0,
+                            leg_notice_ttl = temp_c.leg_notice_ttl or 0.0,
+                            last_leg_gain = temp_c.last_leg_gain or 0.0,
+                            range_ft = temp_c.range_ft,
+                            est_spd_kts = (temp_c.est_speed_fps or 0.0) / 1.68781,
+                            est_hdg_deg = math.deg(temp_c.est_heading_rad or 0.0) % 360.0,
+                        }
+                    end
                 end
             end
         end
@@ -247,8 +309,14 @@ local function step_player_passive_sonar(self, player, dt)
         end
     end
 
-    table.sort(traces, function(a, b) return tostring(a.id) < tostring(b.id) end)
+    table.sort(traces, function(a, b)
+        local fa = (a.faction == "friendly") and 1 or 0
+        local fb = (b.faction == "friendly") and 1 or 0
+        if fa ~= fb then return fa < fb end
+        return tostring(a.id) < tostring(b.id)
+    end)
 
+    local eff_baf_deg = tma.effective_baffle_half_angle(observer, sonar_specs, towed_specs)
     _G.waterfall_snapshot = {
         own_hdg_deg = observer.heading_deg,
         own_depth_ft = math.abs(observer.y),
@@ -258,6 +326,7 @@ local function step_player_passive_sonar(self, player, dt)
         self_noise = own_noise,
         own_transient = observer.transient,
         focused_id = self.focused_contact_id,
+        eff_baffle_deg = eff_baf_deg,
         traces = traces,
     }
 
@@ -271,6 +340,19 @@ end
 
 function update(self, dt)
     if _G.paused then return end
+
+    -- Advance active ping/detonation sources and clear expired stationary contacts (e.g. impacts)
+    if _G.ping_sources then
+        for k, ps in pairs(_G.ping_sources) do
+            ps.ttl = ps.ttl - dt
+            if ps.ttl <= 0.0 then
+                _G.ping_sources[k] = nil
+                if k == "impact" and _G.tma_contacts then
+                    _G.tma_contacts[k] = nil
+                end
+            end
+        end
+    end
 
     -- Sync player submarine live telemetry into central registry
     local player = registry.get("submarine")
@@ -328,17 +410,28 @@ function update(self, dt)
 
     -- Sync active decoys into central registry (add/update live, remove expired)
     local live_decoys = {}
+    local decoy_meta = {}
+    if _G.active_decoys then
+        for _, ad in ipairs(_G.active_decoys) do
+            if ad.id then decoy_meta[ad.id] = ad end
+        end
+    end
     if _G.decoy_positions then
         for did, dp in pairs(_G.decoy_positions) do
             local key = "decoy_" .. tostring(did)
             live_decoys[key] = true
+            local meta = decoy_meta[did]
             local entry = registry.get(key)
             if not entry then
-                local owner = (type(dp) == "table" and dp.owner) or "sub"
+                local owner = (meta and meta.owner) or (type(dp) == "table" and dp.owner) or "sub"
+                local short_name = (meta and meta.name)
+                    and ("DECOY " .. meta.name:gsub("ADC MK4 DECOY ", ""))
+                    or "DECOY"
                 registry.register(key, {
                     id = key,
                     go_id = did,
-                    class = "adcmk4",
+                    class = (meta and meta.class) or "adcmk4",
+                    name = short_name,
                     kind = "DECOY",
                     faction = (owner == "sub") and "friendly" or "hostile",
                     role = "countermeasure",
@@ -346,14 +439,22 @@ function update(self, dt)
                     heading_deg = 0.0,
                     speed_kts = 0.0,
                     cavitation = 0.85,
+                    remaining_sec = meta and meta.remaining_sec or nil,
                 })
             else
                 entry.x, entry.y, entry.z = dp.x, dp.y or entry.y, dp.z
+                if meta then
+                    if meta.remaining_sec ~= nil then entry.remaining_sec = meta.remaining_sec end
+                    if meta.name and entry.name == "DECOY" then
+                        entry.name = "DECOY " .. meta.name:gsub("ADC MK4 DECOY ", "")
+                    end
+                end
             end
         end
     end
     for id, obj in pairs(registry.by_kind("DECOY")) do
         if not live_decoys[id] then
+            if _G.tma_contacts then _G.tma_contacts[id] = nil end
             registry.unregister(id)
         end
     end
@@ -530,6 +631,8 @@ function on_message(self, message_id, message, sender)
         _G.enemy_cavitation = 0.0
         _G.player_transient = nil
         _G.enemy_transient = nil
+        _G.towed_array_state = "retracted"
+        _G.towed_array_progress = 0.0
         _G.turn_rate_dps = 0.0
         _G.tma_contacts = {}
         _G.tma_tracks = {}
@@ -589,6 +692,7 @@ function on_message(self, message_id, message, sender)
         end
 
         -- Reset UI timers, ammo display, tube reloads, decoy tubes, and waterfall history
+        pcall(msg.post, "/decoy_spawner", "reset_state")
         pcall(msg.post, "/ui#gui", "reset_level_ui")
     end
 end
@@ -596,5 +700,11 @@ end
 function on_input(self, action_id, action)
     if action_id == hash("restart_level") and action.pressed then
         msg.post(".", "restart_level")
+    elseif action_id == hash("debug_hud") then
+        if action.pressed then
+            _G.debug_hud = true
+        elseif action.released then
+            _G.debug_hud = false
+        end
     end
 end

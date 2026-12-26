@@ -104,6 +104,7 @@ function M.sync(self, state)
         if state.cavitation ~= nil then entry.cavitation = state.cavitation end
         entry.transient = state.transient
         if state.posture ~= nil then entry.posture = state.posture end
+        if state.player_track_prob ~= nil then entry.player_track_prob = state.player_track_prob end
         if state.hull ~= nil and not entry.destroyed then entry.hull = state.hull end
     end
     if entry.destroyed then

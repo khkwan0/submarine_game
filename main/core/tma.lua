@@ -11,8 +11,10 @@ local SENSOR_BASE_UNCERTAINTY_FT = {
 }
 
 local TRANSIENT_NOISE_SPIKE = {
+    WINCH   = 0.06,
     CLANK   = 0.45,
     BALLAST = 0.55,
+    FLOW    = 0.55,
     KNUCKLE = 0.65,
     LAUNCH  = 0.85,
     PING    = 1.20,
@@ -23,9 +25,14 @@ local DEFAULT_SONAR = {
     active_quality_gain = 0.55,
     passive_base_gain = 0.08,
     passive_quality_gain = 0.12,
+    first_mistake_min = 0.12,
+    first_mistake_max = 0.18,
+    subsequent_mistake_gain = 0.04,
     max_confidence = 0.95,
     cue_cooldown_sec = 1.5,
-    proximity_range_ft = 4500.0,
+    proximity_range_ft = 3000.0,           -- 1,000 yd threshold
+    proximity_start_bonus = 0.15,          -- +15% initial bonus at threshold
+    proximity_bonus_per_ft = 0.01 / 30.0,  -- +1% per 30 ft (10 yd) closer
     proximity_min_floor = 0.55,
     waterfall_min_snr = 0.18,
     focus_min_snr = 0.30,
@@ -60,6 +67,8 @@ end
 function M.target_noise(speed_kts, cavitation, transient, kind)
     if kind == "TORP" then
         return 1.65
+    elseif kind == "DECOY" then
+        return 1.35
     end
     local spd = math.abs(speed_kts or 0.0)
     local cav = math.max(0.0, cavitation or 0.0)
@@ -67,18 +76,48 @@ function M.target_noise(speed_kts, cavitation, transient, kind)
     return 0.18 + (spd / 25.0) * 0.44 + cav * 1.15 + spike
 end
 
--- Rear baffle blind cone attenuation (astern +/- baffle_half_deg -> 0.15x sensitivity)
-function M.baffle_factor(observer_hdg_deg, true_bearing_deg, baffle_half_deg)
+-- Rear baffle blind cone attenuation (astern +/- baffle_half_deg -> floor_mult sensitivity)
+function M.baffle_factor(observer_hdg_deg, true_bearing_deg, baffle_half_deg, floor_mult)
     local half = baffle_half_deg or DEFAULT_SONAR.baffle_half_angle_deg
+    local floor = floor_mult or 0.15
     local rel = angle_diff_deg(true_bearing_deg or 0.0, observer_hdg_deg or 0.0)
     local aft_angle = 180.0 - math.abs(rel)
     if aft_angle <= half then
-        return 0.15, true, rel
+        return floor, true, rel
     elseif aft_angle < half + 10.0 then
         local k = (aft_angle - half) / 10.0
-        return 0.15 + 0.85 * k, false, rel
+        return floor + (1.0 - floor) * k, false, rel
     end
     return 1.0, false, rel
+end
+
+-- Live towed sonar array effectiveness [0..1] based on deployment state, turn rate, and flow noise
+function M.towed_array_effectiveness(observer, towed_specs)
+    if not towed_specs or not towed_specs.enabled then
+        return 0.0
+    end
+    if not observer or observer.towed_array_state ~= "deployed" then
+        return 0.0
+    end
+    local tr = math.abs(observer.turn_rate_dps or 0.0)
+    local turn_lim = towed_specs.turn_degrade_dps or 1.5
+    local turn_k = (tr <= turn_lim) and 1.0 or math.max(0.15, 1.0 - (tr - turn_lim) / 4.0)
+    local spd = math.abs(observer.speed_kts or 0.0)
+    local max_spd = towed_specs.max_ops_speed_kts or 16.0
+    local spd_k = (spd <= max_spd) and 1.0 or math.max(0.10, 1.0 - (spd - max_spd) / 6.0)
+    return math.max(0.0, math.min(1.0, turn_k * spd_k))
+end
+
+-- Effective rear baffle half-angle (degrees) after accounting for deployed towed array
+function M.effective_baffle_half_angle(observer, sonar_specs, towed_specs)
+    local s = sonar_specs or DEFAULT_SONAR
+    local hull_baf = s.baffle_half_angle_deg or DEFAULT_SONAR.baffle_half_angle_deg
+    local eff = M.towed_array_effectiveness(observer, towed_specs)
+    if eff > 0.0 and towed_specs then
+        local towed_baf = towed_specs.baffle_half_angle_deg or 6.0
+        return hull_baf + (towed_baf - hull_baf) * eff, eff
+    end
+    return hull_baf, 0.0
 end
 
 -- Compute passive SNR factoring range, thermocline layer, rear baffles, self-noise, and narrowband focus beam
@@ -158,16 +197,25 @@ function M.get_stage(c, sonar_specs)
     return "waterfall"
 end
 
--- Compute guaranteed minimum probability floor based on range and installed sonar quality
-function M.proximity_floor(range_ft, sonar_specs)
+-- Compute linear proximity probability bonus when within sonar proximity threshold:
+-- At range_ft == proximity_range_ft: returns proximity_start_bonus (default 25% at 1,000 yd / 3,000 ft).
+-- For every 40 yd (120 ft) closer: adds +1% (proximity_bonus_per_ft = 0.01 / 120.0).
+-- Beyond proximity_range_ft: returns 0.0.
+function M.proximity_bonus(range_ft, sonar_specs)
     local s = sonar_specs or DEFAULT_SONAR
     local max_r = s.proximity_range_ft or DEFAULT_SONAR.proximity_range_ft
-    local max_f = s.proximity_min_floor or DEFAULT_SONAR.proximity_min_floor
-    if not range_ft or range_ft >= max_r then
+    if not range_ft or range_ft > max_r then
         return 0.0
     end
-    local k = 1.0 - (math.max(0.0, range_ft) / math.max(1.0, max_r))
-    return max_f * k
+    local start_b = s.proximity_start_bonus or DEFAULT_SONAR.proximity_start_bonus
+    local slope = s.proximity_bonus_per_ft or DEFAULT_SONAR.proximity_bonus_per_ft
+    local closer_ft = math.max(0.0, max_r - math.max(0.0, range_ft))
+    return start_b + closer_ft * slope
+end
+
+-- Compute guaranteed minimum probability floor based on range and installed sonar quality
+function M.proximity_floor(range_ft, sonar_specs)
+    return M.proximity_bonus(range_ft, sonar_specs)
 end
 
 -- Update contact with a fresh discrete sensor cue (active ping, passive transient, etc.)
@@ -197,12 +245,13 @@ function M.update_fix(c, x, y, z, heading_rad, speed_fps, sensor_kind, quality, 
                      + (s.active_base_gain or DEFAULT_SONAR.active_base_gain)
             c.color_kind = "active"
         elseif sensor_kind == "passive" then
-            cue_conf = (s.passive_quality_gain or DEFAULT_SONAR.passive_quality_gain) * q
-                     + (s.passive_base_gain or DEFAULT_SONAR.passive_base_gain)
-            -- First faint passive cue starts in Stage 1 (waterfall only, < bubble_threshold)
+            -- First passive mistake rolls between [first_mistake_min, first_mistake_max] per vessel sonar specs
             if prev_conf <= 0.0 and (c.target_confidence or 0.0) <= 0.0 then
-                local cap_first = (s.bubble_threshold or DEFAULT_SONAR.bubble_threshold) - 0.04
-                cue_conf = math.min(cap_first, math.max(0.06, cue_conf))
+                local lo = s.first_mistake_min or DEFAULT_SONAR.first_mistake_min
+                local hi = s.first_mistake_max or DEFAULT_SONAR.first_mistake_max
+                cue_conf = lo + math.random() * math.max(0.0, hi - lo)
+            else
+                cue_conf = s.subsequent_mistake_gain or DEFAULT_SONAR.subsequent_mistake_gain
             end
         else
             cue_conf = math.max(0.10, math.min(0.60, (1.0 - (new_u / c.max_uncertainty_ft)) * 0.65))
@@ -210,11 +259,11 @@ function M.update_fix(c, x, y, z, heading_rad, speed_fps, sensor_kind, quality, 
         local base_t = math.max(prev_conf, c.target_confidence or 0.0)
         local limit = max_conf
         if sensor_kind == "passive" and c.last_transient ~= "TORP" then
-            if not c.focused then
-                -- Unfocused passive mistakes stay in Stage 1 (waterfall only) until the player clicks to track
+            if prev_conf <= 0.0 and (c.target_confidence or 0.0) <= 0.0 then
+                -- First passive mistake lands in Stage 1 (waterfall only, no bubble)
                 limit = (s.bubble_threshold or DEFAULT_SONAR.bubble_threshold) - 0.04
             else
-                -- Bearing-only passive cues cannot triangulate range without TMA legs; cap by parallax progress
+                -- Repeated distinct mistakes can develop into a Stage 2 bubble (capped by TMA parallax progress)
                 local single_leg_cap = s.focus_passive_cap or DEFAULT_SONAR.focus_passive_cap
                 local leg_step = s.leg_gain or DEFAULT_SONAR.leg_gain
                 limit = math.min(max_conf, single_leg_cap + (c.leg_count or 0) * leg_step)
@@ -228,10 +277,8 @@ function M.update_fix(c, x, y, z, heading_rad, speed_fps, sensor_kind, quality, 
     c.stage = M.get_stage(c, s)
 end
 
--- Evaluate passive acoustics, focus beam integration, and TMA course-change leg triangulation
--- observer: { x, y, z, heading_deg, speed_kts, cavitation, transient, turn_rate_dps }
--- target:   { id, x, y, z, heading_deg, speed_kts, cavitation, transient, kind }
-function M.step_passive_contact(c, observer, target, sonar_specs, layer_depth_ft, is_focused, dt)
+-- Evaluate passive acoustic telemetry (SNR, thermocline crossing, baffles, bearings, range)
+function M.passive_acoustic_state(observer, target, sonar_specs, layer_depth_ft, focus_mult, towed_specs)
     local s = sonar_specs or DEFAULT_SONAR
     local dx = (target.x or 0.0) - (observer.x or 0.0)
     local dy = (target.y or -400.0) - (observer.y or -400.0)
@@ -239,17 +286,32 @@ function M.step_passive_contact(c, observer, target, sonar_specs, layer_depth_ft
     local dist_ft = math.sqrt(dx * dx + dy * dy + dz * dz)
     local true_brg = (-math.deg(math.atan2(dx, dz))) % 360.0
 
-    local baffle_mult, in_baffles, rel_brg = M.baffle_factor(observer.heading_deg or 0.0, true_brg, s.baffle_half_angle_deg)
-    local focus_mult = is_focused and (s.focus_beam_gain or DEFAULT_SONAR.focus_beam_gain) or 1.0
+    local eff_baf, towed_eff = M.effective_baffle_half_angle(observer, s, towed_specs)
+    local baf_floor = 0.15
+    local towed_gain = 1.0
+    if towed_eff > 0.0 and towed_specs then
+        baf_floor = 0.15 + ((towed_specs.baffle_attenuation or 0.45) - 0.15) * towed_eff
+        towed_gain = 1.0 + ((towed_specs.passive_snr_gain or 1.20) - 1.0) * towed_eff
+    end
+
+    local baffle_mult, in_baffles, rel_brg = M.baffle_factor(observer.heading_deg or 0.0, true_brg, eff_baf, baf_floor)
     local own_n = M.self_noise(observer.speed_kts, observer.cavitation, observer.transient)
     local tgt_n = M.target_noise(target.speed_kts, target.cavitation, target.transient, target.kind)
     local obs_depth = math.abs(observer.y or -400.0)
     local tgt_depth = math.abs(target.y or -400.0)
-    local snr, across_layer = M.passive_snr(dist_ft, tgt_n, own_n, tgt_depth, obs_depth, layer_depth_ft, baffle_mult, focus_mult)
+    local snr, across_layer = M.passive_snr(dist_ft, tgt_n, own_n, tgt_depth, obs_depth, layer_depth_ft, baffle_mult, (focus_mult or 1.0) * towed_gain)
+    return snr, across_layer, in_baffles, true_brg, rel_brg, dist_ft
+end
 
-    c.bearing_deg = true_brg
-    c.rel_bearing_deg = rel_brg
-    c.range_ft = dist_ft
+-- Evaluate passive acoustics, focus beam integration, and TMA course-change leg triangulation
+-- observer: { x, y, z, heading_deg, speed_kts, cavitation, transient, turn_rate_dps, towed_array_state }
+-- target:   { id, x, y, z, heading_deg, speed_kts, cavitation, transient, kind }
+function M.step_passive_contact(c, observer, target, sonar_specs, layer_depth_ft, is_focused, dt, towed_specs)
+    local s = sonar_specs or DEFAULT_SONAR
+    local focus_mult = is_focused and (s.focus_beam_gain or DEFAULT_SONAR.focus_beam_gain) or 1.0
+    local snr, across_layer, in_baffles, true_brg, rel_brg, dist_ft =
+        M.passive_acoustic_state(observer, target, s, layer_depth_ft, focus_mult, towed_specs)
+
     c.snr = snr
     c.across_layer = across_layer
     c.in_baffles = in_baffles
@@ -270,10 +332,33 @@ function M.step_passive_contact(c, observer, target, sonar_specs, layer_depth_ft
         or (((target.cavitation or 0.0) > 0.05) and "CAV" or nil)
 
     if mistake_kind and snr >= wf_min and not in_baffles then
+        c.bearing_deg = true_brg
+        c.rel_bearing_deg = rel_brg
+        c.range_ft = dist_ft
         c.mistake_clear_t = 0.0
         local is_new_event = (not c.active) or (mistake_kind ~= c.active_mistake_kind) or (target.kind == "TORP")
         c.last_transient = mistake_kind
-        if is_new_event then
+        if mistake_kind == "WINCH" then
+            -- Towed array winch noise ramps track probability slowly from 0% to 5% max
+            local winch_cap = 0.05
+            local winch_rate = winch_cap / 18.0
+            c.active = true
+            c.datum_x = target.x
+            c.datum_y = target.y or -400.0
+            c.datum_z = target.z
+            c.est_heading_rad = tgt_hdg_rad
+            c.est_speed_fps = tgt_spd_fps
+            c.last_sensor = "passive"
+            c.active_mistake_kind = mistake_kind
+            c.transient_flash = math.max(c.transient_flash or 0.0, 0.85)
+            local cur_t = math.max(c.confidence or 0.0, c.target_confidence or 0.0)
+            if cur_t < winch_cap then
+                c.target_confidence = math.min(winch_cap, cur_t + winch_rate * dt)
+            end
+            c.time_since_fix = 0.0
+            c.uncertainty_ft = (1.0 - (c.confidence or 0.0)) * c.max_uncertainty_ft
+            c.stage = M.get_stage(c, s)
+        elseif is_new_event then
             local q = math.max(0.25, math.min(1.0, snr * 0.65))
             M.update_fix(c, target.x, target.y or -400.0, target.z, tgt_hdg_rad, tgt_spd_fps, "passive", q, s, dt)
             c.active_mistake_kind = mistake_kind
@@ -289,7 +374,16 @@ function M.step_passive_contact(c, observer, target, sonar_specs, layer_depth_ft
         end
         c.holding_track = true
     else
-        if c.active_mistake_kind then
+        if c.active_mistake_kind == "WINCH" then
+            c.active_mistake_kind = nil
+            c.mistake_clear_t = 0.0
+            c.transient_flash = 0.0
+            if c.last_transient == "WINCH" and (c.target_confidence or 0.0) <= 0.05 and (c.min_floor or 0.0) <= 0.0 then
+                c.target_confidence = 0.0
+                c.confidence = 0.0
+                c.active = false
+            end
+        elseif c.active_mistake_kind then
             c.mistake_clear_t = (c.mistake_clear_t or 0.0) + dt
             if c.mistake_clear_t >= 1.5 then
                 c.active_mistake_kind = nil
@@ -302,7 +396,10 @@ function M.step_passive_contact(c, observer, target, sonar_specs, layer_depth_ft
     end
 
     -- Active development: focused narrowband beam + TMA course-change leg triangulation
-    if c.active and is_focused and snr >= focus_min and not in_baffles then
+    if c.active and is_focused and mistake_kind ~= "WINCH" and snr >= focus_min and not in_baffles then
+        c.bearing_deg = true_brg
+        c.rel_bearing_deg = rel_brg
+        c.range_ft = dist_ft
         c.holding_track = true
         c.datum_x = target.x
         c.datum_y = target.y or -400.0
@@ -353,17 +450,9 @@ function M.step_passive_contact(c, observer, target, sonar_specs, layer_depth_ft
         c.leg_hold_t = 0.0
     end
 
-    -- Proximity floor keeps close contacts from dropping off, but stays in Stage 1 (waterfall)
-    -- until the contact is developed via focus beam, TMA legs, or repeated cues.
+    -- Apply linear proximity probability bonus when within proximity_range_ft and outside rear baffles
     if c.active and not in_baffles then
-        local raw_floor = M.proximity_floor(dist_ft, s)
-        local bubble_t = s.bubble_threshold or DEFAULT_SONAR.bubble_threshold
-        local cur_conf = math.max(c.confidence or 0.0, c.target_confidence or 0.0)
-        if not is_focused and cur_conf < bubble_t then
-            c.min_floor = math.min(raw_floor, bubble_t - 0.04)
-        else
-            c.min_floor = raw_floor
-        end
+        c.min_floor = M.proximity_bonus(dist_ft, s)
     else
         c.min_floor = 0.0
     end
