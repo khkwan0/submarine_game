@@ -1,0 +1,25 @@
+uniform highp mat4 mtx_worldview;
+uniform highp mat4 mtx_proj;
+uniform highp mat4 mtx_normal;
+
+attribute highp vec4 position;
+attribute highp vec3 normal;
+attribute highp vec2 texcoord0;
+
+varying highp vec3 var_position;
+varying highp vec3 var_normal;
+varying highp vec3 var_local_normal;
+varying highp vec2 var_texcoord0;
+varying highp vec4 var_clip_pos;
+
+void main()
+{
+    highp vec4 p = mtx_worldview * vec4(position.xyz, 1.0);
+    highp vec4 clip = mtx_proj * p;
+    var_position = p.xyz;
+    var_normal = normalize((mtx_normal * vec4(normal, 0.0)).xyz);
+    var_local_normal = normal;
+    var_texcoord0 = texcoord0;
+    var_clip_pos = clip;
+    gl_Position = clip;
+}

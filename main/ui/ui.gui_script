@@ -423,6 +423,296 @@ function init(self)
     gui.set_position(self.track, vmath.vector3(918.0, 250.0, 0))
     gui.set_xanchor(self.rudder_track, gui.ANCHOR_RIGHT)
     gui.set_position(self.rudder_track, vmath.vector3(896.0, 22.0, 0))
+    -- Top-down Reference-Up TMA leg coach indicator (driven by focused contact TMA state)
+    self.leg_ind_ref_hdg = nil
+    self.leg_ind_baffle_narrow = false
+    self.leg_ind_bg = gui.new_box_node(vmath.vector3(896.0, 90.0, 0), vmath.vector3(84.0, 84.0, 0))
+    gui.set_color(self.leg_ind_bg, vmath.vector4(1.0, 1.0, 1.0, 1.0))
+    gui.set_xanchor(self.leg_ind_bg, gui.ANCHOR_RIGHT)
+    gui.set_yanchor(self.leg_ind_bg, gui.ANCHOR_BOTTOM)
+    do
+        local function smoothstep(edge0, edge1, x)
+            local t = (x - edge0) / (edge1 - edge0)
+            if t < 0.0 then t = 0.0 elseif t > 1.0 then t = 1.0 end
+            return t * t * (3.0 - 2.0 * t)
+        end
+        -- 1. Anti-aliased dial face & bezel
+        local sz = 256
+        local half = (sz - 1) * 0.5
+        local px = {}
+        local idx = 1
+        local aa = 2.0 / sz
+        for y = 0, sz - 1 do
+            local dy = (y - half) / half
+            for x = 0, sz - 1 do
+                local dx = (x - half) / half
+                local r = math.sqrt(dx * dx + dy * dy)
+                if r <= 0.995 + aa then
+                    local outer_mask = 1.0 - smoothstep(0.985 - aa, 0.985 + aa, r)
+                    local cr, cg, cb, ca = 8, 22, 34, 210
+                    -- Smooth inner range ring
+                    local inner_d = math.abs(r - 0.62)
+                    local inner_a = 1.0 - smoothstep(0.016 - aa, 0.016 + aa, inner_d)
+                    if inner_a > 0.0 then
+                        cr = cr + (45 - cr) * inner_a
+                        cg = cg + (110 - cg) * inner_a
+                        cb = cb + (140 - cb) * inner_a
+                        ca = ca + (160 - ca) * inner_a
+                    end
+                    -- Smooth outer bezel ring
+                    local mid_a = smoothstep(0.895 - aa, 0.895 + aa, r)
+                    if mid_a > 0.0 then
+                        cr = cr + (32 - cr) * mid_a
+                        cg = cg + (95 - cg) * mid_a
+                        cb = cb + (125 - cb) * mid_a
+                        ca = ca + (225 - ca) * mid_a
+                    end
+                    local rim_a = smoothstep(0.935 - aa, 0.935 + aa, r)
+                    if rim_a > 0.0 then
+                        cr = cr + (80 - cr) * rim_a
+                        cg = cg + (190 - cg) * rim_a
+                        cb = cb + (230 - cb) * rim_a
+                        ca = ca + (240 - ca) * rim_a
+                    end
+                    local fa = math.floor(ca * outer_mask + 0.5)
+                    if fa > 0 then
+                        px[idx] = string.char(math.floor(cr + 0.5), math.floor(cg + 0.5), math.floor(cb + 0.5), fa)
+                    else
+                        px[idx] = "\0\0\0\0"
+                    end
+                else
+                    px[idx] = "\0\0\0\0"
+                end
+                idx = idx + 1
+            end
+        end
+        pcall(gui.new_texture, "leg_dial_tex", sz, sz, "rgba", table.concat(px), false)
+        pcall(gui.set_texture, self.leg_ind_bg, "leg_dial_tex")
+
+        -- 2. Rear baffle blind-zone wedge textures (wide hull baffles vs narrow towed array)
+        local function make_baffle_tex(name, half_deg)
+            local bsz = 128
+            local bhalf = (bsz - 1) * 0.5
+            local bpx = {}
+            local bidx = 1
+            local half_rad = math.rad(half_deg)
+            for y = 0, bsz - 1 do
+                local ny = 1.0 - (y / bhalf) -- +1 bow (up), -1 stern (down)
+                for x = 0, bsz - 1 do
+                    local nx = (x / bhalf) - 1.0
+                    local r = math.sqrt(nx * nx + ny * ny)
+                    if ny < 0.0 and r >= 0.08 and r <= 0.88 then
+                        local ang = math.atan2(math.abs(nx), -ny)
+                        local aa_rad = 2.0 / (bsz * math.max(0.15, r))
+                        local in_wedge = 1.0 - smoothstep(half_rad - aa_rad, half_rad + aa_rad, ang)
+                        if in_wedge > 0.002 then
+                            local r_mask = smoothstep(0.08, 0.18, r) * (1.0 - smoothstep(0.82, 0.88, r))
+                            local edge_d = math.abs(ang - half_rad)
+                            local edge_boost = (1.0 - smoothstep(0.0, aa_rad * 2.2, edge_d)) * 0.55
+                            local alpha = math.min(1.0, (0.38 + edge_boost) * in_wedge * r_mask)
+                            bpx[bidx] = string.char(255, 255, 255, math.floor(alpha * 255 + 0.5))
+                        else
+                            bpx[bidx] = "\0\0\0\0"
+                        end
+                    else
+                        bpx[bidx] = "\0\0\0\0"
+                    end
+                    bidx = bidx + 1
+                end
+            end
+            pcall(gui.new_texture, name, bsz, bsz, "rgba", table.concat(bpx), false)
+        end
+        make_baffle_tex("leg_baffle_wide_tex", 25.0)
+        make_baffle_tex("leg_baffle_narrow_tex", 7.0)
+
+        -- 3. Contact bearing blip texture (anti-aliased glowing dot)
+        local csz = 32
+        local chalf = (csz - 1) * 0.5
+        local cpx = {}
+        local cidx = 1
+        local caa = 2.5 / csz
+        for y = 0, csz - 1 do
+            local dy = (y - chalf) / chalf
+            for x = 0, csz - 1 do
+                local dx = (x - chalf) / chalf
+                local r = math.sqrt(dx * dx + dy * dy)
+                local a = 1.0 - smoothstep(0.70 - caa, 0.92, r)
+                if a > 0.004 then
+                    cpx[cidx] = string.char(255, 255, 255, math.floor(a * 255 + 0.5))
+                else
+                    cpx[cidx] = "\0\0\0\0"
+                end
+                cidx = cidx + 1
+            end
+        end
+        pcall(gui.new_texture, "leg_blip_tex", csz, csz, "rgba", table.concat(cpx), false)
+    end
+    -- Rear baffle wedge (renders underneath needles & sub, rotates with sub)
+    self.leg_ind_baffle = gui.new_box_node(vmath.vector3(0.0, 0.0, 0), vmath.vector3(84.0, 84.0, 0))
+    gui.set_color(self.leg_ind_baffle, vmath.vector4(1.0, 0.42, 0.24, 0.34))
+    pcall(gui.set_texture, self.leg_ind_baffle, "leg_baffle_wide_tex")
+    gui.set_parent(self.leg_ind_baffle, self.leg_ind_bg)
+    -- ±25° threshold gate ticks (fixed left/right of 12 o'clock reference line)
+    self.leg_ind_tick_l = gui.new_box_node(vmath.vector3(0.0, 0.0, 0), vmath.vector3(1.0, 26.0, 0))
+    gui.set_pivot(self.leg_ind_tick_l, gui.PIVOT_S)
+    gui.set_color(self.leg_ind_tick_l, vmath.vector4(0.32, 0.95, 0.56, 0.60))
+    gui.set_parent(self.leg_ind_tick_l, self.leg_ind_bg)
+    self.leg_ind_tick_r = gui.new_box_node(vmath.vector3(0.0, 0.0, 0), vmath.vector3(1.0, 26.0, 0))
+    gui.set_pivot(self.leg_ind_tick_r, gui.PIVOT_S)
+    gui.set_color(self.leg_ind_tick_r, vmath.vector4(0.32, 0.95, 0.56, 0.60))
+    gui.set_parent(self.leg_ind_tick_r, self.leg_ind_bg)
+    -- Reference heading line (fixed straight up at 12 o'clock)
+    self.leg_ind_ref_line = gui.new_box_node(vmath.vector3(0.0, 0.0, 0), vmath.vector3(1.0, 27.0, 0))
+    gui.set_pivot(self.leg_ind_ref_line, gui.PIVOT_S)
+    gui.set_color(self.leg_ind_ref_line, vmath.vector4(0.42, 0.82, 0.98, 0.82))
+    gui.set_parent(self.leg_ind_ref_line, self.leg_ind_bg)
+    -- Current heading needle (rotates relative to reference heading; green past gate)
+    self.leg_ind_hdg_line = gui.new_box_node(vmath.vector3(0.0, 0.0, 0), vmath.vector3(1.5, 29.0, 0))
+    gui.set_pivot(self.leg_ind_hdg_line, gui.PIVOT_S)
+    gui.set_color(self.leg_ind_hdg_line, vmath.vector4(1.0, 0.84, 0.30, 0.98))
+    gui.set_parent(self.leg_ind_hdg_line, self.leg_ind_bg)
+    -- Top-down outline of player submarine in the center
+    self.leg_ind_sub = gui.new_box_node(vmath.vector3(0.0, 0.0, 0), vmath.vector3(28.0, 28.0, 0))
+    gui.set_color(self.leg_ind_sub, vmath.vector4(0.84, 0.96, 1.0, 0.96))
+    gui.set_parent(self.leg_ind_sub, self.leg_ind_bg)
+    do
+        local sz = 128
+        local half = (sz - 1) * 0.5
+        local px = {}
+        local idx = 1
+        local function inside_sub(nx, ny)
+            -- nx: [-1,1] port/starboard, ny: [-1,1] stern(-1) to bow(+1)
+            local ax = math.abs(nx)
+            -- Main hull (rounded bow, parallel midbody, tapered stern)
+            local hull_w = 0.0
+            if ny >= 0.42 and ny <= 0.84 then
+                local t = (ny - 0.42) / 0.42
+                hull_w = 0.16 * math.sqrt(math.max(0.0, 1.0 - t * t))
+            elseif ny >= -0.35 and ny < 0.42 then
+                hull_w = 0.16
+            elseif ny >= -0.82 and ny < -0.35 then
+                local t = (-0.35 - ny) / 0.47
+                hull_w = 0.16 * (1.0 - 0.72 * t)
+            end
+            if ax <= hull_w then return true end
+            -- Bow/fairwater dive planes
+            if ny >= 0.24 and ny <= 0.38 and ax <= 0.44 then return true end
+            -- Stern planes
+            if ny >= -0.76 and ny <= -0.60 and ax <= 0.38 then return true end
+            return false
+        end
+        local function sample_sub(nx, ny)
+            if not inside_sub(nx, ny) then
+                return 0, 0, 0, 0
+            end
+            local edge = (not inside_sub(nx - 0.04, ny))
+                or (not inside_sub(nx + 0.04, ny))
+                or (not inside_sub(nx, ny - 0.04))
+                or (not inside_sub(nx, ny + 0.04))
+            local on_sail = (math.abs(nx) <= 0.075 and ny >= 0.14 and ny <= 0.34)
+            local sail_edge = on_sail and (math.abs(nx) >= 0.048 or ny <= 0.168 or ny >= 0.312)
+            if edge or sail_edge then
+                return 220, 248, 255, 255
+            end
+            return 24, 58, 78, 185
+        end
+        local sub_offsets = { -0.25, 0.25 }
+        for y = 0, sz - 1 do
+            for x = 0, sz - 1 do
+                local sr, sg, sb, sa = 0, 0, 0, 0
+                for _, oy in ipairs(sub_offsets) do
+                    local ny = 1.0 - ((y + oy) / half)
+                    for _, ox in ipairs(sub_offsets) do
+                        local nx = ((x + ox) / half) - 1.0
+                        local r, g, b, a = sample_sub(nx, ny)
+                        sr = sr + r * a
+                        sg = sg + g * a
+                        sb = sb + b * a
+                        sa = sa + a
+                    end
+                end
+                if sa > 0 then
+                    px[idx] = string.char(
+                        math.floor(sr / sa + 0.5),
+                        math.floor(sg / sa + 0.5),
+                        math.floor(sb / sa + 0.5),
+                        math.floor(sa * 0.25 + 0.5)
+                    )
+                else
+                    px[idx] = "\0\0\0\0"
+                end
+                idx = idx + 1
+            end
+        end
+        pcall(gui.new_texture, "leg_sub_tex", sz, sz, "rgba", table.concat(px), false)
+        pcall(gui.set_texture, self.leg_ind_sub, "leg_sub_tex")
+    end
+    -- Focused contact bearing marker on outer ring
+    self.leg_ind_contact = gui.new_box_node(vmath.vector3(0.0, 35.0, 0), vmath.vector3(7.0, 7.0, 0))
+    gui.set_color(self.leg_ind_contact, vmath.vector4(1.0, 0.84, 0.26, 1.0))
+    pcall(gui.set_texture, self.leg_ind_contact, "leg_blip_tex")
+    gui.set_parent(self.leg_ind_contact, self.leg_ind_bg)
+    gui.set_enabled(self.leg_ind_contact, false)
+    self.leg_ind_contact_arrow = gui.new_box_node(vmath.vector3(0.0, 35.0, 0), vmath.vector3(11.0, 11.0, 0))
+    gui.set_color(self.leg_ind_contact_arrow, vmath.vector4(0.32, 1.0, 0.56, 1.0))
+    gui.set_parent(self.leg_ind_contact_arrow, self.leg_ind_bg)
+    gui.set_enabled(self.leg_ind_contact_arrow, false)
+
+    -- North-Up GEO tactical compass indicator (placed to the left of the TMA indicator)
+    self.geo_ind_bg = gui.new_box_node(vmath.vector3(810.0, 90.0, 0), vmath.vector3(84.0, 84.0, 0))
+    gui.set_color(self.geo_ind_bg, vmath.vector4(1.0, 1.0, 1.0, 1.0))
+    gui.set_xanchor(self.geo_ind_bg, gui.ANCHOR_RIGHT)
+    gui.set_yanchor(self.geo_ind_bg, gui.ANCHOR_BOTTOM)
+    pcall(gui.set_texture, self.geo_ind_bg, "leg_dial_tex")
+    self.geo_ind_n = gui.new_text_node(vmath.vector3(0.0, 36.0, 0), "N")
+    gui.set_font(self.geo_ind_n, "default")
+    gui.set_scale(self.geo_ind_n, vmath.vector3(0.40, 0.40, 1.0))
+    gui.set_color(self.geo_ind_n, vmath.vector4(0.75, 0.90, 0.98, 0.85))
+    gui.set_parent(self.geo_ind_n, self.geo_ind_bg)
+    self.geo_ind_title = gui.new_text_node(vmath.vector3(0.0, 26.0, 0), "GEO")
+    gui.set_font(self.geo_ind_title, "default")
+    gui.set_scale(self.geo_ind_title, vmath.vector3(0.38, 0.38, 1.0))
+    gui.set_color(self.geo_ind_title, vmath.vector4(0.75, 0.90, 0.98, 0.90))
+    gui.set_parent(self.geo_ind_title, self.geo_ind_bg)
+    self.geo_ind_label = gui.new_text_node(vmath.vector3(0.0, -30.0, 0), "HDG 000")
+    gui.set_font(self.geo_ind_label, "default")
+    gui.set_scale(self.geo_ind_label, vmath.vector3(0.38, 0.38, 1.0))
+    gui.set_color(self.geo_ind_label, vmath.vector4(0.75, 0.90, 0.98, 0.92))
+    gui.set_parent(self.geo_ind_label, self.geo_ind_bg)
+    self.geo_ind_sub = gui.new_box_node(vmath.vector3(0.0, 0.0, 0), vmath.vector3(28.0, 28.0, 0))
+    gui.set_color(self.geo_ind_sub, vmath.vector4(0.84, 0.96, 1.0, 0.96))
+    pcall(gui.set_texture, self.geo_ind_sub, "leg_sub_tex")
+    gui.set_parent(self.geo_ind_sub, self.geo_ind_bg)
+    self.geo_ind_contact = gui.new_box_node(vmath.vector3(0.0, 35.0, 0), vmath.vector3(7.0, 7.0, 0))
+    gui.set_color(self.geo_ind_contact, vmath.vector4(1.0, 0.84, 0.26, 1.0))
+    pcall(gui.set_texture, self.geo_ind_contact, "leg_blip_tex")
+    gui.set_parent(self.geo_ind_contact, self.geo_ind_bg)
+    gui.set_enabled(self.geo_ind_contact, false)
+    self.geo_ind_contact_arrow = gui.new_box_node(vmath.vector3(0.0, 35.0, 0), vmath.vector3(11.0, 11.0, 0))
+    gui.set_color(self.geo_ind_contact_arrow, vmath.vector4(0.32, 1.0, 0.56, 1.0))
+    gui.set_parent(self.geo_ind_contact_arrow, self.geo_ind_bg)
+    gui.set_enabled(self.geo_ind_contact_arrow, false)
+    -- Top title / status header
+    self.leg_ind_title = gui.new_text_node(vmath.vector3(0.0, 30.5, 0), "LEG TURN")
+    gui.set_font(self.leg_ind_title, "default")
+    gui.set_scale(self.leg_ind_title, vmath.vector3(0.35, 0.35, 1.0))
+    gui.set_color(self.leg_ind_title, vmath.vector4(0.62, 0.84, 0.94, 0.90))
+    gui.set_parent(self.leg_ind_title, self.leg_ind_bg)
+    -- Hold-steady progress bar (fills 0 -> leg_hold_sec once past gate)
+    self.leg_ind_hold_bg = gui.new_box_node(vmath.vector3(0.0, -21.5, 0), vmath.vector3(38.0, 3.0, 0))
+    gui.set_color(self.leg_ind_hold_bg, vmath.vector4(0.08, 0.20, 0.28, 0.90))
+    gui.set_parent(self.leg_ind_hold_bg, self.leg_ind_bg)
+    gui.set_enabled(self.leg_ind_hold_bg, false)
+    self.leg_ind_hold_fill = gui.new_box_node(vmath.vector3(-19.0, 0.0, 0), vmath.vector3(0.0, 3.0, 0))
+    gui.set_pivot(self.leg_ind_hold_fill, gui.PIVOT_W)
+    gui.set_color(self.leg_ind_hold_fill, vmath.vector4(0.32, 1.0, 0.56, 0.98))
+    gui.set_parent(self.leg_ind_hold_fill, self.leg_ind_hold_bg)
+    -- Bottom actionable cue label (ASCII only for crisp bitmap font rendering)
+    self.leg_ind_label = gui.new_text_node(vmath.vector3(0.0, -29.5, 0), "CLICK TRACE")
+    gui.set_font(self.leg_ind_label, "default")
+    gui.set_scale(self.leg_ind_label, vmath.vector3(0.35, 0.35, 1.0))
+    gui.set_color(self.leg_ind_label, vmath.vector4(0.75, 0.90, 0.98, 0.92))
+    gui.set_parent(self.leg_ind_label, self.leg_ind_bg)
     local sonar_bg_node = gui.get_node("sonar_bg")
     gui.set_xanchor(sonar_bg_node, gui.ANCHOR_LEFT)
     gui.set_yanchor(sonar_bg_node, gui.ANCHOR_TOP)
@@ -467,14 +757,48 @@ function init(self)
     gui.set_parent(self.latlon_label, self.timer_bg)
 
     -- Tactical contact dot pool (shown for all objects except the focused one when holding Left Shift)
-    self.locked_target_key = nil
+    do
+        local sz = 24
+        local pixels = {}
+        for y = 0, sz - 1 do
+            for x = 0, sz - 1 do
+                local nx = (x - (sz - 1) * 0.5) / (sz * 0.5)
+                local ny = ((sz - 1) * 0.5 - y) / (sz * 0.5)
+                -- Upward-pointing tactical chevron / arrowhead (tip at top y=0, notched base at bottom)
+                local inside = false
+                if ny <= 0.85 and ny >= -0.65 then
+                    local half_w = (0.85 - ny) * 0.48
+                    if math.abs(nx) <= half_w then
+                        -- Notch cutout at the bottom center
+                        local notch_y = -0.35 - math.abs(nx) * 0.55
+                        if ny >= notch_y then
+                            inside = true
+                        end
+                    end
+                end
+                if inside then
+                    pixels[#pixels + 1] = "\255\255\255\255"
+                else
+                    pixels[#pixels + 1] = "\0\0\0\0"
+                end
+            end
+        end
+        pcall(gui.new_texture, "tactical_hdg_arrow_tex", sz, sz, "rgba", table.concat(pixels))
+        if self.leg_ind_contact_arrow then
+            pcall(gui.set_texture, self.leg_ind_contact_arrow, "tactical_hdg_arrow_tex")
+        end
+        if self.geo_ind_contact_arrow then
+            pcall(gui.set_texture, self.geo_ind_contact_arrow, "tactical_hdg_arrow_tex")
+        end
+    end
     self.tactical_dots = {}
     for i = 1, 24 do
-        local dot = gui.new_pie_node(vmath.vector3(480, 320, 0), vmath.vector3(8, 8, 0))
+        local dot = gui.new_pie_node(vmath.vector3(480, 320, 0), vmath.vector3(5, 5, 0))
         gui.set_adjust_mode(dot, gui.ADJUST_STRETCH)
         gui.set_perimeter_vertices(dot, 16)
         gui.set_color(dot, vmath.vector4(1.0, 0.25, 0.22, 0.95))
-        local lbl = gui.new_text_node(vmath.vector3(0, -18, 0), "")
+        local lbl = gui.new_text_node(vmath.vector3(0, -16, 0), "")
+        gui.set_pivot(lbl, gui.PIVOT_N)
         gui.set_font(lbl, "default")
         gui.set_scale(lbl, vmath.vector3(0.64, 0.64, 1.0))
         gui.set_color(lbl, vmath.vector4(1.0, 0.45, 0.40, 1.0))
@@ -482,10 +806,10 @@ function init(self)
         -- 4 corner-bracket lock indicators (visible when this contact is clicked/locked)
         local brackets = {}
         local b_defs = {
-            { -11,  11, 8, 2 }, { -14,  8, 2, 8 }, -- top-left
-            {  11,  11, 8, 2 }, {  14,  8, 2, 8 }, -- top-right
-            { -11, -11, 8, 2 }, { -14, -8, 2, 8 }, -- bottom-left
-            {  11, -11, 8, 2 }, {  14, -8, 2, 8 }, -- bottom-right
+            { -11,  11, 8, 1 }, { -14.5,  7.5, 1, 8 }, -- top-left
+            {  11,  11, 8, 1 }, {  14.5,  7.5, 1, 8 }, -- top-right
+            { -11, -11, 8, 1 }, { -14.5, -7.5, 1, 8 }, -- bottom-left
+            {  11, -11, 8, 1 }, {  14.5, -7.5, 1, 8 }, -- bottom-right
         }
         for j, bd in ipairs(b_defs) do
             local br = gui.new_box_node(vmath.vector3(bd[1], bd[2], 0), vmath.vector3(bd[3], bd[4], 0))
@@ -494,8 +818,12 @@ function init(self)
             gui.set_enabled(br, false)
             brackets[j] = br
         end
+        -- Invisible click hit-area matching the outer bounds of the corner brackets (30 x 23)
+        local hit = gui.new_box_node(vmath.vector3(0, 0, 0), vmath.vector3(30, 23, 0))
+        gui.set_color(hit, vmath.vector4(0, 0, 0, 0))
+        gui.set_parent(hit, dot)
         gui.set_enabled(dot, false)
-        self.tactical_dots[i] = { dot = dot, lbl = lbl, brackets = brackets, key = nil, visible = false }
+        self.tactical_dots[i] = { dot = dot, hit = hit, lbl = lbl, brackets = brackets, key = nil, visible = false }
     end
 
     -- HELP button & toggleable controls dialog
@@ -643,13 +971,24 @@ function init(self)
     end
 
     -- Clickable cyan focus beam cursor tracking the player's focused waterfall bearing
-    self.wf_focus_cursor = gui.new_box_node(vmath.vector3(0, 0, 0), vmath.vector3(12, self.wf_h, 0))
-    gui.set_color(self.wf_focus_cursor, vmath.vector4(0.18, 0.92, 1.0, 0.24))
+    self.wf_focus_cursor = gui.new_box_node(vmath.vector3(0, 0, 0), vmath.vector3(14, self.wf_h, 0))
+    gui.set_color(self.wf_focus_cursor, vmath.vector4(0.18, 0.94, 1.0, 0.30))
     gui.set_parent(self.wf_focus_cursor, self.passive_bg)
-    local focus_cap = gui.new_box_node(vmath.vector3(0, self.wf_h * 0.5 - 2, 0), vmath.vector3(14, 4, 0))
-    gui.set_color(focus_cap, vmath.vector4(0.28, 0.98, 1.0, 0.96))
-    gui.set_parent(focus_cap, self.wf_focus_cursor)
+    self.wf_focus_cap = gui.new_box_node(vmath.vector3(0, self.wf_h * 0.5 - 2, 0), vmath.vector3(18, 5, 0))
+    gui.set_color(self.wf_focus_cap, vmath.vector4(0.32, 1.0, 1.0, 1.0))
+    gui.set_parent(self.wf_focus_cap, self.wf_focus_cursor)
+    self.wf_focus_bot = gui.new_box_node(vmath.vector3(0, -self.wf_h * 0.5 + 2, 0), vmath.vector3(18, 4, 0))
+    gui.set_color(self.wf_focus_bot, vmath.vector4(0.32, 1.0, 1.0, 0.95))
+    gui.set_parent(self.wf_focus_bot, self.wf_focus_cursor)
     gui.set_enabled(self.wf_focus_cursor, false)
+    self.wf_click_flash_t = 0.0
+    self.wf_click_flash_id = nil
+    self.wf_click_label = gui.new_text_node(vmath.vector3(0, self.wf_h * 0.5 + 8, 0), "")
+    gui.set_font(self.wf_click_label, "default")
+    gui.set_scale(self.wf_click_label, vmath.vector3(0.56, 0.56, 1.0))
+    gui.set_color(self.wf_click_label, vmath.vector4(0.55, 1.0, 1.0, 0.0))
+    gui.set_parent(self.wf_click_label, self.wf_focus_cursor)
+    gui.set_enabled(self.wf_click_label, false)
 
     -- Top-edge live contact pips (up to 16 simultaneous traces)
     self.passive_blips = {}
@@ -699,7 +1038,7 @@ function update(self, dt)
             self.torp_global_cd = math.max(0.0, self.torp_global_cd - dt)
         end
         if self.torp_tubes then
-            local has_lock = (self.locked_target_key ~= nil)
+            local has_focus = (_G.focused_contact_id ~= nil)
             for i = 1, #self.torp_tubes do
                 local tb = self.torp_tubes[i]
                 if tb.reload > 0.0 then
@@ -708,19 +1047,19 @@ function update(self, dt)
                     local s = math.floor(tb.reload - m * 60.0)
                     gui.set_text(tb.txt, string.format("%d:%02d", m, s))
                     gui.set_color(tb.box, vmath.vector4(0.08, 0.12, 0.15, 0.85))
-                    gui.set_color(tb.txt, vmath.vector4(0.55, 0.65, 0.70, 0.9))
+                    gui.set_color(tb.txt, vmath.vector4(0.80, 0.88, 0.92, 1.0))
                 elseif self.torp_global_cd > 0.0 then
                     gui.set_text(tb.txt, string.format("%ds", math.ceil(self.torp_global_cd)))
                     gui.set_color(tb.box, vmath.vector4(0.28, 0.22, 0.08, 0.88))
                     gui.set_color(tb.txt, vmath.vector4(0.95, 0.80, 0.35, 0.95))
-                elseif has_lock then
+                elseif has_focus then
                     gui.set_text(tb.txt, tb.name)
                     gui.set_color(tb.box, vmath.vector4(0.68, 0.16, 0.12, 0.95))
                     gui.set_color(tb.txt, vmath.vector4(1.0, 0.95, 0.90, 1.0))
                 else
                     gui.set_text(tb.txt, tb.name)
                     gui.set_color(tb.box, vmath.vector4(0.10, 0.22, 0.28, 0.88))
-                    gui.set_color(tb.txt, vmath.vector4(0.65, 0.78, 0.82, 0.85))
+                    gui.set_color(tb.txt, vmath.vector4(0.86, 0.94, 0.98, 1.0))
                 end
             end
         end
@@ -793,14 +1132,6 @@ function update(self, dt)
     -- OR when another non-focused object emits an active ping (pulsing cyan ping-source beacon)
     local shift_held = (_G.show_outline or 0.0) > 0.5
     local debug_hud = (_G.debug_hud == true)
-    -- Auto-clear target lock if the contact disappears or its probability falls below 5%
-    if self.locked_target_key ~= nil then
-        local lc = _G.tma_contacts and _G.tma_contacts[self.locked_target_key]
-        if not lc or not lc.active or (lc.confidence or 0.0) < 0.05 then
-            self.locked_target_key = nil
-            _G.locked_target_key = nil
-        end
-    end
     local pdet = _G.ping_detected or {}
     local psrc = _G.ping_sources or {}
     local has_ping_det = (next(pdet) ~= nil)
@@ -825,24 +1156,27 @@ function update(self, dt)
         local tma = _G.tma_tracks or {}
         local function format_tma(name, key, dist_yd, is_ping_det, fallback_brg)
             local tr = tma[key]
+            local own_hdg = _G.heading_deg or 0.0
             if is_ping_det and tr then
                 local brg = math.floor((tr.bearing_deg or 0) + 0.5) % 360
+                local rel = math.floor(((brg - own_hdg) % 360.0) + 0.5) % 360
                 if tr.est_hdg and tr.est_kts then
                     -- 3+ pings: full TMA solution (range, bearing, speed, heading)
-                    return string.format("%s %d yd BRG %03d\n%d kts HDG %03d",
-                        name, math.floor(dist_yd + 0.5), brg, math.floor(tr.est_kts + 0.5), math.floor(tr.est_hdg + 0.5) % 360)
+                    return string.format("%s %d yd BRG %03d REL %03d\n%d kts HDG %03d",
+                        name, math.floor(dist_yd + 0.5), brg, rel, math.floor(tr.est_kts + 0.5), math.floor(tr.est_hdg + 0.5) % 360)
                 elseif tr.est_kts then
                     -- 2 pings: track started (range, bearing, estimated speed)
-                    return string.format("%s %d yd BRG %03d\n~%d kts",
-                        name, math.floor(dist_yd + 0.5), brg, math.floor(tr.est_kts + 0.5))
+                    return string.format("%s %d yd BRG %03d REL %03d\n~%d kts",
+                        name, math.floor(dist_yd + 0.5), brg, rel, math.floor(tr.est_kts + 0.5))
                 else
                     -- 1 ping: range & bearing only
-                    return string.format("%s %d yd BRG %03d", name, math.floor(dist_yd + 0.5), brg)
+                    return string.format("%s %d yd BRG %03d REL %03d", name, math.floor(dist_yd + 0.5), brg, rel)
                 end
             end
             if fallback_brg then
                 local brg = math.floor(fallback_brg + 0.5) % 360
-                return string.format("%s %d yd BRG %03d", name, math.floor(dist_yd + 0.5), brg)
+                local rel = math.floor(((brg - own_hdg) % 360.0) + 0.5) % 360
+                return string.format("%s %d yd BRG %03d REL %03d", name, math.floor(dist_yd + 0.5), brg, rel)
             end
             return string.format("%s %d yd", name, math.floor(dist_yd + 0.5))
         end
@@ -1135,28 +1469,32 @@ function update(self, dt)
                 gui.set_scale(td.dot, vmath.vector3(s, s, 1.0))
                 gui.set_scale(td.lbl, vmath.vector3(0.64 / s, 0.64 / s, 1.0))
                 gui.set_position(td.lbl, vmath.vector3(0, -18.0 / s, 0))
-                local is_locked = (self.locked_target_key ~= nil) and (it.key == self.locked_target_key or it.key == "src_" .. tostring(self.locked_target_key))
-                local show_brackets = is_locked or (it.is_look == true)
+                local focused_id = _G.focused_contact_id
+                local is_focused = (focused_id ~= nil) and (it.key == focused_id or it.key == "src_" .. tostring(focused_id))
+                local show_brackets = is_focused or (it.is_look == true)
                 td.key = it.key
                 td.visible = true
                 td.is_friendly = (it.is_friendly == true)
                 gui.set_color(td.dot, it.col)
-                gui.set_color(td.lbl, is_locked and vmath.vector4(1.0, 0.90, 0.28, 1.0) or it.col)
+                gui.set_color(td.lbl, is_focused and vmath.vector4(1.0, 0.90, 0.28, 1.0) or it.col)
                 local txt
+                local own_hdg_deg = _G.heading_deg or 0.0
                 if it.stage == "solution" and not it.ping then
                     local brg = math.floor((it.bearing_deg or 0.0) + 0.5) % 360
+                    local rel = math.floor(((brg - own_hdg_deg) % 360.0) + 0.5) % 360
                     local dep_ft = math.max(0, math.floor(math.abs(it.y or 0.0) + 0.5))
-                    txt = string.format("%s %d yd BRG %03d\n%d kts HDG %03d DEP %dft",
-                        it.name, math.floor(dist_yd + 0.5), brg, math.floor((it.est_spd_kts or 0.0) + 0.5), math.floor((it.est_hdg_deg or 0.0) + 0.5) % 360, dep_ft)
+                    txt = string.format("%s %d yd BRG %03d REL %03d\n%d kts HDG %03d DEP %dft",
+                        it.name, math.floor(dist_yd + 0.5), brg, rel, math.floor((it.est_spd_kts or 0.0) + 0.5), math.floor((it.est_hdg_deg or 0.0) + 0.5) % 360, dep_ft)
                 elseif it.is_friendly_decoy then
                     local brg = math.floor((it.bearing_deg or 0.0) + 0.5) % 360
+                    local rel = math.floor(((brg - own_hdg_deg) % 360.0) + 0.5) % 360
                     if it.remaining_sec then
                         local rem_s = math.max(0, math.floor(it.remaining_sec + 0.5))
                         local m = math.floor(rem_s / 60)
                         local s = rem_s - m * 60
-                        txt = string.format("%s %d yd BRG %03d\n%d:%02d", it.name, math.floor(dist_yd + 0.5), brg, m, s)
+                        txt = string.format("%s %d yd BRG %03d REL %03d\n%d:%02d", it.name, math.floor(dist_yd + 0.5), brg, rel, m, s)
                     else
-                        txt = string.format("%s %d yd BRG %03d", it.name, math.floor(dist_yd + 0.5), brg)
+                        txt = string.format("%s %d yd BRG %03d REL %03d", it.name, math.floor(dist_yd + 0.5), brg, rel)
                     end
                 else
                     local brg_deg = it.bearing_deg or ((-math.deg(math.atan2(it.x - fx, it.z - fz))) % 360.0)
@@ -1591,8 +1929,13 @@ function update(self, dt)
                         and vmath.vector4(1.0, 0.25, 0.20, 0.55 + 0.45 * inten)
                         or  vmath.vector4(1.0, 0.82 + 0.16 * flash, 0.24 + 0.55 * flash, 0.45 + 0.55 * inten))
                 gui.set_position(blip, vmath.vector3(bx, self.wf_h * 0.5 - 4, 0))
-                gui.set_size(blip, vmath.vector3(is_red and 8 or (is_friendly and 6 or (5 + flash * 4)), 8, 0))
-                gui.set_color(blip, col)
+                if tr.focused then
+                    gui.set_size(blip, vmath.vector3(10, 10, 0))
+                    gui.set_color(blip, vmath.vector4(0.45, 1.0, 1.0, 1.0))
+                else
+                    gui.set_size(blip, vmath.vector3(is_red and 8 or (is_friendly and 6 or (5 + flash * 4)), 8, 0))
+                    gui.set_color(blip, col)
+                end
                 gui.set_enabled(blip, true)
                 if tr.focused then focused_tr = tr end
                 if is_friendly then
@@ -1609,12 +1952,39 @@ function update(self, dt)
             end
         end
 
+        if (self.wf_click_flash_t or 0.0) > 0.0 then
+            self.wf_click_flash_t = math.max(0.0, self.wf_click_flash_t - dt)
+        end
         if focused_tr then
             local fx_pos = ((focused_tr.rel_bearing_deg or 0.0) / 180.0) * (self.passive_strip_w * 0.48)
+            local ft = (self.wf_click_flash_t or 0.0)
+            local pulse = math.min(1.0, ft / 0.9)
             gui.set_position(self.wf_focus_cursor, vmath.vector3(fx_pos, 0, 0))
+            gui.set_size(self.wf_focus_cursor, vmath.vector3(14 + pulse * 10, self.wf_h, 0))
+            gui.set_color(self.wf_focus_cursor, vmath.vector4(0.22 + pulse * 0.65, 0.95 + pulse * 0.05, 1.0, 0.30 + pulse * 0.40))
+            if self.wf_focus_cap then
+                gui.set_size(self.wf_focus_cap, vmath.vector3(18 + pulse * 10, 5, 0))
+                gui.set_color(self.wf_focus_cap, vmath.vector4(0.32 + pulse * 0.68, 1.0, 1.0, 1.0))
+            end
+            if self.wf_focus_bot then
+                gui.set_size(self.wf_focus_bot, vmath.vector3(18 + pulse * 10, 4, 0))
+                gui.set_color(self.wf_focus_bot, vmath.vector4(0.32 + pulse * 0.68, 1.0, 1.0, 0.95))
+            end
+            if self.wf_click_label then
+                if ft > 0.0 then
+                    gui.set_text(self.wf_click_label, "LOCKED")
+                    gui.set_color(self.wf_click_label, vmath.vector4(0.75, 1.0, 1.0, math.min(1.0, pulse * 1.4)))
+                    gui.set_enabled(self.wf_click_label, true)
+                else
+                    gui.set_enabled(self.wf_click_label, false)
+                end
+            end
             gui.set_enabled(self.wf_focus_cursor, true)
         else
             gui.set_enabled(self.wf_focus_cursor, false)
+            if self.wf_click_label then
+                gui.set_enabled(self.wf_click_label, false)
+            end
         end
 
         local active_tr = focused_tr or best_tr
@@ -1672,6 +2042,229 @@ function update(self, dt)
             else
                 gui.set_text(self.passive_label, "PASSIVE: CLEAR | " .. layer_tag)
                 gui.set_color(self.passive_label, vmath.vector4(0.45, 0.88, 0.68, 0.92))
+            end
+        end
+
+        -- Update Reference-Up TMA leg coach indicator (driven by focused contact TMA state)
+        if self.leg_ind_bg then
+            local show_leg = (is_sub == true)
+            gui.set_enabled(self.leg_ind_bg, show_leg)
+            if show_leg then
+                local cur_hdg = ((snap and snap.own_hdg_deg) or _G.heading_deg or 0.0) % 360.0
+                -- Update North-Up GEO compass indicator
+                if self.geo_ind_bg then
+                    gui.set_enabled(self.geo_ind_bg, true)
+                    gui.set_rotation(self.geo_ind_sub, vmath.vector3(0, 0, -cur_hdg))
+                    gui.set_text(self.geo_ind_label, string.format("HDG %03d", math.floor(cur_hdg + 0.5) % 360))
+                    if focused_tr and focused_tr.bearing_deg ~= nil then
+                        local g_rad = math.rad(focused_tr.bearing_deg)
+                        local g_pos = vmath.vector3(math.sin(g_rad) * 35.0, math.cos(g_rad) * 35.0, 0)
+                        local g_col
+                        if focused_tr.color_kind == "active" then
+                            g_col = vmath.vector4(1.0, 0.28, 0.22, 1.0)
+                        elseif focused_tr.in_baffles then
+                            g_col = vmath.vector4(1.0, 0.42, 0.22, 0.80)
+                        elseif focused_tr.stage == "solution" then
+                            g_col = vmath.vector4(0.32, 1.0, 0.56, 1.0)
+                        else
+                            g_col = vmath.vector4(1.0, 0.84, 0.26, 1.0)
+                        end
+                        if focused_tr.stage == "solution" and focused_tr.est_hdg_deg ~= nil and self.geo_ind_contact_arrow then
+                            gui.set_position(self.geo_ind_contact_arrow, g_pos)
+                            gui.set_rotation(self.geo_ind_contact_arrow, vmath.vector3(0, 0, -focused_tr.est_hdg_deg))
+                            gui.set_color(self.geo_ind_contact_arrow, g_col)
+                            gui.set_enabled(self.geo_ind_contact_arrow, true)
+                            gui.set_enabled(self.geo_ind_contact, false)
+                        else
+                            gui.set_position(self.geo_ind_contact, g_pos)
+                            gui.set_color(self.geo_ind_contact, g_col)
+                            gui.set_enabled(self.geo_ind_contact, true)
+                            if self.geo_ind_contact_arrow then
+                                gui.set_enabled(self.geo_ind_contact_arrow, false)
+                            end
+                        end
+                    else
+                        gui.set_enabled(self.geo_ind_contact, false)
+                        if self.geo_ind_contact_arrow then
+                            gui.set_enabled(self.geo_ind_contact_arrow, false)
+                        end
+                    end
+                end
+                local need_turn = (snap and snap.leg_turn_deg) or 25.0
+                local need_hold = (snap and snap.leg_hold_sec) or 4.0
+                local focus_min = (snap and snap.focus_min_snr) or 0.30
+                local turn_rate = math.abs((snap and snap.own_turn_rate_dps) or _G.turn_rate_dps or 0.0)
+                local eff_baf = (snap and snap.eff_baffle_deg) or 25.0
+
+                -- Switch rear baffle cone texture when towed array shrinks blind zone
+                local use_narrow = (eff_baf < 14.0)
+                if use_narrow ~= self.leg_ind_baffle_narrow then
+                    self.leg_ind_baffle_narrow = use_narrow
+                    pcall(gui.set_texture, self.leg_ind_baffle, use_narrow and "leg_baffle_narrow_tex" or "leg_baffle_wide_tex")
+                end
+
+                -- Reference-Up orientation: reference line fixed at 12 o'clock, ±need_turn gates fixed left/right
+                gui.set_rotation(self.leg_ind_ref_line, vmath.vector3(0, 0, 0))
+                gui.set_rotation(self.leg_ind_tick_l, vmath.vector3(0, 0, need_turn))
+                gui.set_rotation(self.leg_ind_tick_r, vmath.vector3(0, 0, -need_turn))
+
+                if focused_tr then
+                    local ref_hdg = (focused_tr.leg_ref_hdg or cur_hdg) % 360.0
+                    local delta = ((cur_hdg - ref_hdg + 540.0) % 360.0) - 180.0
+                    local abs_d = math.abs(delta)
+                    local hold_t = focused_tr.leg_hold_t or 0.0
+                    local notice_ttl = focused_tr.leg_notice_ttl or 0.0
+                    local snr = focused_tr.snr or 0.0
+                    local in_baf = (focused_tr.in_baffles == true)
+
+                    -- Rotate heading needle, submarine, and rear baffle cone relative to reference heading
+                    gui.set_rotation(self.leg_ind_hdg_line, vmath.vector3(0, 0, -delta))
+                    gui.set_rotation(self.leg_ind_sub, vmath.vector3(0, 0, -delta))
+                    gui.set_rotation(self.leg_ind_baffle, vmath.vector3(0, 0, -delta))
+
+                    -- Place focused contact bearing blip (or heading arrow when solution exists) on outer ring
+                    local c_brg = focused_tr.bearing_deg
+                    if c_brg ~= nil then
+                        local c_rel = ((c_brg - ref_hdg + 540.0) % 360.0) - 180.0
+                        local rad = math.rad(c_rel)
+                        local c_pos = vmath.vector3(math.sin(rad) * 35.0, math.cos(rad) * 35.0, 0)
+                        local c_col
+                        if focused_tr.color_kind == "active" then
+                            c_col = vmath.vector4(1.0, 0.28, 0.22, 1.0)
+                        elseif in_baf then
+                            c_col = vmath.vector4(1.0, 0.42, 0.22, 0.80)
+                        elseif focused_tr.stage == "solution" then
+                            c_col = vmath.vector4(0.32, 1.0, 0.56, 1.0)
+                        else
+                            c_col = vmath.vector4(1.0, 0.84, 0.26, 1.0)
+                        end
+                        if focused_tr.stage == "solution" and focused_tr.est_hdg_deg ~= nil and self.leg_ind_contact_arrow then
+                            local h_rel = ((focused_tr.est_hdg_deg - ref_hdg + 540.0) % 360.0) - 180.0
+                            gui.set_position(self.leg_ind_contact_arrow, c_pos)
+                            gui.set_rotation(self.leg_ind_contact_arrow, vmath.vector3(0, 0, -h_rel))
+                            gui.set_color(self.leg_ind_contact_arrow, c_col)
+                            gui.set_enabled(self.leg_ind_contact_arrow, true)
+                            gui.set_enabled(self.leg_ind_contact, false)
+                        else
+                            gui.set_position(self.leg_ind_contact, c_pos)
+                            gui.set_color(self.leg_ind_contact, c_col)
+                            gui.set_enabled(self.leg_ind_contact, true)
+                            if self.leg_ind_contact_arrow then
+                                gui.set_enabled(self.leg_ind_contact_arrow, false)
+                            end
+                        end
+                    else
+                        gui.set_enabled(self.leg_ind_contact, false)
+                        if self.leg_ind_contact_arrow then
+                            gui.set_enabled(self.leg_ind_contact_arrow, false)
+                        end
+                    end
+
+                    -- Highlight rear baffle wedge if contact entered blind zone
+                    if in_baf then
+                        gui.set_color(self.leg_ind_baffle, vmath.vector4(1.0, 0.32, 0.18, 0.85))
+                    else
+                        gui.set_color(self.leg_ind_baffle, vmath.vector4(1.0, 0.42, 0.24, 0.34))
+                    end
+
+                    -- 3-step TMA leg coach state + blocker feedback
+                    if notice_ttl > 0.0 then
+                        local gain_pct = math.floor((focused_tr.last_leg_gain or 0.24) * 100.0 + 0.5)
+                        gui.set_color(self.leg_ind_bg, vmath.vector4(0.75, 1.0, 0.82, 1.0))
+                        gui.set_text(self.leg_ind_title, "LEG LOCKED")
+                        gui.set_color(self.leg_ind_title, vmath.vector4(0.32, 1.0, 0.58, 1.0))
+                        gui.set_color(self.leg_ind_hdg_line, vmath.vector4(0.32, 1.0, 0.58, 1.0))
+                        gui.set_text(self.leg_ind_label, string.format("+%d%% PROB", gain_pct))
+                        gui.set_color(self.leg_ind_label, vmath.vector4(0.32, 1.0, 0.58, 1.0))
+                        gui.set_enabled(self.leg_ind_hold_bg, true)
+                        gui.set_size(self.leg_ind_hold_fill, vmath.vector3(38.0, 3.0, 0))
+                        gui.set_color(self.leg_ind_hold_fill, vmath.vector4(0.32, 1.0, 0.58, 1.0))
+                    elseif in_baf then
+                        gui.set_color(self.leg_ind_bg, vmath.vector4(1.0, 0.86, 0.82, 1.0))
+                        gui.set_text(self.leg_ind_title, "TMA")
+                        gui.set_color(self.leg_ind_title, vmath.vector4(1.0, 0.52, 0.30, 0.95))
+                        gui.set_color(self.leg_ind_hdg_line, vmath.vector4(1.0, 0.45, 0.25, 0.95))
+                        gui.set_text(self.leg_ind_label, "IN BAFFLES")
+                        gui.set_color(self.leg_ind_label, vmath.vector4(1.0, 0.48, 0.26, 1.0))
+                        gui.set_enabled(self.leg_ind_hold_bg, false)
+                    elseif snr < focus_min then
+                        gui.set_color(self.leg_ind_bg, vmath.vector4(0.92, 0.92, 0.92, 0.92))
+                        gui.set_text(self.leg_ind_title, "TMA")
+                        gui.set_color(self.leg_ind_title, vmath.vector4(0.85, 0.78, 0.52, 0.90))
+                        gui.set_color(self.leg_ind_hdg_line, vmath.vector4(0.82, 0.78, 0.52, 0.90))
+                        if own_spd > 16.0 then
+                            gui.set_text(self.leg_ind_label, "SLOW DOWN")
+                            gui.set_color(self.leg_ind_label, vmath.vector4(1.0, 0.50, 0.30, 0.98))
+                        elseif focused_tr.across_layer then
+                            gui.set_text(self.leg_ind_label, "ACROSS LYR")
+                            gui.set_color(self.leg_ind_label, vmath.vector4(0.34, 0.92, 1.0, 0.96))
+                        else
+                            gui.set_text(self.leg_ind_label, "LOW SNR")
+                            gui.set_color(self.leg_ind_label, vmath.vector4(1.0, 0.82, 0.34, 0.95))
+                        end
+                        gui.set_enabled(self.leg_ind_hold_bg, false)
+                    elseif abs_d >= need_turn then
+                        local frac = math.max(0.0, math.min(1.0, hold_t / math.max(0.1, need_hold)))
+                        gui.set_color(self.leg_ind_bg, vmath.vector4(1.0, 1.0, 1.0, 1.0))
+                        gui.set_text(self.leg_ind_title, "TMA")
+                        gui.set_color(self.leg_ind_title, vmath.vector4(0.38, 1.0, 0.64, 0.96))
+                        gui.set_enabled(self.leg_ind_hold_bg, true)
+                        gui.set_size(self.leg_ind_hold_fill, vmath.vector3(38.0 * frac, 3.0, 0))
+                        if turn_rate > 2.8 then
+                            gui.set_color(self.leg_ind_hdg_line, vmath.vector4(1.0, 0.84, 0.30, 0.98))
+                            gui.set_color(self.leg_ind_hold_fill, vmath.vector4(1.0, 0.84, 0.30, 0.98))
+                            gui.set_text(self.leg_ind_label, "STEADY RUD")
+                            gui.set_color(self.leg_ind_label, vmath.vector4(1.0, 0.84, 0.30, 0.98))
+                        else
+                            gui.set_color(self.leg_ind_hdg_line, vmath.vector4(0.32, 1.0, 0.56, 0.98))
+                            gui.set_color(self.leg_ind_hold_fill, vmath.vector4(0.32, 1.0, 0.56, 0.98))
+                            gui.set_text(self.leg_ind_label, string.format("HOLD %.1fs", math.max(0.0, need_hold - hold_t)))
+                            gui.set_color(self.leg_ind_label, vmath.vector4(0.32, 1.0, 0.56, 0.98))
+                        end
+                    else
+                        gui.set_color(self.leg_ind_bg, vmath.vector4(1.0, 1.0, 1.0, 1.0))
+                        gui.set_text(self.leg_ind_title, "TMA")
+                        gui.set_color(self.leg_ind_title, vmath.vector4(0.62, 0.84, 0.94, 0.90))
+                        gui.set_enabled(self.leg_ind_hold_bg, hold_t > 0.05)
+                        if hold_t > 0.05 then
+                            local frac = math.max(0.0, math.min(1.0, hold_t / math.max(0.1, need_hold)))
+                            gui.set_size(self.leg_ind_hold_fill, vmath.vector3(38.0 * frac, 3.0, 0))
+                            gui.set_color(self.leg_ind_hold_fill, vmath.vector4(1.0, 0.84, 0.30, 0.85))
+                        end
+                        if abs_d >= 2.0 then
+                            gui.set_color(self.leg_ind_hdg_line, vmath.vector4(1.0, 0.84, 0.30, 0.98))
+                            gui.set_color(self.leg_ind_label, vmath.vector4(1.0, 0.84, 0.30, 0.96))
+                        else
+                            gui.set_color(self.leg_ind_hdg_line, vmath.vector4(0.75, 0.90, 0.98, 0.90))
+                            gui.set_color(self.leg_ind_label, vmath.vector4(0.75, 0.90, 0.98, 0.92))
+                        end
+                        gui.set_text(self.leg_ind_label, string.format("TURN %d/%d",
+                            math.floor(abs_d + 0.5), math.floor(need_turn + 0.5)))
+                    end
+                    gui.set_color(self.leg_ind_tick_l, vmath.vector4(0.32, 0.95, 0.56, 0.65))
+                    gui.set_color(self.leg_ind_tick_r, vmath.vector4(0.32, 0.95, 0.56, 0.65))
+                    gui.set_color(self.leg_ind_sub, vmath.vector4(0.84, 0.96, 1.0, 0.96))
+                else
+                    -- No contact focused: dim dial and prompt player to focus a waterfall trace
+                    gui.set_color(self.leg_ind_bg, vmath.vector4(0.70, 0.78, 0.84, 0.62))
+                    gui.set_rotation(self.leg_ind_hdg_line, vmath.vector3(0, 0, 0))
+                    gui.set_rotation(self.leg_ind_sub, vmath.vector3(0, 0, 0))
+                    gui.set_rotation(self.leg_ind_baffle, vmath.vector3(0, 0, 0))
+                    gui.set_color(self.leg_ind_baffle, vmath.vector4(1.0, 0.42, 0.24, 0.20))
+                    gui.set_color(self.leg_ind_hdg_line, vmath.vector4(0.55, 0.72, 0.82, 0.55))
+                    gui.set_color(self.leg_ind_tick_l, vmath.vector4(0.32, 0.95, 0.56, 0.30))
+                    gui.set_color(self.leg_ind_tick_r, vmath.vector4(0.32, 0.95, 0.56, 0.30))
+                    gui.set_color(self.leg_ind_sub, vmath.vector4(0.75, 0.88, 0.94, 0.65))
+                    gui.set_enabled(self.leg_ind_contact, false)
+                    if self.leg_ind_contact_arrow then
+                        gui.set_enabled(self.leg_ind_contact_arrow, false)
+                    end
+                    gui.set_enabled(self.leg_ind_hold_bg, false)
+                    gui.set_text(self.leg_ind_title, "NO FOCUS")
+                    gui.set_color(self.leg_ind_title, vmath.vector4(0.55, 0.72, 0.82, 0.75))
+                    gui.set_text(self.leg_ind_label, "CLICK CONTACT")
+                    gui.set_color(self.leg_ind_label, vmath.vector4(0.62, 0.80, 0.88, 0.80))
+                end
             end
         end
     end
@@ -1799,7 +2392,9 @@ function on_input(self, action_id, action)
             if ((_G.focus_kind or "sub") == "sub") and gui.pick_node(self.passive_bg, action.x, action.y) then
                 local local_x = 0.0
                 if gui.screen_to_local then
-                    local lp = gui.screen_to_local(self.passive_bg, vmath.vector3(action.x, action.y, 0))
+                    local sx = action.screen_x or action.x
+                    local sy = action.screen_y or action.y
+                    local lp = gui.screen_to_local(self.passive_bg, vmath.vector3(sx, sy, 0))
                     local_x = lp.x
                 else
                     local cpos = gui.get_position(gui.get_node("compass_bg"))
@@ -1807,7 +2402,7 @@ function on_input(self, action_id, action)
                 end
                 local click_rel = (local_x / (self.passive_strip_w * 0.48)) * 180.0
                 local snap = _G.waterfall_snapshot
-                local best_id, best_diff = nil, 22.0
+                local best_id, best_diff = nil, 28.0
                 if snap and snap.traces then
                     for i = 1, #snap.traces do
                         local tr = snap.traces[i]
@@ -1820,7 +2415,14 @@ function on_input(self, action_id, action)
                         end
                     end
                 end
-                msg.post("/game_controller", "focus_waterfall_contact", { id = best_id })
+                if best_id and best_id ~= _G.focused_contact_id then
+                    self.wf_click_flash_t = 0.9
+                    self.wf_click_flash_id = best_id
+                elseif not best_id or best_id == _G.focused_contact_id then
+                    self.wf_click_flash_t = 0.0
+                    self.wf_click_flash_id = nil
+                end
+                msg.post("/game_controller", "focus_contact", { id = best_id })
                 return true
             end
             if gui.pick_node(self.doors_open_btn, action.x, action.y) then
@@ -1834,35 +2436,30 @@ function on_input(self, action_id, action)
             if self.test_fire_btns then
                 for t = 1, #self.test_fire_btns do
                     if gui.pick_node(self.test_fire_btns[t], action.x, action.y) then
-                        msg.post("/game_controller", "fire_player_torpedo", { target = self.locked_target_key or _G.focused_contact_id or "enemy_sub", tube = t })
+                        msg.post("/game_controller", "fire_player_torpedo", { target = _G.focused_contact_id or "enemy_sub", tube = t })
                         return true
                     end
                 end
             end
-            if self.torp_tubes and self.locked_target_key and (self.torp_global_cd or 0.0) <= 0.0 and (_G.player_torpedo_ammo or 0) > 0 then
+            if self.torp_tubes and _G.focused_contact_id and (self.torp_global_cd or 0.0) <= 0.0 and (_G.player_torpedo_ammo or 0) > 0 then
                 for i = 1, #self.torp_tubes do
                     local tb = self.torp_tubes[i]
                     if tb.reload <= 0.0 and gui.pick_node(tb.box, action.x, action.y) then
                         tb.reload = 180.0 -- 3 minute reload per launched tube
                         self.torp_global_cd = 28.0 -- 28s between launches
-                        msg.post("/game_controller", "fire_player_torpedo", { target = self.locked_target_key, tube = i })
+                        msg.post("/game_controller", "fire_player_torpedo", { target = _G.focused_contact_id, tube = i })
                         return true
                     end
                 end
             end
             for i = 1, #self.tactical_dots do
                 local td = self.tactical_dots[i]
-                if td.visible and td.key and gui.pick_node(td.dot, action.x, action.y) then
+                if td.visible and td.key and gui.pick_node(td.hit, action.x, action.y) then
                     local base_key = tostring(td.key):gsub("^src_", "")
                     if td.is_friendly or (base_key == "torpedo" and _G.active_torpedo_owner == "sub" and (_G.focus_kind or "sub") == "sub") then
                         return true
                     end
-                    if self.locked_target_key == base_key then
-                        self.locked_target_key = nil
-                    else
-                        self.locked_target_key = base_key
-                    end
-                    _G.locked_target_key = self.locked_target_key
+                    msg.post("/game_controller", "focus_contact", { id = base_key })
                     return true
                 end
             end
@@ -1967,16 +2564,18 @@ function on_input(self, action_id, action)
                         if not tube.used then
                             tube.used = true
                             gui.set_color(tube.box, vmath.vector4(0.04, 0.09, 0.14, 0.45))
-                            gui.set_color(tube.label, vmath.vector4(0.45, 0.52, 0.58, 0.55))
+                            gui.set_color(tube.label, vmath.vector4(0.75, 0.82, 0.86, 0.85))
                             msg.post("/decoy_spawner", "launch_decoy", { slot = slot })
                         end
                         return true
                     end
                 end
-                -- Clicked open water / away from dots and UI controls: clear locked target indicator
-                if self.locked_target_key ~= nil then
-                    self.locked_target_key = nil
-                    _G.locked_target_key = nil
+                if self.leg_ind_bg and gui.pick_node(self.leg_ind_bg, action.x, action.y) then
+                    return true
+                end
+                -- Clicked open water / away from contacts and UI controls: clear contact focus
+                if _G.focused_contact_id ~= nil then
+                    msg.post("/game_controller", "focus_contact", { clear = true })
                 end
             end
         elseif action.released then
@@ -2033,7 +2632,6 @@ function on_message(self, message_id, message, sender)
         self.timer_dist_nm = 0.0
         self.timer_running = true
         self.torp_global_cd = 0.0
-        self.locked_target_key = nil
         self.sub_auto_ping_accum = 0.0
         self.torpedo_ping_accum = 0.0
         if self.torp_tubes then

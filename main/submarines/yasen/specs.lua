@@ -1,6 +1,7 @@
 -- Yasen-class (Project 885) submarine specifications (1 Defold unit = 1 ft)
 local M = {
     name = "Yasen-class SSN",
+    nationality = "Russia",
 
     -- Kinematics & Propulsion
     top_speed_fps = 33.756,       -- ~20 kts in ft/s
@@ -29,9 +30,10 @@ local M = {
         active_quality_gain = 0.50,
         passive_base_gain = 0.11,
         passive_quality_gain = 0.17,
-        first_mistake_min = 0.10,           -- 10% on first passive mistake
-        first_mistake_max = 0.10,
-        subsequent_mistake_gain = 0.03,     -- gradual climb on subsequent mistakes
+        sonar_array_mult = 0.9,             -- Beginning sonar array multiplier vs constant mistake dB cost
+        first_mistake_min = 0.05,           -- 5% on first passive mistake
+        first_mistake_max = 0.05,
+        subsequent_mistake_gain = 0.015,    -- gradual climb on subsequent mistakes
         max_confidence = 0.95,
         cue_cooldown_sec = 1.5,
         proximity_range_ft = 2400.0,        -- 800 yd threshold where proximity bonus starts
@@ -42,10 +44,11 @@ local M = {
         waterfall_min_snr = 0.20,
         focus_min_snr = 0.32,
         focus_beam_gain = 1.45,
-        focus_passive_cap = 0.36,
-        focus_rate_per_sec = 0.022,
+        focus_passive_cap = 0.22,
+        focus_rate_per_sec = 0.010,
         bubble_threshold = 0.40,
         solution_threshold = 0.65,
+        class_reveal_threshold = 0.65,
         leg_turn_deg = 25.0,
         leg_hold_sec = 4.5,
         leg_gain = 0.22,

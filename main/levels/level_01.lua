@@ -5,9 +5,10 @@ local level = {
     briefing = "Locate and track the hostile Yasen-class submarine while protecting the carrier.",
     rules = {
         allow_enemy_search_ping = false, -- Testing: enemies only ping before firing a torpedo
-        enemy_first_transient_sec = { min = 20.0, max = 60.0 }, -- Quiet opening window before each enemy's first traceable mistake
-        enemy_transient_interval = { min = 12.0, max = 24.0 },
-        enemy_stealth = 0.35, -- [0..1] 0 = reckless/noisy, 1 = very stealthy
+        enable_proximity_bonus = false, -- Toggle linear proximity probability bonus on/off per level
+        enemy_first_transient_sec = { min = 55.0, max = 100.0 }, -- Quiet opening window before each enemy's first traceable mistake
+        enemy_transient_interval = { min = 65.0, max = 120.0 },
+        enemy_stealth = 0.85, -- [0..1] 0 = reckless/noisy, 1 = very stealthy
     },
 
     environment = {

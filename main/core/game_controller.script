@@ -3,6 +3,7 @@ local level_loader = require("main.levels.level_loader")
 local registry = require("main.core.registry")
 local tma = require("main.core.tma")
 local world_object = require("main.core.world_object")
+local sub_names = require("main.core.sub_names")
 
 go.property("initial_level", hash("level_01"))
 
@@ -31,18 +32,30 @@ local WEAPON_FACTORIES = {
     },
 }
 
-local function format_contact_label(eid, obj)
-    if obj and obj.name then
-        return obj.name
-    end
+local function format_contact_label(eid, obj, conf, class_reveal_threshold, signature_identified, used_names)
     if obj and obj.kind == "TORP" then
         return "TORP"
     end
-    local num = tostring(eid):match("_(%d+)$") or "1"
-    if obj and obj.faction == "hostile" then
-        return "ENEMY " .. num
+    local reveal_t = class_reveal_threshold or 0.65
+    if signature_identified or (conf or 0.0) >= 0.999 then
+        if obj and obj.name then
+            if used_names then used_names[obj.name] = true end
+            return obj.name
+        end
+        if obj and not obj.assigned_name then
+            local cspec = CLASS_SPECS[obj.class or ""]
+            local nat = (cspec and cspec.nationality) or "Russia"
+            obj.assigned_name = sub_names.pick_name(nat, used_names)
+            if used_names then used_names[obj.assigned_name] = true end
+        end
+        if obj and obj.assigned_name then
+            return "NEW: " .. obj.assigned_name
+        end
     end
-    return ((obj and obj.kind) or "SUB") .. " " .. num
+    if (conf or 0.0) >= reveal_t and obj and obj.class then
+        return string.upper(obj.class) .. " CLASS"
+    end
+    return "CONTACT"
 end
 
 local function roll_first_transient_sec(cfg)
@@ -69,6 +82,7 @@ local function load_level(self, level_module)
     local r = def.rules or {}
     _G.level_rules = {
         allow_enemy_search_ping = (r.allow_enemy_search_ping ~= false and def.allow_enemy_search_ping ~= false),
+        enable_proximity_bonus = (r.enable_proximity_bonus ~= false),
         enemy_first_transient_sec = r.enemy_first_transient_sec or { min = 20.0, max = 60.0 },
         enemy_transient_interval = r.enemy_transient_interval or { min = 18.0, max = 40.0 },
         enemy_stealth = r.enemy_stealth or 0.5,
@@ -81,6 +95,7 @@ local function load_level(self, level_module)
         local entry = registry.register(obj.id, {
             id = obj.id,
             class = obj.class,
+            name = obj.name,
             kind = (obj.class == "ford") and "SHIP" or "SUB",
             faction = obj.faction or "neutral",
             role = obj.role or "ai",
@@ -199,7 +214,9 @@ local function step_player_passive_sonar(self, player, dt)
             else
                 local tc = _G.tma_contacts[oid]
                 local is_focused = (self.focused_contact_id == oid)
-                local temp_c = tc or tma.new_contact(oid, (obj.kind == "DECOY") and "SUB" or format_contact_label(oid, obj))
+                local class_reveal_t = (sonar_specs and sonar_specs.class_reveal_threshold) or 0.65
+                self.used_sub_names = self.used_sub_names or {}
+                local temp_c = tc or tma.new_contact(oid, (obj.kind == "DECOY") and "CONTACT" or "CONTACT")
                 local snr, across_layer, in_baffles
                 if obj.kind == "DECOY" then
                     -- Hostile decoys start at 0% and linearly ramp up to 90% probability as submarines to non-deployers
@@ -223,6 +240,24 @@ local function step_player_passive_sonar(self, player, dt)
                     snr, across_layer, in_baffles = temp_c.snr, d_layer, d_baffles
                 else
                     snr, across_layer, in_baffles = tma.step_passive_contact(temp_c, observer, obj, sonar_specs, layer_ft, is_focused, dt, towed_specs)
+
+                    -- Check if player is behind target's rear baffles and within 500 yd (1,500 ft)
+                    if obj.kind == "SUB" and (temp_c.range_ft or 99999.0) <= 1500.0 then
+                        local tspecs = CLASS_SPECS[obj.class or ""]
+                        local target_baf_deg = tma.effective_baffle_half_angle(obj, tspecs and tspecs.sonar, tspecs and tspecs.towed_array)
+                        local brg_from_target = (-math.deg(math.atan2(observer.x - (obj.x or 0.0), observer.z - (obj.z or 0.0)))) % 360.0
+                        local _, behind_target_baffles = tma.baffle_factor(obj.heading_deg or 0.0, brg_from_target, target_baf_deg)
+                        if behind_target_baffles then
+                            temp_c.active = true
+                            temp_c.target_confidence = 1.0
+                            temp_c.confidence = 1.0
+                            temp_c.holding_track = true
+                            temp_c.signature_identified = true
+                            temp_c.stage = tma.get_stage(temp_c, sonar_specs)
+                        end
+                    end
+
+                    temp_c.label = format_contact_label(oid, obj, temp_c.confidence, class_reveal_t, temp_c.signature_identified, self.used_sub_names)
                 end
 
                 if temp_c.active then
@@ -253,6 +288,7 @@ local function step_player_passive_sonar(self, player, dt)
                             holding_track = temp_c.holding_track,
                             transient = temp_c.last_transient,
                             transient_flash = temp_c.transient_flash,
+                            leg_ref_hdg = temp_c.leg_ref_hdg,
                             leg_turn_deg = temp_c.leg_turn_deg or 0.0,
                             leg_hold_t = temp_c.leg_hold_t or 0.0,
                             leg_notice_ttl = temp_c.leg_notice_ttl or 0.0,
@@ -302,6 +338,11 @@ local function step_player_passive_sonar(self, player, dt)
                         holding_track = true,
                         transient = "PING",
                         transient_flash = 1.0,
+                        leg_ref_hdg = tc and tc.leg_ref_hdg or nil,
+                        leg_turn_deg = tc and tc.leg_turn_deg or 0.0,
+                        leg_hold_t = tc and tc.leg_hold_t or 0.0,
+                        leg_notice_ttl = tc and tc.leg_notice_ttl or 0.0,
+                        last_leg_gain = tc and tc.last_leg_gain or 0.0,
                         range_ft = math.sqrt(dx * dx + dz * dz),
                     }
                 end
@@ -319,6 +360,7 @@ local function step_player_passive_sonar(self, player, dt)
     local eff_baf_deg = tma.effective_baffle_half_angle(observer, sonar_specs, towed_specs)
     _G.waterfall_snapshot = {
         own_hdg_deg = observer.heading_deg,
+        own_turn_rate_dps = observer.turn_rate_dps or 0.0,
         own_depth_ft = math.abs(observer.y),
         own_speed_kts = observer.speed_kts,
         layer_depth_ft = layer_ft,
@@ -327,11 +369,14 @@ local function step_player_passive_sonar(self, player, dt)
         own_transient = observer.transient,
         focused_id = self.focused_contact_id,
         eff_baffle_deg = eff_baf_deg,
+        leg_turn_deg = (sonar_specs and sonar_specs.leg_turn_deg) or 25.0,
+        leg_hold_sec = (sonar_specs and sonar_specs.leg_hold_sec) or 4.0,
+        focus_min_snr = (sonar_specs and sonar_specs.focus_min_snr) or 0.30,
         traces = traces,
     }
 
-    -- Publish live solution quality for the locked/focused contact
-    local sol_key = _G.locked_target_key or self.focused_contact_id
+    -- Publish live solution quality for the focused contact
+    local sol_key = self.focused_contact_id
     local sol_c = sol_key and _G.tma_contacts[sol_key] or nil
     _G.player_solution_quality = sol_c and (sol_c.confidence or 0.0) or 0.0
 
@@ -475,13 +520,13 @@ function on_message(self, message_id, message, sender)
         registry.unregister(message.id)
     elseif message_id == hash("set_objective") and message.id and message.status then
         level_loader.set_objective_status(self.level_state, message.id, message.status)
-    elseif message_id == hash("focus_waterfall_contact") then
+    elseif message_id == hash("focus_contact") or message_id == hash("focus_waterfall_contact") then
         local cid = message and message.id or nil
-        if cid and cid == self.focused_contact_id then
+        if (message and message.clear) or (cid == nil) or (cid == self.focused_contact_id) then
             self.focused_contact_id = nil
         else
             self.focused_contact_id = cid
-            local tc = cid and _G.tma_contacts and _G.tma_contacts[cid]
+            local tc = _G.tma_contacts and _G.tma_contacts[cid]
             local player = registry.get("submarine")
             if tc and player then
                 tc.leg_ref_hdg = player.heading_deg or 0.0
@@ -506,7 +551,7 @@ function on_message(self, message_id, message, sender)
         if not player or player.destroyed then return end
         msg.post("/submarine", "open_tube_and_fire", {
             tube = (message and message.tube) or 1,
-            target = (message and message.target) or _G.locked_target_key or self.focused_contact_id or "enemy_sub",
+            target = (message and message.target) or self.focused_contact_id or "enemy_sub",
             weapon_class = (message and message.weapon_class) or "mk48",
         })
     elseif message_id == hash("spawn_player_weapon") then
@@ -639,8 +684,8 @@ function on_message(self, message_id, message, sender)
         _G.ping_sources = {}
         _G.ping_detected = {}
         _G.waterfall_snapshot = nil
+        self.focused_contact_id = nil
         _G.focused_contact_id = nil
-        _G.locked_target_key = nil
         _G.player_solution_quality = 0.0
         _G.active_torpedo = nil
         _G.active_torpedo_rotor = nil

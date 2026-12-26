@@ -291,6 +291,30 @@ embedded_instances {
   ""
 }
 embedded_instances {
+  id: "scene_blit"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/fx/blit.model\"\n"
+  "}\n"
+  ""
+}
+embedded_instances {
+  id: "prop_distort"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/fx/prop_distort.model\"\n"
+  "}\n"
+  "components {\n"
+  "  id: \"factory\"\n"
+  "  component: \"/main/fx/prop_distort.factory\"\n"
+  "}\n"
+  "components {\n"
+  "  id: \"script\"\n"
+  "  component: \"/main/fx/prop_distort.script\"\n"
+  "}\n"
+  ""
+}
+embedded_instances {
   id: "decoy_spawner"
   data: "components {\n"
   "  id: \"factory\"\n"

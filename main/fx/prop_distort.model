@@ -1,0 +1,6 @@
+mesh: "/main/fx/distortion_cyl.glb"
+name: "prop_distort"
+materials {
+  name: "default"
+  material: "/main/fx/prop_distort.material"
+}

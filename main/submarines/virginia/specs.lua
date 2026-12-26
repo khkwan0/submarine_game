@@ -1,6 +1,7 @@
 -- Virginia-class submarine specifications (1 Defold unit = 1 ft)
 local M = {
     name = "Virginia-class SSN",
+    nationality = "USA",
 
     -- Kinematics & Propulsion
     top_speed_fps = 33.756,       -- ~20 kts in ft/s
@@ -29,9 +30,10 @@ local M = {
         active_quality_gain = 0.55,
         passive_base_gain = 0.10,
         passive_quality_gain = 0.16,
-        first_mistake_min = 0.12,           -- 12%–18% on first passive mistake
-        first_mistake_max = 0.18,
-        subsequent_mistake_gain = 0.04,     -- ~2–3 additional mistakes to reach Stage 2 bubble (20%)
+        sonar_array_mult = 1.0,             -- Beginning sonar array multiplier vs constant mistake dB cost
+        first_mistake_min = 0.06,           -- 6%–10% on first passive mistake
+        first_mistake_max = 0.10,
+        subsequent_mistake_gain = 0.02,     -- gradual climb on subsequent mistakes
         max_confidence = 0.95,
         cue_cooldown_sec = 1.5,
         proximity_range_ft = 3000.0,        -- 1,000 yd threshold where proximity bonus starts
@@ -42,10 +44,11 @@ local M = {
         waterfall_min_snr = 0.18,
         focus_min_snr = 0.30,
         focus_beam_gain = 1.55,
-        focus_passive_cap = 0.38,
-        focus_rate_per_sec = 0.025,
+        focus_passive_cap = 0.24,
+        focus_rate_per_sec = 0.012,
         bubble_threshold = 0.35,
         solution_threshold = 0.65,
+        class_reveal_threshold = 0.65,
         leg_turn_deg = 25.0,
         leg_hold_sec = 4.0,
         leg_gain = 0.24,

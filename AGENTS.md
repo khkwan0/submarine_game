@@ -37,3 +37,6 @@ Defold 3D submarine simulation (1 Defold unit = 1 ft, sea level = `y: 0`).
 - Active pings (mutual—both player and enemy pings) set `color_kind = "active"` (red), jump straight to Stage 3, and keep the bubble red until certainty fades smoothly to `0`.
 - The 3D translucent probability bubble (`prob_bubble.material` / `prob_bubble.fp`) grows as certainty drops, follows the live target position, and uses the unified probability `%` (no separate `SOL %`).
 - Destroyed hulls (`0%`) display `HULL: DESTROYED (0%)` (not `CRUSHED`) and force speed to `0.0 kts`.
+
+## Verification
+- `luac5.1` (and `luac`) is installed at `/usr/bin/luac5.1`. Syntax-check modified Lua, `.script`, and `.gui_script` files with `luac5.1 -p <file...>`.

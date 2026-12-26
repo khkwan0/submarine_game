@@ -7,6 +7,8 @@ function init(self)
     self.lightshaft_pred = render.predicate({"lightshaft"})
     self.snow_pred = render.predicate({"snow"})
     self.bubble_pred = render.predicate({"bubble"})
+    self.blit_pred = render.predicate({"blit"})
+    self.distortion_pred = render.predicate({"distortion"})
     self.gui_pred = render.predicate({"gui"})
 
     self.clear_color = vmath.vector4(0.018, 0.095, 0.175, 1.0)
@@ -16,15 +18,51 @@ function init(self)
     self.gui_constants = render.constant_buffer()
     self.gui_constants.prob_time = vmath.vector4(0, 0, 0, 0)
     self.gui_opts = { constants = self.gui_constants }
+    self.rt_w = 0
+    self.rt_h = 0
+    self.scene_rt = nil
+end
+
+local function ensure_scene_rt(self, w, h)
+    if self.scene_rt and self.rt_w == w and self.rt_h == h then
+        return
+    end
+    if self.scene_rt then
+        render.delete_render_target(self.scene_rt)
+    end
+    local color_params = {
+        format = graphics.TEXTURE_FORMAT_RGBA,
+        width = w,
+        height = h,
+        min_filter = graphics.TEXTURE_FILTER_LINEAR,
+        mag_filter = graphics.TEXTURE_FILTER_LINEAR,
+        u_wrap = graphics.TEXTURE_WRAP_CLAMP_TO_EDGE,
+        v_wrap = graphics.TEXTURE_WRAP_CLAMP_TO_EDGE,
+    }
+    local depth_params = {
+        format = graphics.TEXTURE_FORMAT_DEPTH,
+        width = w,
+        height = h,
+    }
+    self.scene_rt = render.render_target("scene_rt", {
+        [graphics.BUFFER_TYPE_COLOR0_BIT] = color_params,
+        [graphics.BUFFER_TYPE_DEPTH_BIT] = depth_params,
+    })
+    self.rt_w = w
+    self.rt_h = h
 end
 
 function update(self)
+    local w = render.get_window_width()
+    local h = render.get_window_height()
+    if w <= 0 or h <= 0 then return end
+    ensure_scene_rt(self, w, h)
+
+    render.set_render_target(self.scene_rt)
     render.set_depth_mask(true)
     render.set_stencil_mask(0xff)
     render.clear({[graphics.BUFFER_TYPE_COLOR0_BIT] = self.clear_color, [graphics.BUFFER_TYPE_DEPTH_BIT] = 1, [graphics.BUFFER_TYPE_STENCIL_BIT] = 0})
 
-    local w = render.get_window_width()
-    local h = render.get_window_height()
     render.set_viewport(0, 0, w, h)
     render.set_view(self.view)
     render.set_projection(self.proj)
@@ -81,6 +119,46 @@ function update(self)
     -- 8. Expanding active-sonar ping wavefront sphere (additive Fresnel edge)
     render.set_blend_func(graphics.BLEND_FACTOR_ONE, graphics.BLEND_FACTOR_ONE)
     render.draw(self.ping_pred)
+
+    -- 8b. Blit offscreen scene to default framebuffer, populate scene depth, then draw cylinder refraction
+    render.set_render_target(render.RENDER_TARGET_DEFAULT)
+    render.set_viewport(0, 0, w, h)
+    render.set_depth_mask(true)
+    render.clear({[graphics.BUFFER_TYPE_DEPTH_BIT] = 1, [graphics.BUFFER_TYPE_STENCIL_BIT] = 0})
+
+    render.set_depth_mask(false)
+    render.disable_state(graphics.STATE_DEPTH_TEST)
+    render.disable_state(graphics.STATE_CULL_FACE)
+    render.disable_state(graphics.STATE_BLEND)
+    render.enable_texture(0, self.scene_rt, graphics.BUFFER_TYPE_COLOR0_BIT)
+    render.draw(self.blit_pred)
+    render.disable_texture(0)
+
+    -- Depth-only pre-pass for opaque 3D geometry so objects IN FRONT of the distortion cylinder occlude it,
+    -- while everything BEHIND the cylinder (relative to the camera) passes depth test and gets distorted.
+    render.set_color_mask(false, false, false, false)
+    render.set_depth_mask(true)
+    render.enable_state(graphics.STATE_DEPTH_TEST)
+    render.enable_state(graphics.STATE_CULL_FACE)
+    render.disable_state(graphics.STATE_BLEND)
+    render.set_view(self.view)
+    render.set_projection(self.proj)
+    if (_G.show_outline or 0.0) > 0.5 then
+        render.draw(self.model_pred)
+    else
+        render.draw(self.model_pred, self.frustum_opts)
+    end
+    render.set_color_mask(true, true, true, true)
+
+    -- Draw propeller wash refraction cylinder sampling the captured scene texture
+    render.set_depth_mask(false)
+    render.enable_state(graphics.STATE_DEPTH_TEST)
+    render.enable_state(graphics.STATE_CULL_FACE)
+    render.enable_state(graphics.STATE_BLEND)
+    render.set_blend_func(graphics.BLEND_FACTOR_SRC_ALPHA, graphics.BLEND_FACTOR_ONE_MINUS_SRC_ALPHA)
+    render.enable_texture(0, self.scene_rt, graphics.BUFFER_TYPE_COLOR0_BIT)
+    render.draw(self.distortion_pred)
+    render.disable_texture(0)
 
     -- 9. GUI
     local t = (_G.underwater_uniforms and _G.underwater_uniforms.time and _G.underwater_uniforms.time.x) or 0.0

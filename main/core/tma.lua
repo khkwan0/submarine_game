@@ -20,14 +20,19 @@ local TRANSIENT_NOISE_SPIKE = {
     PING    = 1.20,
 }
 
+-- Constant decibel cost of acoustic mistakes (scaled by each vessel's sonar_array_mult)
+local MISTAKE_FIRST_DB = 8.0
+local MISTAKE_SUBSEQUENT_DB = 2.0
+
 local DEFAULT_SONAR = {
+    sonar_array_mult = 1.0,
     active_base_gain = 0.20,
     active_quality_gain = 0.55,
     passive_base_gain = 0.08,
     passive_quality_gain = 0.12,
-    first_mistake_min = 0.12,
-    first_mistake_max = 0.18,
-    subsequent_mistake_gain = 0.04,
+    first_mistake_min = 0.06,
+    first_mistake_max = 0.10,
+    subsequent_mistake_gain = 0.02,
     max_confidence = 0.95,
     cue_cooldown_sec = 1.5,
     proximity_range_ft = 3000.0,           -- 1,000 yd threshold
@@ -37,10 +42,11 @@ local DEFAULT_SONAR = {
     waterfall_min_snr = 0.18,
     focus_min_snr = 0.30,
     focus_beam_gain = 1.55,
-    focus_passive_cap = 0.38,
-    focus_rate_per_sec = 0.025,
+    focus_passive_cap = 0.24,
+    focus_rate_per_sec = 0.012,
     bubble_threshold = 0.20,
     solution_threshold = 0.65,
+    class_reveal_threshold = 0.65,
     leg_turn_deg = 25.0,
     leg_hold_sec = 4.0,
     leg_gain = 0.24,
@@ -154,7 +160,7 @@ function M.new_contact(id, label)
         color_kind = "passive",   -- "active" (red) stays red while active track persists
         last_sensor = "none",
         time_since_fix = 9999.0,
-        growth_fps = 95.0,        -- bubble expansion / decay rate while coasting (~1.6%/sec)
+        growth_fps = 210.0,       -- bubble expansion / decay rate while coasting (~3.5%/sec)
         max_uncertainty_ft = 6000.0,
         min_confidence = 0.01,
         -- Live acoustic / waterfall telemetry
@@ -202,15 +208,19 @@ end
 -- For every 40 yd (120 ft) closer: adds +1% (proximity_bonus_per_ft = 0.01 / 120.0).
 -- Beyond proximity_range_ft: returns 0.0.
 function M.proximity_bonus(range_ft, sonar_specs)
-    local s = sonar_specs or DEFAULT_SONAR
-    local max_r = s.proximity_range_ft or DEFAULT_SONAR.proximity_range_ft
-    if not range_ft or range_ft > max_r then
+    if _G.level_rules and _G.level_rules.enable_proximity_bonus == false then
         return 0.0
     end
-    local start_b = s.proximity_start_bonus or DEFAULT_SONAR.proximity_start_bonus
-    local slope = s.proximity_bonus_per_ft or DEFAULT_SONAR.proximity_bonus_per_ft
-    local closer_ft = math.max(0.0, max_r - math.max(0.0, range_ft))
-    return start_b + closer_ft * slope
+    local s = sonar_specs or DEFAULT_SONAR
+    local thresh = s.proximity_range_ft or DEFAULT_SONAR.proximity_range_ft
+    if not range_ft or range_ft > thresh then
+        return 0.0
+    end
+    local start_bonus = s.proximity_start_bonus or DEFAULT_SONAR.proximity_start_bonus
+    local per_ft = s.proximity_bonus_per_ft or DEFAULT_SONAR.proximity_bonus_per_ft
+    local max_conf = s.max_confidence or DEFAULT_SONAR.max_confidence
+    local bonus = start_bonus + math.max(0.0, thresh - range_ft) * per_ft
+    return math.min(max_conf, bonus)
 end
 
 -- Compute guaranteed minimum probability floor based on range and installed sonar quality
@@ -245,13 +255,12 @@ function M.update_fix(c, x, y, z, heading_rad, speed_fps, sensor_kind, quality, 
                      + (s.active_base_gain or DEFAULT_SONAR.active_base_gain)
             c.color_kind = "active"
         elseif sensor_kind == "passive" then
-            -- First passive mistake rolls between [first_mistake_min, first_mistake_max] per vessel sonar specs
+            -- Constant dB mistake cost scaled by the observing vessel's sonar array multiplier
+            local mult = s.sonar_array_mult or DEFAULT_SONAR.sonar_array_mult or 1.0
             if prev_conf <= 0.0 and (c.target_confidence or 0.0) <= 0.0 then
-                local lo = s.first_mistake_min or DEFAULT_SONAR.first_mistake_min
-                local hi = s.first_mistake_max or DEFAULT_SONAR.first_mistake_max
-                cue_conf = lo + math.random() * math.max(0.0, hi - lo)
+                cue_conf = (MISTAKE_FIRST_DB * mult) / 100.0
             else
-                cue_conf = s.subsequent_mistake_gain or DEFAULT_SONAR.subsequent_mistake_gain
+                cue_conf = (MISTAKE_SUBSEQUENT_DB * mult) / 100.0
             end
         else
             cue_conf = math.max(0.10, math.min(0.60, (1.0 - (new_u / c.max_uncertainty_ft)) * 0.65))
@@ -378,7 +387,7 @@ function M.step_passive_contact(c, observer, target, sonar_specs, layer_depth_ft
             c.active_mistake_kind = nil
             c.mistake_clear_t = 0.0
             c.transient_flash = 0.0
-            if c.last_transient == "WINCH" and (c.target_confidence or 0.0) <= 0.05 and (c.min_floor or 0.0) <= 0.0 then
+            if c.last_transient == "WINCH" and not is_focused and (c.target_confidence or 0.0) <= 0.05 and (c.min_floor or 0.0) <= 0.0 then
                 c.target_confidence = 0.0
                 c.confidence = 0.0
                 c.active = false
@@ -396,7 +405,7 @@ function M.step_passive_contact(c, observer, target, sonar_specs, layer_depth_ft
     end
 
     -- Active development: focused narrowband beam + TMA course-change leg triangulation
-    if c.active and is_focused and mistake_kind ~= "WINCH" and snr >= focus_min and not in_baffles then
+    if c.active and is_focused and snr >= focus_min and not in_baffles then
         c.bearing_deg = true_brg
         c.rel_bearing_deg = rel_brg
         c.range_ft = dist_ft

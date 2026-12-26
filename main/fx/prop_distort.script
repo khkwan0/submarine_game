@@ -1,0 +1,150 @@
+local registry = require("main.core.registry")
+local world_object = require("main.core.world_object")
+
+go.property("prop_offset_z", -184.0)
+go.property("rotor_radius", 10.0)
+go.property("min_length", 20.0)
+go.property("max_length", 82.0)
+
+local OFFSET_LOCAL = vmath.vector3()
+local PARAMS_VEC = vmath.vector4(0, 0, 1, 0)
+local MAX_DIST_SQ = 950.0 * 950.0
+
+local CLASS_PROP_OFFSETS = {
+    virginia = -184.0,
+    yasen = -138.0,
+}
+
+function init(self)
+    -- Disable the legacy self #model; we drive one pooled cylinder per active SUB via #factory
+    msg.post("#model", "disable")
+    self.instances = {}
+end
+
+local function update_sub_distort(self, id, entry, cam_pos, dt)
+    local inst = self.instances[id]
+    local destroyed = world_object.is_destroyed(id)
+    local go_url = entry.go_id or ("/" .. id)
+
+    local ok, sub_pos = pcall(go.get_world_position, go_url)
+    if not ok or not sub_pos then
+        if inst and inst.enabled then
+            msg.post(inst.model_url, "disable")
+            inst.enabled = false
+        end
+        return
+    end
+
+    local dx = sub_pos.x - cam_pos.x
+    local dy = sub_pos.y - cam_pos.y
+    local dz = sub_pos.z - cam_pos.z
+    local dist_sq = dx * dx + dy * dy + dz * dz
+
+    local spin = 0.0
+    if not destroyed then
+        if id == "submarine" then
+            spin = _G.current_spin or 0.0
+        else
+            local spd = math.abs(entry.speed_kts or 0.0)
+            spin = math.min(1.5, spd / 20.0)
+        end
+    end
+    local abs_spin = math.abs(spin)
+    local cav = (id == "submarine") and (_G.cavitation or 0.0) or 0.0
+
+    -- Scale distortion strength relative to Ahead 2/3 rotor speed (spin = 0.67 -> 1.0x reference)
+    local target_intensity = 0.0
+    if dist_sq <= MAX_DIST_SQ and (abs_spin > 0.02 or cav > 0.01) then
+        local speed_ratio = abs_spin / 0.67
+        target_intensity = math.min(1.6, speed_ratio + cav * 0.25)
+    end
+
+    if not inst then
+        if target_intensity < 0.02 then
+            return
+        end
+        local cyl_id = factory.create("#factory", sub_pos)
+        if not cyl_id then
+            return
+        end
+        inst = {
+            id = cyl_id,
+            model_url = msg.url(nil, cyl_id, "model"),
+            phase = math.random() * 6.283185,
+            intensity = 0.0,
+            enabled = true,
+        }
+        self.instances[id] = inst
+    end
+
+    local ease = 1.0 - math.exp(-4.0 * dt)
+    inst.intensity = inst.intensity + (target_intensity - inst.intensity) * ease
+
+    if inst.intensity < 0.02 or dist_sq > MAX_DIST_SQ then
+        if inst.enabled then
+            msg.post(inst.model_url, "disable")
+            inst.enabled = false
+        end
+        return
+    end
+
+    if not inst.enabled then
+        msg.post(inst.model_url, "enable")
+        inst.enabled = true
+    end
+
+    local spin_dir = (spin >= 0.0) and 1.0 or -1.0
+    inst.phase = inst.phase + dt * (2.4 + abs_spin * 7.5)
+
+    local sub_rot = go.get_world_rotation(go_url)
+    local prop_offset_z = CLASS_PROP_OFFSETS[entry.class] or self.prop_offset_z
+    OFFSET_LOCAL.x = 0.0
+    OFFSET_LOCAL.y = 0.0
+    OFFSET_LOCAL.z = -prop_offset_z
+    local world_pos = sub_pos + vmath.rotate(sub_rot, OFFSET_LOCAL)
+    go.set_position(world_pos, inst.id)
+    go.set_rotation(sub_rot, inst.id)
+
+    local length = self.min_length + (self.max_length - self.min_length) * math.min(inst.intensity, 1.4)
+
+    local cam_rel = vmath.rotate(vmath.conj(sub_rot), cam_pos - world_pos)
+    local radial_sq = cam_rel.x * cam_rel.x + cam_rel.y * cam_rel.y
+    local pad_r = self.rotor_radius + 3.0
+    if cam_rel.z > 4.0 and cam_rel.z < length + 4.0 and radial_sq < pad_r * pad_r then
+        length = math.max(6.0, cam_rel.z - 4.0)
+    end
+
+    go.set_scale(vmath.vector3(self.rotor_radius, self.rotor_radius, length), inst.id)
+
+    PARAMS_VEC.x = inst.phase
+    PARAMS_VEC.y = inst.intensity
+    PARAMS_VEC.z = spin_dir
+    PARAMS_VEC.w = abs_spin
+
+    go.set(inst.model_url, "distort_params", PARAMS_VEC)
+end
+
+function update(self, dt)
+    if _G.paused then return end
+
+    local cam_pos = go.get_world_position("/camera")
+    local all = registry.all and registry.all() or nil
+    local seen = {}
+
+    if all then
+        for id, entry in pairs(all) do
+            if entry and entry.kind == "SUB" then
+                seen[id] = true
+                update_sub_distort(self, id, entry, cam_pos, dt)
+            end
+        end
+    end
+
+    -- Disable cylinders for any submarine no longer in registry
+    for id, inst in pairs(self.instances) do
+        if not seen[id] and inst.enabled then
+            msg.post(inst.model_url, "disable")
+            inst.enabled = false
+        end
+    end
+end

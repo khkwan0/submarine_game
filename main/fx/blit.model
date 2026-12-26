@@ -1,0 +1,6 @@
+mesh: "/main/fx/bubble_quad.glb"
+name: "blit"
+materials {
+  name: "default"
+  material: "/main/fx/blit.material"
+}

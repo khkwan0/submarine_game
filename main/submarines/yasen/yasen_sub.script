@@ -154,6 +154,8 @@ function on_message(self, message_id, message, sender)
         self.active_transient = nil
         self.ping_lock_timer = 0.0
         self.ping_datum = nil
+        self.last_known_player_pos = nil
+        self.patrol_base_yaw = nil
         self.player_tma = tma.new_contact("submarine", "PLAYER")
         self.tma_leg_timer = 0.0
         self.uncertainty = 1.0
@@ -321,11 +323,13 @@ function update(self, dt)
         if self.ping_lock_timer > 0.0 then
             -- Active ping detected: steer toward pinged bearing and match depth side of layer
             self.ping_lock_timer = math.max(0.0, self.ping_lock_timer - dt)
+            self.last_known_player_pos = vmath.vector3(sub_pos.x, sub_pos.y, sub_pos.z)
             desired_yaw = true_yaw
             self.throttle = 0.95
             self.target_depth_ft = math.max(60.0, -sub_pos.y)
-        elseif p_stage == "waterfall" or p_stage == "bubble" or p_stage == "solution" then
-            -- Symmetric TMA hunting: slow down to listen quietly and run angled TMA triangulation legs!
+        elseif self.solution_quality > 0.10 then
+            -- Player tracked above 10%: keep bearing toward player & update last known location
+            self.last_known_player_pos = vmath.vector3(sub_pos.x, sub_pos.y, sub_pos.z)
             self.tma_leg_timer = (self.tma_leg_timer or 0.0) + dt
             if self.tma_leg_timer >= 14.0 then
                 self.tma_leg_timer = 0.0
@@ -345,22 +349,49 @@ function update(self, dt)
             elseif p_stage ~= "waterfall" then
                 self.target_depth_ft = math.max(60.0, -sub_pos.y)
             end
-        else
-            -- Wide search patrol across varying depths (occasionally crossing the thermocline layer)
-            self.wander_phase = self.wander_phase + dt * 0.14
-            local max_err_rad = math.rad(55.0)
-            if dist_to_sub > 22000.0 then
-                max_err_rad = math.rad(14.0)
+        elseif self.last_known_player_pos ~= nil then
+            -- Track dropped below 10%: head to last known location and do large circles around it
+            local lkp = self.last_known_player_pos
+            local dx_l = lkp.x - pos.x
+            local dz_l = lkp.z - pos.z
+            local dist_l = math.sqrt(dx_l * dx_l + dz_l * dz_l)
+            local to_lkp_yaw = math.atan2(dx_l, dz_l)
+            if dist_l > 2200.0 then
+                desired_yaw = to_lkp_yaw
+            else
+                -- Orbit in a large circle around the last known location (tangent + gentle radial pull)
+                local orbit_r = 1800.0
+                local r_err = (dist_l - orbit_r) / orbit_r
+                local tangent_yaw = to_lkp_yaw + (self.wander_sign or 1.0) * math.rad(90.0)
+                local pull = math.max(-0.8, math.min(0.8, r_err * 0.9))
+                desired_yaw = tangent_yaw - (self.wander_sign or 1.0) * pull
             end
+            self.speed_phase = self.speed_phase + dt * 0.08
+            self.depth_phase = self.depth_phase + dt * 0.05
+            self.mistake_timer = self.mistake_timer - dt
+            if self.mistake_duration > 0.0 then
+                self.mistake_duration = self.mistake_duration - dt
+                self.throttle = 1.25 -- noisy cavitation mistake burst!
+            elseif self.mistake_timer <= 0.0 then
+                self.mistake_duration = 4.0 + math.random() * 4.5
+                self.mistake_timer = (20.0 + math.random() * 20.0) * (0.6 + stealth * 0.8)
+            else
+                self.throttle = 0.48 + 0.20 * (math.sin(self.speed_phase) * 0.5 + 0.5)
+            end
+            self.target_depth_ft = 160.0 + 480.0 * (math.sin(self.depth_phase) * 0.5 + 0.5)
+        else
+            -- Player has never been tracked above 10%: blind patrol around initial heading (never home on player!)
+            if self.patrol_base_yaw == nil then
+                self.patrol_base_yaw = self.yaw
+            end
+            self.wander_phase = self.wander_phase + dt * 0.14
             local swath = math.sin(self.wander_phase) * 0.78 + math.cos(self.wander_phase * 0.41) * 0.22
-            desired_yaw = true_yaw + self.wander_sign * max_err_rad * swath
+            desired_yaw = self.patrol_base_yaw + self.wander_sign * math.rad(45.0) * swath
 
             self.speed_phase = self.speed_phase + dt * 0.08
             self.depth_phase = self.depth_phase + dt * 0.05
             self.mistake_timer = self.mistake_timer - dt
-            if dist_to_sub > 22000.0 then
-                self.throttle = 0.95
-            elseif self.mistake_duration > 0.0 then
+            if self.mistake_duration > 0.0 then
                 self.mistake_duration = self.mistake_duration - dt
                 self.throttle = 1.25 -- noisy cavitation mistake burst!
             elseif self.mistake_timer <= 0.0 then
