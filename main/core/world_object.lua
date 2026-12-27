@@ -46,6 +46,8 @@ function M.init(self, cfg)
             speed_kts = 0.0,
             cavitation = 0.0,
             transient = nil,
+            snorkeling = false,
+            degradation_level = cfg.degradation_level or 0.0,
             hull = self.hull,
             destroyed = false,
         })
@@ -101,8 +103,12 @@ function M.sync(self, state)
     if state then
         if state.heading_deg ~= nil then entry.heading_deg = state.heading_deg end
         if state.speed_kts ~= nil then entry.speed_kts = state.speed_kts end
+        if state.turn_rate_dps ~= nil then entry.turn_rate_dps = state.turn_rate_dps end
+        if state.pitch_deg ~= nil then entry.pitch_deg = state.pitch_deg end
         if state.cavitation ~= nil then entry.cavitation = state.cavitation end
         entry.transient = state.transient
+        if state.snorkeling ~= nil then entry.snorkeling = state.snorkeling end
+        if state.degradation_level ~= nil then entry.degradation_level = state.degradation_level end
         if state.posture ~= nil then entry.posture = state.posture end
         if state.player_track_prob ~= nil then entry.player_track_prob = state.player_track_prob end
         if state.hull ~= nil and not entry.destroyed then entry.hull = state.hull end

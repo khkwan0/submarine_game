@@ -1,18 +1,35 @@
+-- Active sonar ping wavefront propagation: supports both 360° Omnidirectional and
+-- bow-mounted Camera-Frustum Directional Beam pings with multi-beam digital receive.
+local registry = require("main.core.registry")
+local tma = require("main.core.tma")
+local sonar_frustum = require("main.core.sonar_frustum")
+
 -- Speed of sound in seawater: ~1,500 m/s = 4,921.26 ft/s (1 Defold unit = 1 ft)
 go.property("sound_speed", 4921.26)
-go.property("visual_speed", 650.0) -- crisp visible ring expansion to the sides of the screen
+go.property("visual_speed", 650.0) -- crisp visible wavefront expansion across the camera view
 go.property("visual_max", 2300.0)
-go.property("max_radius", 30000.0)  -- 10,000 yd acoustic detection range
+go.property("max_radius", 30000.0) -- fallback omni acoustic detection range
+
+local IDENTITY_ROT = vmath.quat()
 
 function init(self)
     self.active = false
     self.radius = 1.0
     self.vis_radius = 1.0
+    self.active_max_radius = self.max_radius
     self.age = 0.0
     self.clock = 0.0
     self.origin = vmath.vector3(0, 0, 0)
+    self.mode = "omni"
+    self.beam_rot = IDENTITY_ROT
+    self.hfov_deg = 30.0
+    self.vfov_deg = 25.0
+    self.receive_beams = 16
     self.tagged = {}
+    self.outgoing_pings = {}
+    self.pending_echoes = {}
     self.params = vmath.vector4(0, 0, 1, 0)
+    self.frustum_vec = vmath.vector4(0, 0, 16, 0)
     _G.ping_detected = _G.ping_detected or {}
     _G.tma_tracks = _G.tma_tracks or {}
     _G.hull_scans = _G.hull_scans or {}
@@ -21,14 +38,32 @@ function init(self)
 end
 
 function on_message(self, message_id, message, sender)
+    if message_id == hash("reset_state") then
+        self.active = false
+        self.outgoing_pings = {}
+        self.pending_echoes = {}
+        self.tagged = {}
+        _G.player_dir_ping_alpha = 0.0
+        msg.post("#model", "disable")
+        msg.post("#sphere_model", "disable")
+        return
+    end
     if message_id == hash("fire_ping") or message_id == hash("fire_ping_at") then
         local is_enemy_ping = (message_id == hash("fire_ping_at") and message and message.source == "enemy")
+        local is_impact = (message_id == hash("fire_ping_at") and message and message.source == "impact")
         local sp = (message and message.origin) or go.get_world_position("/submarine")
         self.origin = vmath.vector3(sp.x, sp.y, sp.z)
+        self.mode = (message and message.mode == "directional" and message.beam_rot ~= nil) and "directional" or "omni"
+        self.beam_rot = (self.mode == "directional" and message.beam_rot) or IDENTITY_ROT
+        self.hfov_deg = (message and message.hfov_deg) or 30.0
+        self.vfov_deg = (message and message.vfov_deg) or 25.0
+        self.receive_beams = (message and message.receive_beams) or 16
+        self.active_max_radius = (message and message.max_range_ft) or self.max_radius
+
         _G.ping_sources = _G.ping_sources or {}
-        if not is_enemy_ping then
+        if not is_enemy_ping and not is_impact then
             _G.ping_sources["sub"] = {
-                name = "SUB",
+                name = (self.mode == "directional") and "SUB DIR" or "SUB OMNI",
                 x = sp.x,
                 y = sp.y,
                 z = sp.z,
@@ -36,43 +71,88 @@ function on_message(self, message_id, message, sender)
                 max_ttl = 8.0,
             }
         end
+
         self.radius = 12.0
         self.vis_radius = 24.0
         self.age = 0.0
         self.active = true
         self.is_enemy_ping = is_enemy_ping
+        self.is_impact = is_impact
         self.tagged = {}
+
+        -- Track outgoing player pings independently so overlapping pings/enemy visuals never cancel in-flight echoes
+        if not is_enemy_ping and not is_impact then
+            self.outgoing_pings = self.outgoing_pings or {}
+            self.outgoing_pings[#self.outgoing_pings + 1] = {
+                origin = vmath.vector3(sp.x, sp.y, sp.z),
+                mode = self.mode,
+                beam_rot = self.beam_rot,
+                hfov_deg = self.hfov_deg,
+                vfov_deg = self.vfov_deg,
+                receive_beams = self.receive_beams,
+                max_range_ft = self.active_max_radius,
+                radius = 12.0,
+                tagged = {},
+            }
+        end
+
         go.set_position(self.origin)
-        local use_ring = (not is_enemy_ping) and ((_G.focus_kind or "sub") == "sub")
-        go.set_scale(use_ring and self.vis_radius or self.radius)
+        go.set_rotation((self.mode == "directional") and self.beam_rot or IDENTITY_ROT)
+
+        local is_sub_pov = ((_G.focus_kind or "sub") == "sub")
+        local use_ring = (self.mode == "omni") and (not is_enemy_ping) and is_sub_pov
+        local init_scale = (self.mode == "directional" and not is_enemy_ping and is_sub_pov) and self.vis_radius
+            or (use_ring and self.vis_radius or self.radius)
+        go.set_scale(init_scale)
+
         self.params.x = 1.0
         self.params.y = 0.0
-        self.params.z = use_ring and self.vis_radius or self.radius
+        self.params.z = init_scale
+        self.params.w = is_enemy_ping and 1.0 or 0.0
+
+        if self.mode == "directional" then
+            self.frustum_vec.x = math.tan(math.rad(math.max(1.0, math.min(165.0, self.hfov_deg)) * 0.5))
+            self.frustum_vec.y = math.tan(math.rad(math.max(1.0, math.min(165.0, self.vfov_deg)) * 0.5))
+            self.frustum_vec.z = math.min(32.0, math.max(1.0, self.receive_beams))
+            self.frustum_vec.w = 1.0
+        else
+            self.frustum_vec.x = 0.0
+            self.frustum_vec.y = 0.0
+            self.frustum_vec.z = 16.0
+            self.frustum_vec.w = 0.0
+        end
+
         go.set("#model", "ping_params", self.params)
         go.set("#sphere_model", "ping_params", self.params)
+        go.set("#sphere_model", "ping_frustum", self.frustum_vec)
         msg.post("#model", use_ring and "enable" or "disable")
         msg.post("#sphere_model", use_ring and "disable" or "enable")
+        if self.mode == "directional" and (not is_enemy_ping) and (not is_impact) then
+            _G.player_dir_ping_alpha = 1.0
+        end
     end
 end
 
-local function record_tma_return(self, key, target_pos)
+local function record_tma_return(self, key, origin, target_pos, hit_t, rx_beam_idx, quality, reg_entry)
+    local sample_t = hit_t or self.clock
     local track = _G.tma_tracks[key]
-    if not track or (self.clock - track.last_t) > 45.0 then
-        track = { samples = {}, count = 0, last_t = self.clock }
+    if not track or (sample_t - track.last_t) > 45.0 then
+        track = { samples = {}, count = 0, last_t = sample_t }
         _G.tma_tracks[key] = track
     end
-    track.last_t = self.clock
+    track.last_t = sample_t
     track.count = track.count + 1
-    table.insert(track.samples, { t = self.clock, x = target_pos.x, y = target_pos.y, z = target_pos.z })
+    track.rx_beam_idx = rx_beam_idx
+    table.insert(track.samples, { t = sample_t, x = target_pos.x, y = target_pos.y, z = target_pos.z })
     if #track.samples > 4 then
         table.remove(track.samples, 1)
     end
 
-    -- Bearing from submarine to contact (000 = +Z North, 090 = -X East)
-    local dx = target_pos.x - self.origin.x
-    local dz = target_pos.z - self.origin.z
+    -- Bearing from sonar origin to contact (000 = +Z North, 090 = -X East)
+    local dx = target_pos.x - origin.x
+    local dz = target_pos.z - origin.z
     track.bearing_deg = (-math.deg(math.atan2(dx, dz))) % 360.0
-    track.range_yd = vmath.length(target_pos - self.origin) / 3.0
+    track.range_yd = vmath.length(target_pos - origin) / 3.0
 
     -- 2 pings: rough speed estimate; 3+ pings: smoothed TMA speed + course/heading solution
     local n = #track.samples
@@ -95,51 +175,97 @@ local function record_tma_return(self, key, target_pos)
         track.est_kts = nil
         track.est_hdg = nil
     end
+
+    -- Also feed active return directly into the unified 3-stage TMA contact tracker
+    if reg_entry and reg_entry.id then
+        _G.tma_contacts = _G.tma_contacts or {}
+        local tc = _G.tma_contacts[reg_entry.id]
+        if not tc then
+            tc = tma.new_contact(reg_entry.id, reg_entry.name or "CONTACT")
+            _G.tma_contacts[reg_entry.id] = tc
+        end
+        local est_hdg_rad = track.est_hdg and math.rad(track.est_hdg) or nil
+        local est_spd_fps = track.est_kts and (track.est_kts * 1.68781) or nil
+        tc.active_range_known = true
+        if track.est_hdg then tc.active_course_known = true end
+        if track.est_kts then tc.active_speed_known = true end
+        tc.active_depth_known = true
+        tma.update_fix(tc, target_pos.x, target_pos.y, target_pos.z, est_hdg_rad, est_spd_fps, "active", quality or 0.85)
+        tc.bearing_deg = track.bearing_deg
+        tc.range_ft = track.range_yd * 3.0
+        tc.rx_beam_idx = rx_beam_idx
+    end
 end
 
-local function check_intersect(self, key, target_id, target_pos, cur_r, dt, half_w, half_h, half_l, sweep_duration)
-    if self.tagged[key] then return end
-    local delta_v = target_pos - self.origin
+local function check_intersect(self, pulse, key, target_id, target_pos, cur_r, dt, half_w, half_h, half_l, sweep_duration, reg_entry)
+    if pulse.tagged[key] then return end
+    local delta_v = target_pos - pulse.origin
     local d = vmath.length(delta_v)
+    if d > (pulse.max_range_ft + half_l) then return end
+
+    local rx_beam_idx = nil
+    local quality = 0.85
+    if pulse.mode == "directional" then
+        local pad_ft = math.max(half_w, half_h, half_l * 0.65)
+        local inside, _, _, _, rx_idx, q = sonar_frustum.test_frustum(
+            pulse.origin, pulse.beam_rot, pulse.hfov_deg, pulse.vfov_deg,
+            pulse.max_range_ft, target_pos, pad_ft, pulse.receive_beams
+        )
+        if not inside then
+            return
+        end
+        rx_beam_idx = rx_idx
+        quality = q
+    else
+        quality = math.max(0.45, math.min(0.95, 1.0 - 0.45 * (d / math.max(1.0, pulse.max_range_ft))))
+    end
+
     local proj_half = half_l
-    if d > 0.01 then
-        local wave_dir = delta_v / d
-        local rot = go.get_world_rotation(target_id)
-        local fwd = vmath.rotate(rot, vmath.vector3(0, 0, 1))
-        local right = vmath.rotate(rot, vmath.vector3(1, 0, 0))
-        local up = vmath.rotate(rot, vmath.vector3(0, 1, 0))
-        proj_half = math.abs(vmath.dot(wave_dir, fwd)) * half_l
-                  + math.abs(vmath.dot(wave_dir, right)) * half_w
-                  + math.abs(vmath.dot(wave_dir, up)) * half_h
+    if d > 0.01 and target_id then
+        local ok, rot = pcall(go.get_world_rotation, target_id)
+        if ok and rot then
+            local wave_dir = delta_v / d
+            local fwd = vmath.rotate(rot, vmath.vector3(0, 0, 1))
+            local right = vmath.rotate(rot, vmath.vector3(1, 0, 0))
+            local up = vmath.rotate(rot, vmath.vector3(0, 1, 0))
+            proj_half = math.abs(vmath.dot(wave_dir, fwd)) * half_l
+                      + math.abs(vmath.dot(wave_dir, right)) * half_w
+                      + math.abs(vmath.dot(wave_dir, up)) * half_h
+        end
     end
     local hit_r = math.max(0.0, d - proj_half)
-    -- Lead by 1 frame so the hull traversal ignites on the exact frame the sphere wall contacts the hull
+    -- Wavefront contacts target hull at one-way time (t = D/c); reflected echo travels back to pinger (arrives at t = 2D/c)
     if hit_r <= (cur_r + self.sound_speed * dt) then
-        self.tagged[key] = true
-        _G.ping_detected[key] = 10.0 -- show red dot for 10 seconds on intersection
-        record_tma_return(self, key, target_pos)
+        pulse.tagged[key] = true
+        self.pending_echoes = self.pending_echoes or {}
+        self.pending_echoes[#self.pending_echoes + 1] = {
+            key = key,
+            origin = pulse.origin,
+            hit_pos = vmath.vector3(target_pos.x, target_pos.y, target_pos.z),
+            hit_t = self.clock,
+            rx_beam_idx = rx_beam_idx,
+            quality = quality,
+            reg_entry = reg_entry,
+            travel_r = math.max(0.0, cur_r - hit_r),
+            max_return_r = pulse.max_range_ft * 1.5 + 600.0,
+        }
         local span = math.max(12.0, proj_half * 2.0)
         local sweep_speed = span / sweep_duration
         local start_r = hit_r + math.min(10.0, span * 0.08)
-        _G.hull_scans[key] = {
-            ox = self.origin.x,
-            oy = self.origin.y,
-            oz = self.origin.z,
+        local scan_rec = {
+            ox = pulse.origin.x,
+            oy = pulse.origin.y,
+            oz = pulse.origin.z,
             r = start_r,
             r_end = d + proj_half + 95.0,
             speed = sweep_speed,
         }
-        -- Push ping_wave immediately on this same frame (eliminates any 1-frame script execution order lag)
-        if key == "enemy" then
-            local pw = vmath.vector4(self.origin.x, self.origin.y, self.origin.z, start_r)
-            for _, url in ipairs({
-                "/enemy_sub#model", "/enemy_rotor#model", "/enemy_bow_plane#model",
-                "/enemy_shutter_port_upper#model", "/enemy_shutter_port_lower#model",
-                "/enemy_shutter_stbd_upper#model", "/enemy_shutter_stbd_lower#model",
-                "/enemy_stern_planes#model", "/enemy_rudder_top#model", "/enemy_rudder_bottom#model",
-            }) do
-                pcall(go.set, url, "ping_wave", pw)
-            end
+        _G.hull_scans[key] = scan_rec
+        if reg_entry and reg_entry.id then
+            _G.hull_scans[reg_entry.id] = scan_rec
+        end
+        if key == "enemy" or key == "enemy_sub" then
+            _G.hull_scans["enemy"] = scan_rec
         end
     end
 end
@@ -170,14 +296,63 @@ function update(self, dt)
         end
     end
 
+    -- Step returning echoes from reflected targets back to the player's submarine (two-way travel time t = 2D/c)
+    if self.pending_echoes and #self.pending_echoes > 0 then
+        local ok_sub, sub_pos = pcall(go.get_world_position, "/submarine")
+        if ok_sub and sub_pos then
+            for i = #self.pending_echoes, 1, -1 do
+                local e = self.pending_echoes[i]
+                e.travel_r = e.travel_r + self.sound_speed * dt
+                local d_back = vmath.length(sub_pos - e.hit_pos)
+                if e.travel_r >= d_back then
+                    local live = e.reg_entry and e.reg_entry.id and registry.get(e.reg_entry.id) or e.reg_entry
+                    if not live or not live.destroyed then
+                        _G.ping_detected[e.key] = 10.0
+                        if live and live.id then
+                            _G.ping_detected[live.id] = 10.0
+                        end
+                        record_tma_return(self, e.key, e.origin, e.hit_pos, e.hit_t, e.rx_beam_idx, e.quality, live)
+                    end
+                    table.remove(self.pending_echoes, i)
+                elseif e.travel_r > e.max_return_r then
+                    table.remove(self.pending_echoes, i)
+                end
+            end
+        end
+    end
+
+    -- Check true speed-of-sound outbound wavefront intersections for all in-flight player outgoing pings
+    if self.outgoing_pings and #self.outgoing_pings > 0 then
+        for i = #self.outgoing_pings, 1, -1 do
+            local p = self.outgoing_pings[i]
+            p.radius = p.radius + self.sound_speed * dt
+            for oid, obj in pairs(registry.all()) do
+                if oid ~= "submarine" and not obj.destroyed and obj.x and obj.z then
+                    local pos = vmath.vector3(obj.x, obj.y or -400.0, obj.z)
+                    local key = (oid == "enemy_sub") and "enemy" or oid
+                    if obj.kind == "SUB" or obj.kind == "SHIP" then
+                        check_intersect(self, p, key, obj.go_id, pos, p.radius, dt, 11.0, 14.0, 152.0, 0.22, obj)
+                    elseif obj.kind == "TORP" then
+                        check_intersect(self, p, key, obj.go_id, pos, p.radius, dt, 1.5, 1.5, 9.5, 0.16, obj)
+                    elseif obj.kind == "DECOY" then
+                        check_intersect(self, p, key, obj.go_id, pos, p.radius, dt, 1.0, 1.0, 5.0, 0.14, obj)
+                    end
+                end
+            end
+            if p.radius >= p.max_range_ft + 200.0 then
+                table.remove(self.outgoing_pings, i)
+            end
+        end
+    end
+
     if not self.active then return end
 
-    local prev_r = self.radius
     self.age = self.age + dt
     self.radius = self.radius + self.sound_speed * dt
     self.vis_radius = self.vis_radius + self.visual_speed * dt
 
-    local use_ring = (not self.is_enemy_ping) and ((_G.focus_kind or "sub") == "sub")
+    local is_sub_pov = ((_G.focus_kind or "sub") == "sub")
+    local use_ring = (self.mode == "omni") and (not self.is_enemy_ping) and is_sub_pov
     if use_ring then
         msg.post("#sphere_model", "disable")
         if self.vis_radius < self.visual_max then
@@ -191,33 +366,41 @@ function update(self, dt)
         else
             msg.post("#model", "disable")
         end
+    elseif self.mode == "directional" and (not self.is_enemy_ping) and is_sub_pov then
+        -- Player's own directional bow frustum wavefront: clearly visible expanding 3D frustum cap
+        msg.post("#model", "disable")
+        if self.vis_radius < self.visual_max then
+            msg.post("#sphere_model", "enable")
+            go.set_scale(self.vis_radius)
+            local norm = self.vis_radius / self.visual_max
+            self.params.x = (1.0 - norm) * (1.0 - norm * 0.35)
+            self.params.y = self.age
+            self.params.z = self.vis_radius
+            _G.player_dir_ping_alpha = self.params.x
+            go.set("#sphere_model", "ping_params", self.params)
+            go.set("#sphere_model", "ping_frustum", self.frustum_vec)
+        else
+            _G.player_dir_ping_alpha = 0.0
+            msg.post("#sphere_model", "disable")
+        end
     else
-        -- From any other object's POV: full 3D translucent sphere expanding at exact speed of sound (4,921.26 ft/s)
+        -- Enemy ping or observer POV: full-speed 3D wavefront (frustum cap or omni sphere)
         msg.post("#model", "disable")
         msg.post("#sphere_model", "enable")
         go.set_scale(self.radius)
-        local norm = self.radius / self.max_radius
-        self.params.x = (1.0 - norm) * (1.0 - norm * 0.35)
+        local norm = self.radius / math.max(1.0, self.active_max_radius)
+        self.params.x = math.max(0.0, (1.0 - norm) * (1.0 - norm * 0.35))
         self.params.y = self.age
         self.params.z = self.radius
         go.set("#sphere_model", "ping_params", self.params)
+        go.set("#sphere_model", "ping_frustum", self.frustum_vec)
     end
 
-    -- Check true speed-of-sound wavefront intersection against all non-player objects (exact oriented hull bounds)
-    if _G.enemy_sub_x then
-        check_intersect(self, "enemy", "/enemy_sub", go.get_world_position("/enemy_sub"), self.radius, dt, 11.0, 14.0, 152.0, 0.22)
-    end
-    if _G.active_torpedo then
-        check_intersect(self, "torpedo", _G.active_torpedo, go.get_world_position(_G.active_torpedo), self.radius, dt, 1.5, 1.5, 9.5, 0.16)
-    end
-    local dlist = _G.active_decoys or {}
-    for i = 1, #dlist do
-        local id = dlist[i].id
-        check_intersect(self, id, id, go.get_world_position(id), self.radius, dt, 1.0, 1.0, 5.0, 0.14)
-    end
-
-    if self.radius >= self.max_radius then
+    if self.radius >= self.active_max_radius then
         self.active = false
+        if self.mode == "directional" and not self.is_enemy_ping and not self.is_impact then
+            _G.player_dir_ping_alpha = 0.0
+        end
         msg.post("#model", "disable")
         msg.post("#sphere_model", "disable")
     end

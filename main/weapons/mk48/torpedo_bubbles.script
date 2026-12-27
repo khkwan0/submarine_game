@@ -1,60 +1,213 @@
+-- Realistic Mk 48 ADCAP Torpedo Simulation:
+--   * Full firing-solution 3D lead intercept & live mid-course wire-guided updates
+--   * Dual-spool wire physics (intentional cut, maneuver snap, seafloor/vessel snag, spool exhaustion)
+--   * Forward-facing asymmetric phased-array nose sonar cone (40° H x 20° V, 9x3 sub-beams, edge range taper)
+--   * Customizable attack profile (QUIET / CRUISE / SPRINT, PASSIVE / AUTO / ACTIVE sonar, SNAKE / CIRCLE search, depth & manual steer)
+--   * Two-way telemetry & bearing/range gate feedback back to firing sub (plus CM/decoy alert & operator veto)
 local quality = require("main.core.quality")
 local specs = require("main.weapons.mk48.specs")
 local registry = require("main.core.registry")
 local world_object = require("main.core.world_object")
+local guidance = require("main.core.torpedo_guidance")
+local tma = require("main.core.tma")
 
 go.property("max_bubbles", 90)
 go.property("prop_offset_z", -2.85)
 go.property("prop_radius", 0.22)
 go.property("spawn_rate", 65.0)
--- 65 knots at 1 Defold unit = 1 ft (1 kt = 1.68781 ft/s => 65 kts = 109.708 ft/s)
 go.property("speed", 109.708)
--- Realistic high-speed Mk 48 fuel range (12,000 yd = 36,000 ft)
-go.property("max_range_yd", 36000.0)
+go.property("max_range_yd", 38000.0)
+
+local function clamp(v, lo, hi)
+    if v < lo then return lo end
+    if v > hi then return hi end
+    return v
+end
+
+local function wrap_rad(a)
+    return math.atan2(math.sin(a), math.cos(a))
+end
+
+local function get_profile(name)
+    local profs = specs.profiles or {}
+    return profs[name] or profs.cruise or {
+        label = "CRUISE",
+        speed_kts = 42.0,
+        speed_fps = 70.89,
+        fuel_burn_mult = 0.68,
+        noise_level = 1.15,
+        cavitation = 0.55,
+    }
+end
+
+local function notify_wire_broken(self)
+    if self.wire_break_notified then return end
+    self.wire_break_notified = true
+    msg.post("/game_controller", "torpedo_wire_broken", {
+        torp_id = go.get_id(),
+        shooter_id = self.shooter_id,
+        owner = self.owner,
+        tube = self.tube,
+        status = self.wire.status,
+        reason = self.wire.break_reason,
+    })
+end
 
 function init(self)
-    self.speed = specs.speed_fps
-    self.max_range_yd = specs.max_range_ft
-    self.max_bubbles = specs.max_bubbles
-    self.prop_offset_z = specs.prop_offset_z
-    self.prop_radius = specs.prop_radius
-    self.spawn_rate = specs.spawn_rate
+    local launch = _G._pending_torpedo_launch or {}
+    _G._pending_torpedo_launch = nil
+
+    self.max_bubbles = specs.max_bubbles or 90
+    self.prop_offset_z = specs.prop_offset_z or -2.85
+    self.prop_radius = specs.prop_radius or 0.22
+    self.spawn_rate = specs.spawn_rate or 65.0
+
     self.active = {}
     self.free = {}
     self.spawn_accum = 0.0
     self.vortex_angle = 0.0
     self.elapsed = 0.0
     self.dist_traveled = 0.0
-    self.yaw = _G.torp_launch_yaw or 0.0
-    self.owner = _G.active_torpedo_owner or "enemy"
-    self.locked_target_key = _G.torpedo_locked_target or "enemy"
-    self.solution_quality = math.max(0.10, math.min(1.0, _G.torpedo_solution_quality or 0.80))
-    self.turn_elapsed = 0.0
-    self.perturbed = false
-    self.perturb_yaw_offset = 0.0
-    self.perturb_pitch_offset = 0.0
+
+    self.owner = launch.owner or _G.active_torpedo_owner or "enemy"
+    self.shooter_id = launch.shooter_id or ((self.owner == "sub") and "submarine" or "enemy_sub")
+    self.tube = launch.tube or nil
+    self.locked_target_key = launch.target_key or _G.torpedo_locked_target or nil
+    self.yaw = launch.launch_yaw or _G.torp_launch_yaw or 0.0
     self.pitch = 0.0
     self.cmd_pitch = 0.0
     self.cmd_yaw = 0.0
     self.air_vy = 0.0
-    self.air_horiz = self.speed
+    self.air_horiz = 70.0
     self.airborne = false
     self.settling = false
     self.settle_vy = 0.0
-    self.t_vec = vmath.vector4(0, 121.92, 0, 0)
+
+    -- Attack profile & fuel
+    self.speed_profile = launch.speed_profile or specs.default_speed_profile or "cruise"
+    local prof = get_profile(self.speed_profile)
+    self.speed = prof.speed_fps
+    self.target_speed = prof.speed_fps
+    self.fuel_capacity = specs.fuel_capacity_sec or 340.0
+    self.fuel_remaining = self.fuel_capacity
+
+    -- Sonar & guidance modes
+    -- sonar_mode: "passive" (quiet until manually enabled or wire cut), "auto" (quiet transit, active at enable/search), "active" (active immediately after arming)
+    self.sonar_mode = launch.sonar_mode or "auto"
+    self.guidance_mode = launch.guidance_mode or "auto" -- "auto" (fire control intercept updates) | "manual" (operator steer/waypoint)
+    self.search_pattern = launch.search_pattern or (specs.search and specs.search.default_pattern) or "snake"
+
+    -- Initial firing solution snapshot (from shooter's TMA)
+    local cur_pos = go.get_position()
+    local sol = launch.solution
+    if sol then
+        self.solution = {
+            kind = sol.kind or "datum",
+            target_id = sol.target_id,
+            label = sol.label,
+            confidence = sol.confidence or 0.0,
+            stage = sol.stage or "none",
+            x = sol.x or cur_pos.x,
+            y = sol.y or cur_pos.y,
+            z = sol.z or cur_pos.z,
+            vx = sol.vx or 0.0,
+            vy = sol.vy or 0.0,
+            vz = sol.vz or 0.0,
+            bearing_deg = sol.bearing_deg or ((-math.deg(self.yaw)) % 360.0),
+            depth_ft = sol.depth_ft or math.max(40.0, math.abs(cur_pos.y)),
+        }
+    else
+        local run_ft = 9000.0
+        self.solution = {
+            kind = "blind",
+            target_id = nil,
+            confidence = 0.0,
+            stage = "none",
+            x = cur_pos.x + math.sin(self.yaw) * run_ft,
+            y = cur_pos.y,
+            z = cur_pos.z + math.cos(self.yaw) * run_ft,
+            vx = 0.0, vy = 0.0, vz = 0.0,
+            bearing_deg = (-math.deg(self.yaw)) % 360.0,
+            depth_ft = math.max(40.0, math.abs(cur_pos.y)),
+        }
+    end
+    self.solution_quality = self.solution.confidence or 0.0
+    self.ordered_depth_ft = launch.ordered_depth_ft or self.solution.depth_ft or math.max(40.0, math.abs(cur_pos.y))
+    self.depth_override = false -- true if operator manually commanded depth
+    self.manual_waypoint = nil
+    self.manual_heading_deg = nil
+
+    -- Predicted intercept point
+    self.intercept_pos = vmath.vector3(self.solution.x, -self.ordered_depth_ft, self.solution.z)
+    self.intercept_time = 0.0
+
+    -- Wire guidance state
+    local wire_cfg = specs.wire or {}
+    local wire_on = (wire_cfg.enabled ~= false) and (launch.wire_enabled ~= false)
+    local shooter = registry.get(self.shooter_id)
+    self.wire = {
+        intact = wire_on,
+        status = wire_on and "INTACT" or "CUT",
+        break_reason = wire_on and nil or "NO WIRE",
+        paid_out_ft = 0.0,
+        remaining_ft = wire_cfg.max_length_ft or 36000.0,
+        max_length_ft = wire_cfg.max_length_ft or 36000.0,
+        straight_dist_ft = 0.0,
+        stress = 0.0,
+        just_broke = false,
+        prev_sub_x = shooter and shooter.x or cur_pos.x,
+        prev_sub_y = shooter and shooter.y or cur_pos.y,
+        prev_sub_z = shooter and shooter.z or cur_pos.z,
+    }
+    self.wire_break_notified = not wire_on
+
+    -- Onboard seeker, search & re-attack state
+    self.phase = "LAUNCHING" -- LAUNCHING | TRANSIT | SEARCHING | HOMING | RE-ATTACK
+    self.active_sonar_on = false
+    self.ping_accum = 0.0
+    self.ping_interval = (specs.sonar and specs.sonar.ping_interval_search) or 1.6
+    self.detections = {}
+    self.locked_detection = nil
+    self.cm_alert = false
+    self.ignored_ids = {} -- operator vetoed decoys/contacts (only changeable while on wire)
+    self.had_lock = false
+    self.last_lock_pos = nil
+    self.search_state = {
+        pattern = self.search_pattern,
+        phase = 0.0,
+        base_yaw = self.yaw,
+        center_x = self.intercept_pos.x,
+        center_z = self.intercept_pos.z,
+        circle_sign = (math.random() < 0.5) and 1.0 or -1.0,
+        reattack_timer = 0.0,
+        reattack_sign = (math.random() < 0.5) and 1.0 or -1.0,
+        reattack_base_yaw = self.yaw,
+        depth_ft = self.ordered_depth_ft,
+    }
+
+    self.prev_pos = vmath.vector3(cur_pos.x, cur_pos.y, cur_pos.z)
+    self.t_vec = vmath.vector4(0, 0, 0, 0)
     self.cp_vec = vmath.vector4(0, 0, 0, 0)
     self.dl_vec = vmath.vector4(1, 1.35, 0, 0)
     self.pw_vec = vmath.vector4(0, 0, 0, -9999.0)
-    _G.torpedo_ping_interval = 1.0
-    _G.torpedo_lock_name = "SEARCHING"
+    self.cone_params = vmath.vector4(0, 0, (specs.sonar and specs.sonar.sub_beams_h) or 9, 0)
     self.drive_playing = false
     self.rotor_id = nil
+    self.cone_id = nil
+    self.cone_enabled = false
     self.cleaned_up = false
+    self.fc_frozen_view = nil
 end
 
 local function cleanup_state(self)
     if self.cleaned_up then return end
     self.cleaned_up = true
+    if self.wire and self.wire.intact then
+        self.wire.intact = false
+        self.wire.status = "ENDED"
+        self.wire.break_reason = "WEAPON ENDED"
+        notify_wire_broken(self)
+    end
     if self.drive_playing then
         pcall(sound.stop, "#drive_sound")
         self.drive_playing = false
@@ -71,6 +224,7 @@ local function cleanup_state(self)
     local my_id = go.get_id()
     local torp_key = "torp_" .. tostring(my_id)
     if _G.torpedo_positions then _G.torpedo_positions[my_id] = nil end
+    if _G.torpedo_telemetry then _G.torpedo_telemetry[my_id] = nil end
     if _G.tma_contacts then _G.tma_contacts[torp_key] = nil end
     if _G.ping_sources then _G.ping_sources[torp_key] = nil end
     registry.unregister(torp_key)
@@ -98,11 +252,150 @@ local function cleanup_and_delete(self)
     go.delete(true)
 end
 
+local function handle_wire_command(self, cmd, msg_data)
+    if not self.wire or not self.wire.intact then
+        return -- Wire severed: loss of human veto!
+    end
+    if cmd == "cut_wire" then
+        self.wire.intact = false
+        self.wire.status = "CUT"
+        self.wire.break_reason = "INTENTIONAL CUT"
+        self.wire.stress = 0.0
+        notify_wire_broken(self)
+        -- If stuck in passive-only mode with no lock when wire is cut, transition to auto so autonomous seeker can finish
+        if self.sonar_mode == "passive" and not self.locked_detection then
+            self.sonar_mode = "auto"
+        end
+    elseif cmd == "set_speed" then
+        local p = msg_data.value
+        if specs.profiles and specs.profiles[p] then
+            self.speed_profile = p
+            self.target_speed = specs.profiles[p].speed_fps
+        end
+    elseif cmd == "set_sonar" then
+        local m = msg_data.value
+        if m == "passive" or m == "auto" or m == "active" then
+            self.sonar_mode = m
+        end
+    elseif cmd == "set_search" then
+        local pat = msg_data.value
+        if pat == "snake" or pat == "circle" then
+            self.search_pattern = pat
+            self.search_state.pattern = pat
+            local p = go.get_position()
+            self.search_state.center_x = self.intercept_pos and self.intercept_pos.x or p.x
+            self.search_state.center_z = self.intercept_pos and self.intercept_pos.z or p.z
+            self.search_state.base_yaw = self.yaw
+        end
+    elseif cmd == "set_depth" then
+        if msg_data.auto then
+            self.depth_override = false
+            self.ordered_depth_ft = self.solution and self.solution.depth_ft or self.ordered_depth_ft
+        elseif msg_data.delta then
+            self.depth_override = true
+            self.ordered_depth_ft = clamp((self.ordered_depth_ft or 400.0) + msg_data.delta, 30.0, 1900.0)
+        elseif msg_data.depth_ft then
+            self.depth_override = true
+            self.ordered_depth_ft = clamp(msg_data.depth_ft, 30.0, 1900.0)
+        end
+        self.search_state.depth_ft = self.ordered_depth_ft
+    elseif cmd == "steer_delta" then
+        self.guidance_mode = "manual"
+        self.manual_waypoint = nil
+        local cur_hdg = self.manual_heading_deg or ((-math.deg(self.yaw)) % 360.0)
+        self.manual_heading_deg = (cur_hdg + (msg_data.delta_deg or 0.0)) % 360.0
+        self.search_state.base_yaw = -math.rad(self.manual_heading_deg)
+        -- Operator steering breaks out of unwanted lock/reattack to steer clear
+        if self.phase == "HOMING" or self.phase == "RE-ATTACK" then
+            self.phase = "TRANSIT"
+            self.search_state.reattack_timer = 0.0
+        end
+    elseif cmd == "set_waypoint" and msg_data.x ~= nil and msg_data.z ~= nil then
+        self.guidance_mode = "manual"
+        self.manual_heading_deg = nil
+        self.manual_waypoint = vmath.vector3(msg_data.x, -(self.ordered_depth_ft or 400.0), msg_data.z)
+        self.intercept_pos = vmath.vector3(msg_data.x, -(self.ordered_depth_ft or 400.0), msg_data.z)
+        self.search_state.center_x = msg_data.x
+        self.search_state.center_z = msg_data.z
+        local p = go.get_position()
+        self.search_state.base_yaw = math.atan2(msg_data.x - p.x, msg_data.z - p.z)
+        self.phase = "TRANSIT"
+        self.search_state.reattack_timer = 0.0
+    elseif cmd == "resync_auto" then
+        self.guidance_mode = "auto"
+        self.manual_waypoint = nil
+        self.manual_heading_deg = nil
+        self.depth_override = false
+        if msg_data.target_key then
+            self.locked_target_key = msg_data.target_key
+        end
+        if self.phase == "RE-ATTACK" then
+            self.search_state.reattack_timer = 0.0
+            self.phase = "TRANSIT"
+        end
+    elseif cmd == "ignore_cm" then
+        -- Human veto: ignore all currently detected decoys / currently locked CM so torpedo re-acquires the real target!
+        local added = false
+        for i = 1, #(self.detections or {}) do
+            local d = self.detections[i]
+            if d.is_cm_suspect or d.kind == "DECOY" then
+                self.ignored_ids[d.id] = true
+                added = true
+            end
+        end
+        if not added and self.locked_detection then
+            -- If operator wants to veto current lock (e.g. locked onto friendly or wrong contact)
+            self.ignored_ids[self.locked_detection.id] = true
+        end
+        self.locked_detection = nil
+        self.had_lock = false
+        self.phase = "SEARCHING"
+        self.search_state.reattack_timer = 0.0
+        local p = go.get_position()
+        if self.intercept_pos then
+            self.search_state.base_yaw = math.atan2(self.intercept_pos.x - p.x, self.intercept_pos.z - p.z)
+        else
+            self.search_state.base_yaw = self.yaw
+        end
+    end
+end
+
 function on_message(self, message_id, message, sender)
     if message_id == hash("spawn_init") and message then
         if message.rotor then
             self.rotor_id = message.rotor
         end
+        if message.cone then
+            self.cone_id = message.cone
+            pcall(msg.post, msg.url(nil, self.cone_id, "model"), "disable")
+            self.cone_enabled = false
+        end
+    elseif message_id == hash("fc_solution_update") and message then
+        -- Live automatic fire-control update arriving over intact guidance wire
+        if self.wire and self.wire.intact and self.guidance_mode == "auto" then
+            self.solution = {
+                kind = message.kind or "datum",
+                target_id = message.target_id,
+                label = message.label,
+                confidence = message.confidence or 0.0,
+                stage = message.stage or "none",
+                x = message.x or self.solution.x,
+                y = message.y or self.solution.y,
+                z = message.z or self.solution.z,
+                vx = message.vx or 0.0,
+                vy = message.vy or 0.0,
+                vz = message.vz or 0.0,
+                bearing_deg = message.bearing_deg or self.solution.bearing_deg,
+                depth_ft = message.depth_ft or self.ordered_depth_ft,
+            }
+            self.solution_quality = self.solution.confidence or self.solution_quality
+            if not self.depth_override and message.depth_ft then
+                self.ordered_depth_ft = clamp(message.depth_ft, 30.0, 1900.0)
+                self.search_state.depth_ft = self.ordered_depth_ft
+            end
+        end
+    elseif message_id == hash("wire_command") and message and message.cmd then
+        handle_wire_command(self, message.cmd, message)
     end
 end
 
@@ -111,8 +404,9 @@ function final(self)
 end
 
 local function hits_hull(torp_pos, target_id, half_w, half_h, half_l)
-    local t_pos = go.get_world_position(target_id)
-    local t_rot = go.get_world_rotation(target_id)
+    local ok_p, t_pos = pcall(go.get_world_position, target_id)
+    local ok_r, t_rot = pcall(go.get_world_rotation, target_id)
+    if not ok_p or not ok_r or not t_pos or not t_rot then return false end
     local inv_rot = vmath.conj(t_rot)
     local lp = vmath.rotate(inv_rot, torp_pos - t_pos)
     return math.abs(lp.x) <= half_w and math.abs(lp.y) <= half_h and math.abs(lp.z) <= half_l
@@ -121,7 +415,6 @@ end
 local function detonate(self, target_id, hit_pos)
     _G.last_impact_pos = vmath.vector3(hit_pos.x, hit_pos.y, hit_pos.z)
     _G.last_impact_linger = 3.5
-    -- Broadcast a loud, unmistakable acoustic detonation transient to all sonar listeners
     _G.ping_sources = _G.ping_sources or {}
     _G.ping_sources["impact"] = {
         x = hit_pos.x,
@@ -140,14 +433,12 @@ local function detonate(self, target_id, hit_pos)
         end
     end
     msg.post("/camera", "shake", { intensity = 8.5, duration = 1.6 })
-    -- Lightweight underwater explosion bubble at hit_pos (expands and deletes itself)
     local exp_id = factory.create("#bubble_factory", hit_pos, nil, nil, 0.8)
     if exp_id then
         go.animate(exp_id, "scale", go.PLAYBACK_ONCE_FORWARD, vmath.vector3(18.0, 18.0, 18.0), go.EASING_OUTCUBIC, 0.55, 0.0, function()
             pcall(go.delete, exp_id)
         end)
     end
-    -- Only spawn surface splash when detonating near sea level
     if hit_pos.y >= -40.0 then
         msg.post("/splash_fx", "splash", {
             pos = hit_pos,
@@ -156,7 +447,7 @@ local function detonate(self, target_id, hit_pos)
             kind = "breach",
         })
     end
-    local dmg = 70.0 + math.random() * 60.0 -- 70% to 130% damage
+    local dmg = 70.0 + math.random() * 60.0
     local reg_id = target_id
     if reg_id == "enemy" then reg_id = "enemy_sub"
     elseif reg_id == "sub" then reg_id = "submarine" end
@@ -165,9 +456,7 @@ local function detonate(self, target_id, hit_pos)
 end
 
 local function acquire_bubble(self, world_pos, size)
-    if #self.active >= self.max_bubbles then
-        return nil
-    end
+    if #self.active >= self.max_bubbles then return nil end
     local b = table.remove(self.free)
     if b then
         go.set_position(world_pos, b.id)
@@ -176,9 +465,7 @@ local function acquire_bubble(self, world_pos, size)
         return b
     end
     local id = factory.create("#bubble_factory", world_pos, nil, nil, size)
-    if not id then
-        return nil
-    end
+    if not id then return nil end
     return {
         id = id,
         model_url = msg.url(nil, id, "model"),
@@ -199,221 +486,600 @@ local function release_bubble(self, idx)
     self.free[#self.free + 1] = b
 end
 
+-- Gather all physical acoustic targets in the world (submarines, surface ships, active decoys)
+-- Torpedo onboard sonar sees EVERYTHING inside its physical cone — including friendlies & decoys!
+-- (Safe-arming excludes own shooter only during the initial clear/transit close-in window.)
+local function build_seeker_candidates(self)
+    local out = {}
+    local shooter_safe = (self.dist_traveled < 1800.0)
+    for oid, obj in pairs(registry.all()) do
+        if not world_object.is_destroyed(obj) and (obj.kind == "SUB" or obj.kind == "SHIP") and obj.x and obj.z then
+            if not (shooter_safe and oid == self.shooter_id) then
+                local pos = vmath.vector3(obj.x, obj.y or -400.0, obj.z)
+                if obj.go_id then
+                    local ok, wp = pcall(go.get_world_position, obj.go_id)
+                    if ok and wp then pos = wp end
+                end
+                local spd_fps = (obj.speed_kts or 0.0) * 1.68781
+                local vx, vz = guidance.heading_to_vel(obj.heading_deg or 0.0, spd_fps)
+                local bd = tma.target_acoustic_breakdown(obj, obj.acoustics)
+                out[#out + 1] = {
+                    id = oid,
+                    kind = obj.kind,
+                    faction = obj.faction,
+                    label = obj.name or (obj.kind == "SHIP" and "SURFACE" or "SUB"),
+                    pos = pos,
+                    vel = vmath.vector3(vx, 0.0, vz),
+                    noise = bd.broadband,
+                }
+            end
+        end
+    end
+
+    local dlist = _G.active_decoys or {}
+    local dpos_map = _G.decoy_positions or {}
+    for i = 1, #dlist do
+        local de = dlist[i]
+        local dp = dpos_map[de.id]
+        if dp then
+            local dkey = "decoy_" .. tostring(de.id)
+            out[#out + 1] = {
+                id = dkey,
+                go_id = de.id,
+                decoy_idx = i,
+                kind = "DECOY",
+                faction = (de.owner == "sub") and "friendly" or "hostile",
+                label = "CM/DECOY",
+                pos = vmath.vector3(dp.x, dp.y or -400.0, dp.z),
+                vel = vmath.vector3(0.0, 0.0, 0.0),
+                noise = 1.45,
+            }
+        end
+    end
+    return out
+end
+
+local function emit_torpedo_active_ping(self, cur_pos)
+    local my_id = go.get_id()
+    local torp_key = "torp_" .. tostring(my_id)
+    local focus_kind = _G.focus_kind or "sub"
+    local is_focused_this = (focus_kind == "torpedo" and _G.active_torpedo == my_id)
+
+    -- Sound & counter-detection
+    if is_focused_this then
+        pcall(sound.play, "#ping_sound")
+    else
+        local sp = registry.get("submarine")
+        if sp and sp.x and sp.z then
+            local d_sub = math.sqrt((cur_pos.x - sp.x)^2 + (cur_pos.y - (sp.y or -400.0))^2 + (cur_pos.z - sp.z)^2)
+            local cd_rng = (specs.sonar and specs.sonar.active_counter_detect_range_ft) or 12000.0
+            if d_sub <= cd_rng and self.owner ~= "sub" then
+                pcall(sound.play, "/submarine#torp_recv_sound")
+            end
+        end
+    end
+
+    -- Broadcast hostile active torpedo ping source to player HUD (own wire torpedo already has telemetry!)
+    if self.owner ~= "sub" then
+        _G.ping_sources = _G.ping_sources or {}
+        _G.ping_sources[torp_key] = {
+            name = "TORP ACTIVE",
+            x = cur_pos.x,
+            y = cur_pos.y,
+            z = cur_pos.z,
+            ttl = math.max(1.8, (self.ping_interval or 1.0) * 1.4),
+            max_ttl = math.max(1.8, (self.ping_interval or 1.0) * 1.4),
+            quality = 0.85,
+            main_lobe = true,
+            is_intercept = true,
+        }
+    end
+
+    if is_focused_this then
+        _G.ping_origin_x = cur_pos.x
+        _G.ping_origin_y = cur_pos.y
+        _G.ping_origin_z = cur_pos.z
+        _G.ping_flash_torp = 1.0
+    end
+end
+
+local function update_cone_visual(self, cur_pos)
+    if not self.cone_id then return end
+    local my_id = go.get_id()
+    local focus_kind = _G.focus_kind or "sub"
+    local is_focused_this = (focus_kind == "torpedo" and _G.active_torpedo == my_id)
+    local armed = (self.dist_traveled >= (specs.safe_arm_dist_ft or 300.0))
+    local show = armed and (is_focused_this or (self.owner == "sub" and self.wire and self.wire.intact and (_G.show_outline or 0.0) > 0.5))
+
+    local cone_model = msg.url(nil, self.cone_id, "model")
+    if not show then
+        if self.cone_enabled then
+            self.cone_enabled = false
+            pcall(msg.post, cone_model, "disable")
+        end
+        return
+    end
+    if not self.cone_enabled then
+        self.cone_enabled = true
+        pcall(msg.post, cone_model, "enable")
+    end
+
+    local s = specs.sonar or {}
+    local hfov = s.hfov_deg or 40.0
+    local vfov = s.vfov_deg or 20.0
+    local tan_h = math.tan(math.rad(hfov * 0.5))
+    local tan_v = math.tan(math.rad(vfov * 0.5))
+    -- Compact visually crisp cone length (actual detection extends further dead-ahead)
+    local vis_len = self.active_sonar_on and 420.0 or 260.0
+    pcall(go.set_scale, vmath.vector3(vis_len * tan_h, vis_len * tan_v, vis_len), self.cone_id)
+
+    self.cone_params.x = self.active_sonar_on and 0.72 or 0.38
+    self.cone_params.y = self.elapsed
+    self.cone_params.z = s.sub_beams_h or 9
+    -- Warm amber when locked/homing or CM alert; cool cyan-teal when searching/passive
+    self.cone_params.w = (self.locked_detection ~= nil or self.cm_alert) and 1.0 or 0.0
+    pcall(go.set, cone_model, "frustum_params", self.cone_params)
+end
+
+local function publish_telemetry(self, cur_pos, prev_yaw, dt)
+    local my_id = go.get_id()
+    local prof = get_profile(self.speed_profile)
+    local hdg_deg = (-math.deg(self.yaw)) % 360.0
+    local spd_kts = self.speed / 1.68781
+    local dep_ft = math.max(0.0, -cur_pos.y)
+    local fuel_pct = clamp(self.fuel_remaining / math.max(1.0, self.fuel_capacity), 0.0, 1.0)
+    local burn_rate = math.max(0.1, prof.fuel_burn_mult or 0.68)
+    local run_time_sec = self.fuel_remaining / burn_rate
+
+    -- Lightweight telemetry for registry & existing look-at hooks
+    _G.torpedo_positions = _G.torpedo_positions or {}
+    _G.torpedo_positions[my_id] = {
+        x = cur_pos.x,
+        y = cur_pos.y,
+        z = cur_pos.z,
+        owner = self.owner,
+        shooter_id = self.shooter_id,
+        tube = self.tube,
+        class = specs.class or "mk48",
+        name = specs.name or "Mk 48 ADCAP",
+        kind = "TORP",
+        heading_deg = hdg_deg,
+        speed_kts = spd_kts,
+        cavitation = prof.cavitation or 0.55,
+    }
+
+    -- Build compact detection summary for two-way wire feedback
+    local det_list = {}
+    for i = 1, math.min(4, #(self.detections or {})) do
+        local d = self.detections[i]
+        det_list[i] = {
+            id = d.id,
+            kind = d.kind,
+            label = d.label,
+            x = d.x, y = d.y, z = d.z,
+            bearing_deg = d.bearing_deg,
+            rel_az_deg = d.rel_az_deg,
+            range_ft = d.range_ft,
+            h_beam = d.h_beam,
+            v_beam = d.v_beam,
+            det_mode = d.det_mode,
+            is_cm_suspect = d.is_cm_suspect,
+            ignored = d.ignored,
+            is_locked = d.is_locked,
+        }
+    end
+
+    local mode_badge = self.phase
+    if self.phase == "TRANSIT" and self.speed_profile == "quiet" and not self.active_sonar_on then
+        mode_badge = "QUIET"
+    elseif self.phase == "SEARCHING" and self.active_sonar_on then
+        mode_badge = "ACTIVE SRCH"
+    elseif self.phase == "HOMING" and self.cm_alert and self.locked_detection and self.locked_detection.is_cm_suspect then
+        mode_badge = "CM SEDUCED"
+    end
+
+    local live_snap = {
+        id = my_id,
+        owner = self.owner,
+        shooter_id = self.shooter_id,
+        tube = self.tube,
+        name = specs.name or "Mk 48 ADCAP",
+        x = cur_pos.x,
+        y = cur_pos.y,
+        z = cur_pos.z,
+        heading_deg = hdg_deg,
+        speed_kts = spd_kts,
+        depth_ft = dep_ft,
+        ordered_depth_ft = self.ordered_depth_ft,
+        depth_override = self.depth_override,
+        speed_profile = self.speed_profile,
+        sonar_mode = self.sonar_mode,
+        guidance_mode = self.guidance_mode,
+        search_pattern = self.search_pattern,
+        active_sonar_on = self.active_sonar_on,
+        phase = self.phase,
+        mode_badge = mode_badge,
+        fuel_pct = fuel_pct,
+        run_time_sec = run_time_sec,
+        wire_intact = self.wire.intact,
+        wire_status = self.wire.status,
+        wire_break_reason = self.wire.break_reason,
+        wire_remaining_ft = self.wire.remaining_ft,
+        wire_max_ft = self.wire.max_length_ft,
+        wire_stress = self.wire.stress,
+        intercept_x = self.intercept_pos and self.intercept_pos.x or nil,
+        intercept_y = self.intercept_pos and self.intercept_pos.y or nil,
+        intercept_z = self.intercept_pos and self.intercept_pos.z or nil,
+        manual_waypoint = self.manual_waypoint and { x = self.manual_waypoint.x, z = self.manual_waypoint.z } or nil,
+        solution_kind = self.solution and self.solution.kind or "blind",
+        target_key = self.locked_target_key,
+        cone_hfov_deg = (specs.sonar and specs.sonar.hfov_deg) or 40.0,
+        cone_vfov_deg = (specs.sonar and specs.sonar.vfov_deg) or 20.0,
+        cone_range_ft = self.active_sonar_on
+            and ((specs.sonar and specs.sonar.active_max_range_ft) or 4800.0)
+            or  ((specs.sonar and specs.sonar.passive_max_range_ft) or 3600.0),
+        detections = det_list,
+        locked_detection = self.locked_detection and {
+            id = self.locked_detection.id,
+            kind = self.locked_detection.kind,
+            label = self.locked_detection.label,
+            x = self.locked_detection.x,
+            y = self.locked_detection.y,
+            z = self.locked_detection.z,
+            bearing_deg = self.locked_detection.bearing_deg,
+            range_ft = self.locked_detection.range_ft,
+            h_beam = self.locked_detection.h_beam,
+            det_mode = self.locked_detection.det_mode,
+            is_cm_suspect = self.locked_detection.is_cm_suspect,
+        } or nil,
+        cm_alert = self.cm_alert,
+        autonomous = not self.wire.intact,
+    }
+
+    -- Freeze Fire Control view the instant the wire breaks (loss of two-way wire telemetry)
+    if self.wire.intact then
+        self.fc_frozen_view = live_snap
+    elseif self.fc_frozen_view then
+        self.fc_frozen_view.wire_intact = false
+        self.fc_frozen_view.wire_status = self.wire.status
+        self.fc_frozen_view.wire_break_reason = self.wire.break_reason
+        self.fc_frozen_view.wire_stress = 0.0
+        self.fc_frozen_view.autonomous = true
+        self.fc_frozen_view.detections = {}
+        self.fc_frozen_view.locked_detection = nil
+        -- Update estimated coasted fuel/time (no live sonar/position over wire, though own-sub passive sonar still hears it)
+        self.fc_frozen_view.est_x = cur_pos.x
+        self.fc_frozen_view.est_z = cur_pos.z
+        self.fc_frozen_view.est_hdg = hdg_deg
+    else
+        self.fc_frozen_view = live_snap
+    end
+
+    _G.torpedo_telemetry = _G.torpedo_telemetry or {}
+    _G.torpedo_telemetry[my_id] = {
+        live = live_snap,
+        fc = self.fc_frozen_view,
+    }
+
+    if _G.active_torpedo == my_id then
+        _G.torpedo_x = cur_pos.x
+        _G.torpedo_y = cur_pos.y
+        _G.torpedo_z = cur_pos.z
+        _G.torpedo_depth_m = dep_ft / 3.28084
+        _G.torpedo_speed_kts = spd_kts
+        _G.torpedo_heading_deg = hdg_deg
+        _G.torpedo_turn_rate_dps = -math.deg((self.yaw - prev_yaw) / math.max(dt, 0.001))
+        _G.torpedo_ping_interval = self.ping_interval
+        if self.locked_detection then
+            _G.torpedo_lock_name = string.format("%s (%s)", self.locked_detection.label or "TGT", self.phase)
+        else
+            _G.torpedo_lock_name = mode_badge .. (self.wire.intact and " [WIRE]" or " [AUTO]")
+        end
+    end
+end
+
 function update(self, dt)
     if not _G.paused then
         self.elapsed = self.elapsed + dt
+
+        -- Smoothly ease torpedo speed toward commanded speed profile (QUIET / CRUISE / SPRINT)
+        local prof = get_profile(self.speed_profile)
+        self.target_speed = prof.speed_fps
+        self.speed = self.speed + (self.target_speed - self.speed) * math.min(1.0, 1.8 * dt)
+
+        -- Fuel burn proportional to attack profile
+        self.fuel_remaining = self.fuel_remaining - (prof.fuel_burn_mult or 0.68) * dt
         self.dist_traveled = self.dist_traveled + self.speed * dt
-        if self.dist_traveled >= self.max_range_yd then
+        if self.fuel_remaining <= 0.0 then
             cleanup_and_delete(self)
             return
         end
 
-        local prev_yaw = self.yaw
-        local p_ord = 0.0
-        local r_ord = 0.0
-        local manual = false
-        if (_G.focus_kind or "sub") == "torpedo" and not self.airborne then
-            p_ord = _G.plane_order or 0.0
-            r_ord = _G.rudder_order or 0.0
-            if math.abs(p_ord) > 0.05 or math.abs(r_ord) > 0.05 then
-                manual = true
-            end
-        end
-
         local cur_pos = go.get_position()
+        local prev_yaw = self.yaw
 
-        -- Oriented hull collision checks against all live submarines via central registry
-        if self.dist_traveled >= 160.0 then
-            for oid, obj in pairs(registry.by_kind("SUB")) do
-                if not world_object.is_destroyed(obj) then
-                    local target_go = obj.go_id or ("/" .. oid)
-                    if target_go and hits_hull(cur_pos, target_go, 18.0, 20.0, 156.0) then
-                        detonate(self, oid, cur_pos)
-                        return
-                    end
+        -- 1. Step dual-spool wire physics (payout, maneuver snap, seafloor snag, vessel snag)
+        if self.wire and self.wire.intact then
+            local shooter = registry.get(self.shooter_id)
+            guidance.step_wire(self.wire, shooter, cur_pos, self.prev_pos, _G.level_state, registry.all(), specs.wire, dt)
+            if self.wire.just_broke then
+                notify_wire_broken(self)
+                -- Autonomous handover: if torpedo was held passive-only with no lock, let autonomous mode enable active sonar
+                if self.sonar_mode == "passive" and not self.locked_detection then
+                    self.sonar_mode = "auto"
                 end
             end
         end
+        self.prev_pos = vmath.vector3(cur_pos.x, cur_pos.y, cur_pos.z)
 
-        -- Autonomous active-sonar homing + decoy seduction after clearing 100 yd (300 ft) from launch
-        if not manual and not self.airborne and self.dist_traveled >= 300.0 then
-            local yaw_q0 = vmath.quat_rotation_y(self.yaw)
-            local fwd0 = vmath.rotate(yaw_q0, vmath.vector3(0.0, 0.0, 1.0))
-            local best_score = 0.0
-            local best_pos = nil
-            local best_dist = 99999.0
-            local best_kind = nil
-            local best_decoy_idx = nil
-
-            if self.owner == "sub" then
-                -- Player-fired torpedo: turn directly onto locked target, hold 2s, then apply perturbation
-                local lk = self.locked_target_key
-                if lk == "enemy" then lk = "enemy_sub" end
-                if lk == "sub" then lk = "submarine" end
-                local target_pos = nil
-                local target_name = "LOCKED"
-                local reg_t = lk and registry.get(lk) or nil
-                if reg_t and not world_object.is_destroyed(reg_t) then
-                    if reg_t.go_id then
-                        local ok, wp = pcall(go.get_world_position, reg_t.go_id)
-                        if ok and wp then target_pos = wp end
-                    end
-                    if not target_pos and reg_t.x then
-                        target_pos = vmath.vector3(reg_t.x, reg_t.y or -400.0, reg_t.z)
-                    end
-                    local num = tostring(lk):match("_(%d+)$") or "1"
-                    target_name = reg_t.name or ((reg_t.faction == "hostile") and ("ENEMY " .. num) or (reg_t.kind or "TARGET"))
-                elseif lk == "enemy_sub" and _G.enemy_sub_x then
-                    target_pos = go.get_world_position("/enemy_sub")
-                    target_name = "ENEMY 1"
-                elseif lk == "submarine" then
-                    target_pos = go.get_world_position("/submarine")
-                    target_name = "SUBMARINE"
-                elseif lk and _G.decoy_positions and _G.decoy_positions[lk] then
-                    local dp = _G.decoy_positions[lk]
-                    target_pos = vmath.vector3(dp.x, dp.y, dp.z)
-                    target_name = "DECOY"
-                end
-                if target_pos then
-                    local to_t = target_pos - cur_pos
-                    local t_dist = vmath.length(to_t)
-                    if not self.perturbed then
-                        -- Turn directly toward the locked target until aligned, then count 2s before perturbing
-                        best_pos = target_pos
-                        best_dist = t_dist
-                        best_kind = target_name
-                        local des_y = math.atan2(to_t.x, to_t.z)
-                        local yerr = math.abs(math.atan2(math.sin(des_y - self.yaw), math.cos(des_y - self.yaw)))
-                        if yerr < math.rad(8.0) then
-                            self.turn_elapsed = self.turn_elapsed + dt
-                            if self.turn_elapsed >= 2.0 then
-                                self.perturbed = true
-                                local err_factor = 1.0 - self.solution_quality
-                                self.perturb_yaw_offset = math.rad((math.random() - 0.5) * 2.0 * (err_factor * 28.0))
-                                self.perturb_pitch_offset = math.rad((math.random() - 0.5) * 2.0 * (err_factor * 10.0))
-                                self.yaw = self.yaw + self.perturb_yaw_offset
-                                self.pitch = math.max(-0.85, math.min(0.85, self.pitch + self.perturb_pitch_offset))
-                            end
-                        end
-                    else
-                        -- Post-perturbation: only reacquire if target is inside the solution-scaled seeker cone & range
-                        local acquire_dot = 0.90 - 0.55 * self.solution_quality
-                        local max_seek_range = 1800.0 + 6200.0 * self.solution_quality
-                        if t_dist < max_seek_range then
-                            local dir = to_t / math.max(t_dist, 0.001)
-                            if vmath.dot(dir, fwd0) > acquire_dot then
-                                best_pos = target_pos
-                                best_dist = t_dist
-                                best_kind = target_name
-                            end
+        -- 2. Warhead proximity & oriented hull collision checks (after arming distance)
+        local safe_arm = specs.safe_arm_dist_ft or 300.0
+        if self.dist_traveled >= math.min(180.0, safe_arm * 0.6) then
+            for oid, obj in pairs(registry.all()) do
+                if not world_object.is_destroyed(obj) and (obj.kind == "SUB" or obj.kind == "SHIP") then
+                    -- Prevent instant self-hit right out of own tube
+                    if not (oid == self.shooter_id and self.dist_traveled < 1200.0) then
+                        local target_go = obj.go_id or ("/" .. oid)
+                        local hw = (obj.kind == "SHIP") and 55.0 or 18.0
+                        local hh = (obj.kind == "SHIP") and 35.0 or 20.0
+                        local hl = (obj.kind == "SHIP") and 480.0 or 156.0
+                        if target_go and hits_hull(cur_pos, target_go, hw, hh, hl) then
+                            detonate(self, oid, cur_pos)
+                            return
                         end
                     end
                 end
-            else
-                -- Evaluate active decoys (loud acoustic noisemakers designed to seduce the seeker)
-                local dlist = _G.active_decoys or {}
-                for idx = 1, #dlist do
-                    local dp = go.get_world_position(dlist[idx].id)
-                    local to_d = dp - cur_pos
-                    local dist = vmath.length(to_d)
-                    if dist < 14.0 then
-                        -- Torpedo detonates on the decoy!
-                        local d_id = dlist[idx].id
+            end
+            -- Decoy detonation if torpedo homes directly into a decoy
+            local dlist = _G.active_decoys or {}
+            local dpos_map = _G.decoy_positions or {}
+            local decoy_r = specs.decoy_hit_radius_ft or 16.0
+            for idx = 1, #dlist do
+                local de = dlist[idx]
+                local dp = dpos_map[de.id]
+                if dp then
+                    local d_dec = math.sqrt((cur_pos.x - dp.x)^2 + (cur_pos.y - (dp.y or -400.0))^2 + (cur_pos.z - dp.z)^2)
+                    if d_dec <= decoy_r then
+                        local d_id = de.id
                         table.remove(dlist, idx)
                         if _G.decoy_positions then _G.decoy_positions[d_id] = nil end
-                        go.delete(d_id, true)
+                        pcall(go.delete, d_id, true)
                         cleanup_and_delete(self)
                         return
-                    elseif dist < 8400.0 then
-                        local dir = to_d / math.max(dist, 0.001)
-                        if vmath.dot(dir, fwd0) > 0.30 then
-                            local score = 2.6 / (dist + 100.0)
-                            if score > best_score then
-                                best_score = score
-                                best_pos = dp
-                                best_dist = dist
-                                best_kind = "DECOY"
-                                best_decoy_idx = idx
-                            end
-                        end
                     end
                 end
-
-                -- Evaluate player submarine (solution quality controls seeker acquisition cone & homing accuracy)
-                local sp = go.get_world_position("/submarine")
-                local to_s = sp - cur_pos
-                local s_dist = vmath.length(to_s)
-                local acquire_dot = 0.65 - 0.45 * self.solution_quality -- 0.20 (full solution) to 0.58 (poor solution)
-                local max_seek_range = 3200.0 + 6200.0 * self.solution_quality
-                if s_dist < 24.0 then
-                    detonate(self, "submarine", sp)
-                    return
-                elseif s_dist < max_seek_range then
-                    local dir = to_s / math.max(s_dist, 0.001)
-                    if vmath.dot(dir, fwd0) > acquire_dot then
-                        local sub_noise = 0.55 + math.abs(_G.current_throttle or 1.0) * 0.65 + (_G.cavitation or 0.0) * 1.25
-                        local score = sub_noise / (s_dist + 100.0)
-                        if score > best_score then
-                            best_score = score
-                            best_pos = sp
-                            best_dist = s_dist
-                            best_kind = "SUBMARINE"
-                        end
-                    end
-                end
-            end
-
-            if best_pos then
-                _G.torpedo_lock_name = best_kind
-                -- Accelerate ping rate in terminal homing (< 840 ft / 280 yd)
-                if best_dist < 840.0 then
-                    _G.torpedo_ping_interval = math.max(0.28, 0.28 + 0.72 * (best_dist / 840.0))
-                else
-                    _G.torpedo_ping_interval = 1.0
-                end
-                local to_t = best_pos - cur_pos
-                local des_yaw = math.atan2(to_t.x, to_t.z)
-                local yaw_err = math.atan2(math.sin(des_yaw - self.yaw), math.cos(des_yaw - self.yaw))
-                local max_r = (not self.perturbed) and 1.0 or 0.62
-                r_ord = math.max(-max_r, math.min(max_r, yaw_err * 1.8))
-
-                local horiz_d = math.max(1.0, math.sqrt(to_t.x * to_t.x + to_t.z * to_t.z))
-                local des_pitch = math.atan2(to_t.y, horiz_d)
-                local pitch_err = des_pitch - self.pitch
-                p_ord = math.max(-0.55, math.min(0.55, pitch_err * 1.5))
-            else
-                _G.torpedo_lock_name = "SEARCHING"
-                _G.torpedo_ping_interval = 1.0
             end
         end
 
-        local ease = 1.0 - math.exp(-3.2 * dt)
+        -- 3. Update predicted intercept point (from live TMA solution or manual waypoint)
+        if self.guidance_mode == "manual" and self.manual_waypoint then
+            self.intercept_pos = vmath.vector3(self.manual_waypoint.x, -(self.ordered_depth_ft or 400.0), self.manual_waypoint.z)
+        elseif self.guidance_mode == "auto" and self.solution then
+            local sol = self.solution
+            local sol_pos = vmath.vector3(sol.x, -(self.ordered_depth_ft or sol.depth_ft or 400.0), sol.z)
+            local sol_vel = vmath.vector3(sol.vx or 0.0, sol.vy or 0.0, sol.vz or 0.0)
+            local ipt, t_hit = guidance.compute_intercept(cur_pos, self.speed, sol_pos, sol_vel, 220.0)
+            self.intercept_pos = ipt
+            self.intercept_time = t_hit
+            self.search_state.center_x = ipt.x
+            self.search_state.center_z = ipt.z
+        end
+
+        -- 4. Evaluate Torpedo's Forward Asymmetric Phased-Array Sonar Cone (once armed)
+        local p_ord = 0.0
+        local r_ord = 0.0
+        local direct_manual = false
+        local my_id = go.get_id()
+        if (_G.focus_kind == "torpedo") and (_G.active_torpedo == my_id) and not self.airborne and self.wire.intact then
+            local po = _G.plane_order or 0.0
+            local ro = _G.rudder_order or 0.0
+            if math.abs(po) > 0.05 or math.abs(ro) > 0.05 then
+                direct_manual = true
+                p_ord = po
+                r_ord = ro
+                self.guidance_mode = "manual"
+                self.manual_waypoint = nil
+                self.manual_heading_deg = (-math.deg(self.yaw)) % 360.0
+            end
+        end
+
+        if self.dist_traveled < safe_arm then
+            self.phase = "LAUNCHING"
+            self.active_sonar_on = false
+            self.detections = {}
+            self.locked_detection = nil
+            self.cm_alert = false
+        else
+            -- Check distance to enable/intercept zone
+            local dist_to_ipt = 99999.0
+            if self.intercept_pos then
+                local dx_i = self.intercept_pos.x - cur_pos.x
+                local dz_i = self.intercept_pos.z - cur_pos.z
+                dist_to_ipt = math.sqrt(dx_i * dx_i + dz_i * dz_i)
+            end
+            local enable_r = (specs.search and specs.search.enable_radius_ft) or 1800.0
+
+            -- Decide whether active nose sonar is transmitting
+            if self.sonar_mode == "active" then
+                self.active_sonar_on = true
+            elseif self.sonar_mode == "passive" then
+                self.active_sonar_on = false
+            else
+                -- "auto": stay quiet during transit, activate active sonar when entering enable zone, searching, re-attacking, or terminal homing
+                self.active_sonar_on = (self.phase == "SEARCHING")
+                    or (self.phase == "RE-ATTACK")
+                    or (dist_to_ipt <= enable_r)
+                    or (self.locked_detection ~= nil and self.locked_detection.range_ft <= enable_r)
+            end
+
+            -- Evaluate asymmetric 40° H x 20° V nose cone
+            local cur_rot = vmath.quat_rotation_y(self.yaw) * vmath.quat_rotation_x(-self.pitch)
+            local candidates = build_seeker_candidates(self)
+            local layer_ft = _G.layer_depth_ft or 300.0
+            local dets, best_t, cm_flag = guidance.evaluate_seeker_cone(
+                cur_pos, cur_rot, specs.sonar, self.active_sonar_on, layer_ft, candidates, self.ignored_ids
+            )
+            self.detections = dets
+            self.cm_alert = cm_flag
+
+            -- Active ping timing & audio/counter-detection
+            local s_spec = specs.sonar or {}
+            if best_t then
+                local term_r = s_spec.terminal_range_ft or 900.0
+                if best_t.range_ft <= term_r then
+                    local k = clamp(best_t.range_ft / term_r, 0.0, 1.0)
+                    self.ping_interval = (s_spec.ping_interval_terminal or 0.30)
+                        + ((s_spec.ping_interval_homing or 0.75) - (s_spec.ping_interval_terminal or 0.30)) * k
+                else
+                    self.ping_interval = s_spec.ping_interval_homing or 0.75
+                end
+            else
+                self.ping_interval = s_spec.ping_interval_search or 1.6
+            end
+            if self.active_sonar_on then
+                self.ping_accum = self.ping_accum + dt
+                if self.ping_accum >= self.ping_interval then
+                    self.ping_accum = self.ping_accum - self.ping_interval
+                    emit_torpedo_active_ping(self, cur_pos)
+                end
+            else
+                self.ping_accum = 0.0
+            end
+
+            -- Phase transitions & steering goal
+            local goal_pos = nil
+            local goal_yaw = nil
+            local goal_depth_ft = self.ordered_depth_ft
+
+            if best_t and not direct_manual and not (self.guidance_mode == "manual" and self.manual_waypoint and dist_to_ipt > enable_r) then
+                -- Onboard Seeker LOCKED -> Terminal Homing (auto-sprint if autonomous or in auto mode close in)
+                self.locked_detection = best_t
+                self.had_lock = true
+                self.last_lock_pos = vmath.vector3(best_t.x, best_t.y, best_t.z)
+                self.phase = "HOMING"
+                self.search_state.reattack_timer = 0.0
+                if not self.wire.intact and self.speed_profile ~= "sprint" then
+                    self.speed_profile = "sprint"
+                end
+                local t_pos = vmath.vector3(best_t.x, best_t.y, best_t.z)
+                local lead_pos = guidance.compute_intercept(cur_pos, self.speed, t_pos, best_t.vel, 35.0)
+                goal_pos = lead_pos
+            else
+                -- Lost a previous lock? Enter RE-ATTACK loop!
+                if self.had_lock and not best_t and self.phase == "HOMING" then
+                    self.had_lock = false
+                    self.locked_detection = nil
+                    self.phase = "RE-ATTACK"
+                    self.search_state.reattack_timer = (specs.search and specs.search.reattack_pullout_sec) or 4.5
+                    self.search_state.reattack_base_yaw = self.yaw
+                    self.search_state.reattack_sign = (math.random() < 0.5) and 1.0 or -1.0
+                    if self.last_lock_pos then
+                        self.search_state.center_x = self.last_lock_pos.x
+                        self.search_state.center_z = self.last_lock_pos.z
+                        self.search_state.depth_ft = math.max(40.0, math.abs(self.last_lock_pos.y))
+                    end
+                    if self.sonar_mode == "auto" then
+                        self.active_sonar_on = true
+                    end
+                else
+                    self.locked_detection = nil
+                end
+
+                if self.phase == "RE-ATTACK" then
+                    if (self.search_state.reattack_timer or 0.0) > 0.0 then
+                        goal_yaw, goal_depth_ft = guidance.compute_search_goal(self.search_state, cur_pos, self.yaw, specs.search, dt)
+                    else
+                        -- Pullout complete: swing back to last-known lock position & search!
+                        self.phase = "SEARCHING"
+                        if self.last_lock_pos then
+                            self.search_state.base_yaw = math.atan2(self.last_lock_pos.x - cur_pos.x, self.last_lock_pos.z - cur_pos.z)
+                        end
+                        goal_yaw, goal_depth_ft = guidance.compute_search_goal(self.search_state, cur_pos, self.yaw, specs.search, dt)
+                    end
+                elseif self.guidance_mode == "manual" and self.manual_heading_deg ~= nil and not self.manual_waypoint then
+                    self.phase = "TRANSIT"
+                    goal_yaw = -math.rad(self.manual_heading_deg)
+                    goal_depth_ft = self.ordered_depth_ft
+                elseif self.phase == "SEARCHING" then
+                    -- If wire-guided auto receives a fresh far intercept update, transit back toward it
+                    if self.wire.intact and self.guidance_mode == "auto" and self.solution and self.solution.kind == "full" and dist_to_ipt > enable_r * 1.4 then
+                        self.phase = "TRANSIT"
+                        goal_pos = self.intercept_pos
+                    else
+                        goal_yaw, goal_depth_ft = guidance.compute_search_goal(self.search_state, cur_pos, self.yaw, specs.search, dt)
+                    end
+                else
+                    -- TRANSIT toward intercept point / manual waypoint / bearing
+                    self.phase = "TRANSIT"
+                    if self.solution and self.solution.kind == "bearing" and self.dist_traveled > 1200.0 and self.guidance_mode == "auto" then
+                        -- Bearing-only launch transitions into snake search down the bearing line
+                        self.phase = "SEARCHING"
+                        self.search_state.base_yaw = -math.rad(self.solution.bearing_deg or ((-math.deg(self.yaw)) % 360.0))
+                        goal_yaw, goal_depth_ft = guidance.compute_search_goal(self.search_state, cur_pos, self.yaw, specs.search, dt)
+                    elseif dist_to_ipt <= enable_r * 0.55 then
+                        -- Reached intercept/waypoint without acquiring: begin autonomous search pattern!
+                        self.phase = "SEARCHING"
+                        self.search_state.base_yaw = self.yaw
+                        self.search_state.center_x = self.intercept_pos.x
+                        self.search_state.center_z = self.intercept_pos.z
+                        self.search_state.phase = 0.0
+                        goal_yaw, goal_depth_ft = guidance.compute_search_goal(self.search_state, cur_pos, self.yaw, specs.search, dt)
+                    else
+                        goal_pos = self.intercept_pos
+                    end
+                end
+            end
+
+            -- Convert steering goal into smooth yaw & pitch orders
+            if not direct_manual and not self.airborne then
+                if goal_pos then
+                    local to_g = goal_pos - cur_pos
+                    local des_yaw = math.atan2(to_g.x, to_g.z)
+                    local yaw_err = wrap_rad(des_yaw - self.yaw)
+                    r_ord = clamp(yaw_err * 2.2, -1.0, 1.0)
+
+                    local horiz_d = math.max(10.0, math.sqrt(to_g.x * to_g.x + to_g.z * to_g.z))
+                    local des_pitch = clamp(math.atan2(to_g.y, horiz_d), -(specs.max_pitch_rad or 0.65), (specs.max_pitch_rad or 0.65))
+                    p_ord = clamp((des_pitch - self.pitch) * 2.0, -1.0, 1.0)
+                elseif goal_yaw ~= nil then
+                    local yaw_err = wrap_rad(goal_yaw - self.yaw)
+                    r_ord = clamp(yaw_err * 2.0, -1.0, 1.0)
+
+                    local target_y = -(goal_depth_ft or self.ordered_depth_ft or 400.0)
+                    local dy = target_y - cur_pos.y
+                    local des_pitch = clamp(math.atan2(dy, 220.0), -0.45, 0.45)
+                    p_ord = clamp((des_pitch - self.pitch) * 2.0, -1.0, 1.0)
+                end
+            end
+        end
+
+        -- 5. Kinematics & Hydrodynamics
+        local ease = 1.0 - math.exp(-4.5 * dt)
         self.cmd_pitch = self.cmd_pitch + (p_ord - self.cmd_pitch) * ease
         self.cmd_yaw = self.cmd_yaw + (r_ord - self.cmd_yaw) * ease
+        local max_tr = specs.max_turn_rate_rad or 0.42
+        local max_pr = specs.max_pitch_rad or 0.65
         if not self.airborne then
             if math.abs(self.cmd_pitch) > 0.01 then
                 self.settling = false
             end
-            self.pitch = math.max(-0.85, math.min(0.85, self.pitch + self.cmd_pitch * 0.85 * dt))
-            self.yaw = self.yaw + self.cmd_yaw * 0.95 * dt
+            self.pitch = clamp(self.pitch + self.cmd_pitch * 0.75 * dt, -max_pr, max_pr)
+            self.yaw = self.yaw + self.cmd_yaw * max_tr * dt
         end
 
-        local surface_y = 0.0 -- Sea level = y:0 everywhere
+        local surface_y = 0.0
         local skim_y = surface_y - 1.1
         local yaw_quat = vmath.quat_rotation_y(self.yaw)
         local horiz_fwd = vmath.rotate(yaw_quat, vmath.vector3(0.0, 0.0, 1.0))
 
         if self.airborne then
-            -- Ballistic arc above the surface: gravity pulls it back down
             self.air_vy = self.air_vy - 9.81 * dt
             cur_pos.x = cur_pos.x + horiz_fwd.x * (self.air_horiz * dt)
             cur_pos.z = cur_pos.z + horiz_fwd.z * (self.air_horiz * dt)
             cur_pos.y = cur_pos.y + self.air_vy * dt
-            -- Tilt nose smoothly along the ballistic trajectory
             local target_pitch = math.atan2(self.air_vy, math.max(1.0, self.air_horiz))
             self.pitch = self.pitch + (target_pitch - self.pitch) * math.min(1.0, 5.0 * dt)
             if cur_pos.y <= surface_y and self.air_vy < 0.0 then
-                -- Water-entry splash proportional to torpedo size and impact speed
                 local impact_spd = math.sqrt(self.air_horiz * self.air_horiz + self.air_vy * self.air_vy)
                 msg.post("/splash_fx", "splash", {
                     pos = vmath.vector3(cur_pos.x, surface_y, cur_pos.z),
@@ -421,25 +1087,20 @@ function update(self, dt)
                     speed = impact_spd,
                     kind = "entry",
                 })
-                -- Smooth water re-entry: preserve damped plunge velocity into a gentle buoyancy bob
                 self.airborne = false
                 self.settling = true
                 self.settle_vy = self.air_vy * 0.45
                 self.air_vy = 0.0
             end
         elseif self.settling then
-            -- Slightly underdamped buoyancy spring so it plunges slightly, bobs once or twice, and levels out smoothly
             local dy = skim_y - cur_pos.y
             local accel_y = dy * 8.5 - self.settle_vy * 2.6
             self.settle_vy = self.settle_vy + accel_y * dt
             cur_pos.y = cur_pos.y + self.settle_vy * dt
-            -- Keep horizontal motion steady while settling
             cur_pos.x = cur_pos.x + horiz_fwd.x * (self.speed * dt)
             cur_pos.z = cur_pos.z + horiz_fwd.z * (self.speed * dt)
-            -- Gently couple nose pitch to the bobbing motion and level smoothly toward 0
-            local bob_pitch = math.max(-0.35, math.min(0.35, math.atan2(self.settle_vy, self.speed) * 1.35))
+            local bob_pitch = clamp(math.atan2(self.settle_vy, math.max(10.0, self.speed)) * 1.35, -0.35, 0.35)
             self.pitch = self.pitch + (bob_pitch - self.pitch) * math.min(1.0, 4.5 * dt)
-
             if math.abs(dy) < 0.04 and math.abs(self.settle_vy) < 0.06 and math.abs(self.pitch) < 0.012 then
                 cur_pos.y = skim_y
                 self.pitch = 0.0
@@ -451,48 +1112,31 @@ function update(self, dt)
             local fwd = vmath.rotate(rot_move, vmath.vector3(0.0, 0.0, 1.0))
             cur_pos = cur_pos + fwd * (self.speed * dt)
             if cur_pos.y > surface_y then
-                -- Water-breach splash proportional to torpedo size and speed
                 msg.post("/splash_fx", "splash", {
                     pos = vmath.vector3(cur_pos.x, surface_y, cur_pos.z),
                     size = 1.2,
                     speed = self.speed,
                     kind = "breach",
                 })
-                -- Breached the surface! Launch into ballistic arc preserving momentum
                 self.airborne = true
                 self.settling = false
                 self.air_vy = fwd.y * self.speed
                 self.air_horiz = math.max(1.0, math.sqrt(fwd.x * fwd.x + fwd.z * fwd.z) * self.speed)
             end
         end
+
         local rot = yaw_quat * vmath.quat_rotation_x(-self.pitch)
         go.set_rotation(rot)
         go.set_position(cur_pos)
-        -- Expose torpedo telemetry for HUD when focused (and per-torpedo position for multi-torpedo look-at dots)
-        _G.torpedo_positions = _G.torpedo_positions or {}
-        _G.torpedo_positions[go.get_id()] = {
-            x = cur_pos.x,
-            y = cur_pos.y,
-            z = cur_pos.z,
-            owner = self.owner,
-            class = specs.class or "mk48",
-            name = specs.name or "TORPEDO",
-            kind = "TORP",
-            heading_deg = (-math.deg(self.yaw)) % 360.0,
-            speed_kts = self.speed / 1.68781,
-        }
-        if _G.active_torpedo == go.get_id() then
-            _G.torpedo_x = cur_pos.x
-            _G.torpedo_y = cur_pos.y
-            _G.torpedo_z = cur_pos.z
-            _G.torpedo_depth_m = math.max(0.0, -cur_pos.y / 3.28084)
-            _G.torpedo_speed_kts = self.speed / 1.68781
-            _G.torpedo_heading_deg = (-math.deg(self.yaw)) % 360.0
-            _G.torpedo_turn_rate_dps = -math.deg((self.yaw - prev_yaw) / math.max(dt, 0.001))
-        end
-        self.vortex_angle = self.vortex_angle + 36.0 * dt
-        self.spawn_accum = self.spawn_accum + self.spawn_rate * dt
 
+        -- 6. Publish live + two-way wire telemetry & update 3D nose sonar cone
+        publish_telemetry(self, cur_pos, prev_yaw, dt)
+        update_cone_visual(self, cur_pos)
+
+        -- 7. Pump-jet bubble wake (scales with speed profile!)
+        local wake_rate = self.spawn_rate * clamp(self.speed / 109.7, 0.35, 1.0)
+        self.vortex_angle = self.vortex_angle + 36.0 * dt
+        self.spawn_accum = self.spawn_accum + wake_rate * dt
         if self.spawn_accum >= 1.0 then
             local torp_pos = go.get_world_position()
             local torp_rot = go.get_world_rotation()
@@ -506,7 +1150,6 @@ function update(self, dt)
                 local b = acquire_bubble(self, world_pos, base_size * 0.4)
                 if b then
                     b.pos.x, b.pos.y, b.pos.z = world_pos.x, world_pos.y, world_pos.z
-                    -- High-speed turbulent pump-jet exhaust wake streaming aft (-Z)
                     local local_vel = vmath.vector3(
                         -math.sin(ang) * 2.2 + (math.random() - 0.5) * 1.2,
                          math.cos(ang) * 2.2 + (math.random() - 0.5) * 1.2,
@@ -537,7 +1180,6 @@ function update(self, dt)
                 b.pos.y = b.pos.y + b.vel.y * dt
                 b.pos.z = b.pos.z + b.vel.z * dt
                 go.set_position(b.pos, b.id)
-
                 local life = b.age / b.max_age
                 local scale_mult = (life < 0.12) and (0.4 + 0.6 * (life / 0.12)) or math.max(0.01, 1.0 - ((life - 0.12) / 0.88))
                 go.set_scale(b.base_size * scale_mult, b.id)
@@ -546,11 +1188,11 @@ function update(self, dt)
         end
     end
 
-    -- Keep shader uniforms synced to match the submarine (lighting, caustics, Shift outline)
+    -- Sync underwater shader uniforms
     local cp = go.get_world_position("/camera")
     local q = quality.current()
     self.t_vec.x = self.elapsed
-    self.t_vec.y = 0.0 -- Sea level = y:0 everywhere
+    self.t_vec.y = 0.0
     self.cp_vec.x, self.cp_vec.y, self.cp_vec.z = cp.x, cp.y, cp.z
     self.cp_vec.w = _G.show_outline or 0.0
     self.dl_vec.x = _G.depth_light or 1.0
@@ -573,10 +1215,11 @@ function update(self, dt)
         pcall(go.set, r_url, "ping_wave", self.pw_vec)
     end
 
-    -- Proximity torpedo pump-jet drive sound
+    -- Proximity torpedo pump-jet drive sound (scales with speed profile!)
     local tp = go.get_world_position()
     local d_torp = vmath.length(cp - tp)
-    local torp_gain = math.max(0.0, 1.0 - d_torp / 240.0) ^ 1.5 * 0.72
+    local spd_gain = clamp(self.speed / 109.7, 0.35, 1.0)
+    local torp_gain = (math.max(0.0, 1.0 - d_torp / 240.0) ^ 1.5) * 0.72 * spd_gain
     if torp_gain > 0.005 then
         if not self.drive_playing then
             sound.play("#drive_sound", { gain = torp_gain })

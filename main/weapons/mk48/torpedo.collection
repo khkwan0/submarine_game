@@ -3,6 +3,7 @@ scale_along_z: 0
 embedded_instances {
   id: "torpedo"
   children: "torpedo_rotor"
+  children: "torpedo_cone"
   data: "components {\n"
   "  id: \"model\"\n"
   "  component: \"/main/weapons/mk48/torpedo_body.model\"\n"
@@ -51,6 +52,25 @@ embedded_instances {
     x: 0.0
     y: 0.0
     z: 0.0
+  }
+  rotation {
+    x: 0.0
+    y: 0.0
+    z: 0.0
+    w: 1.0
+  }
+}
+embedded_instances {
+  id: "torpedo_cone"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/fx/sonar_frustum.model\"\n"
+  "}\n"
+  ""
+  position {
+    x: 0.0
+    y: 0.0
+    z: 3.0
   }
   rotation {
     x: 0.0

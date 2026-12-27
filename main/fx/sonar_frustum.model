@@ -1,0 +1,6 @@
+mesh: "/main/fx/sonar_frustum.glb"
+name: "sonar_frustum"
+materials {
+  name: "default"
+  material: "/main/fx/sonar_frustum.material"
+}

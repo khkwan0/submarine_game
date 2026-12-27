@@ -42,6 +42,9 @@ function on_message(self, message_id, message, sender)
         return
     end
     if message_id == hash("launch_decoy") then
+        if _G.level_rules and _G.level_rules.allow_player_decoys == false then
+            return
+        end
         local slot = message and message.slot
         if not slot or slot < 1 or slot > MAX_DECOYS then
             return

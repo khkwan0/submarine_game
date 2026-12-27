@@ -1,0 +1,56 @@
+-- Toggleable 3D translucent aim-cone preview projecting from the player submarine's bow sonar dome
+local PREVIEW_LENGTH_FT = 950.0
+
+function init(self)
+    self.clock = 0.0
+    self.params = vmath.vector4(0.0, 0.0, 16.0, 0.0)
+    self.enabled = false
+    msg.post("#model", "disable")
+end
+
+function update(self, dt)
+    if not _G.paused then
+        self.clock = self.clock + dt
+    end
+
+    local snap = _G.player_active_sonar
+    local ping_fade = _G.player_dir_ping_alpha or 0.0
+    local toggle_on = (snap ~= nil) and (snap.preview_enabled == true)
+    local ping_on = (ping_fade > 0.004)
+    local show = (snap ~= nil)
+        and (snap.mode == "directional")
+        and (toggle_on or ping_on)
+        and ((_G.focus_kind or "sub") == "sub")
+        and not _G.sub_crushed
+        and (snap.dome_pos ~= nil)
+        and (snap.beam_rot ~= nil)
+
+    if not show then
+        if self.enabled then
+            self.enabled = false
+            msg.post("#model", "disable")
+        end
+        return
+    end
+
+    if not self.enabled then
+        self.enabled = true
+        msg.post("#model", "enable")
+    end
+
+    local hfov = math.max(3.0, math.min(130.0, snap.hfov_deg or 30.0))
+    local vfov = math.max(10.0, math.min(90.0, snap.vfov_deg or 25.0))
+    local tan_h = math.tan(math.rad(hfov * 0.5))
+    local tan_v = math.tan(math.rad(vfov * 0.5))
+    -- Keep preview cone length balanced so ultra-wide 120° stays visually crisp inside far_z
+    local len_ft = PREVIEW_LENGTH_FT / math.max(1.0, math.sqrt(tan_h))
+    go.set_position(snap.dome_pos)
+    go.set_rotation(snap.beam_rot)
+    go.set_scale(vmath.vector3(len_ft * tan_h, len_ft * tan_v, len_ft))
+
+    self.params.x = toggle_on and 0.82 or (0.82 * ping_fade)
+    self.params.y = self.clock
+    self.params.z = math.min(32.0, math.max(1.0, snap.receive_beams or 16.0))
+    self.params.w = snap.slew_clamped and 1.0 or 0.0
+    go.set("#model", "frustum_params", self.params)
+end

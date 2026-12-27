@@ -1,6 +1,26 @@
 -- Virginia-class submarine script (uses shared world_object base)
 local world_object = require("main.core.world_object")
+local sonar_frustum = require("main.core.sonar_frustum")
 local specs = require("main.submarines.virginia.specs")
+
+-- Active ping capabilities for Virginia-class (both Omnidirectional and Bow Directional Frustum)
+local ACTIVE_SONAR = specs.active_sonar or {
+    omni_enabled = true,
+    directional_enabled = true,
+    bow_dome_local = vmath.vector3(0.0, 0.0, -78.0),
+    omni_range_ft = 24000.0,
+    directional_base_range_ft = 30000.0,
+    hfov_min_deg = 3.0,
+    hfov_max_deg = 120.0,
+    hfov_default_deg = 30.0,
+    vfov_min_deg = 15.0,
+    vfov_max_deg = 45.0,
+    vfov_default_deg = 25.0,
+    max_swivel_az_deg = 135.0,
+    max_swivel_el_deg = 45.0,
+    digital_receive_beams = 48,
+    sidelobe_range_ratio = 0.22,
+}
 
 local PART_MODELS = {
     "/rotor#model",
@@ -21,7 +41,7 @@ local DECAL_MODELS = {
 
 local SHUTTERS = {}
 for i, t in ipairs(specs.tubes or {}) do
-    SHUTTERS[i] = { url = "/shutter_" .. t.id, dir = t.dir, muzzle = t.muzzle, yaw_offset = t.yaw_offset, is_open = false }
+    SHUTTERS[i] = { url = "/shutter_" .. t.id, dir = t.dir, muzzle = t.muzzle, yaw_offset = t.yaw_offset, is_open = false, wire_attached = false }
 end
 local SHUTTER_OPEN_DEG = specs.shutter_open_deg or 28.0
 
@@ -35,9 +55,19 @@ local function compute_tube_launch(shutter)
     return spawn_pos, launch_yaw
 end
 
-local function open_and_fire(shutter, on_open)
+local function close_shutter(shutter)
+    if not shutter then return end
+    shutter.wire_attached = false
+    go.cancel_animations(shutter.url, "euler.z")
+    go.animate(shutter.url, "euler.z", go.PLAYBACK_ONCE_FORWARD, 0.0, go.EASING_INOUTCUBIC, 0.65, 0.15, function()
+        shutter.is_open = false
+    end)
+end
+
+local function open_and_fire(shutter, keep_open_for_wire, on_open)
     if not shutter then return end
     if shutter.is_open then
+        if keep_open_for_wire then shutter.wire_attached = true end
         if on_open then on_open() end
         return
     end
@@ -45,11 +75,80 @@ local function open_and_fire(shutter, on_open)
     go.cancel_animations(shutter.url, "euler.z")
     go.animate(shutter.url, "euler.z", go.PLAYBACK_ONCE_FORWARD, target, go.EASING_OUTCUBIC, 0.45, 0.0, function()
         shutter.is_open = true
+        if keep_open_for_wire then
+            shutter.wire_attached = true
+        end
         if on_open then on_open() end
-        go.animate(shutter.url, "euler.z", go.PLAYBACK_ONCE_FORWARD, 0.0, go.EASING_INOUTCUBIC, 0.65, 1.8, function()
-            shutter.is_open = false
-        end)
+        if not shutter.wire_attached then
+            go.animate(shutter.url, "euler.z", go.PLAYBACK_ONCE_FORWARD, 0.0, go.EASING_INOUTCUBIC, 0.65, 1.8, function()
+                shutter.is_open = false
+            end)
+        end
     end)
+end
+
+local function publish_active_sonar(self)
+    local sub_pos = go.get_world_position("/submarine")
+    local sub_rot = go.get_world_rotation("/submarine")
+    local sub_scale = go.get_world_scale("/submarine")
+    local dome_pos = sonar_frustum.bow_dome_world_pos(sub_pos, sub_rot, sub_scale, ACTIVE_SONAR.bow_dome_local)
+
+    local clamped = false
+    if self.sonar_mode == "directional" and self.sonar_auto_slew and _G.focused_contact_id then
+        local tc = _G.tma_contacts and _G.tma_contacts[_G.focused_contact_id]
+        if tc and tc.active then
+            local target_pos = vmath.vector3(tc.datum_x or 0.0, tc.datum_y or sub_pos.y, tc.datum_z or 0.0)
+            local saz, sel, is_clamped = sonar_frustum.slew_to_world_pos(
+                sub_rot, dome_pos, target_pos,
+                ACTIVE_SONAR.max_swivel_az_deg, ACTIVE_SONAR.max_swivel_el_deg
+            )
+            self.sonar_az_deg = saz
+            self.sonar_el_deg = sel
+            clamped = is_clamped
+        end
+    end
+
+    local az, el, hfov, vfov = sonar_frustum.clamp_params(
+        ACTIVE_SONAR, self.sonar_az_deg, self.sonar_el_deg, self.sonar_hfov_deg, self.sonar_vfov_deg
+    )
+    self.sonar_az_deg = az
+    self.sonar_el_deg = el
+    self.sonar_hfov_deg = hfov
+    self.sonar_vfov_deg = vfov
+
+    local beam_rot = sonar_frustum.beam_world_rotation(sub_rot, az, el)
+    local world_brg, world_pitch = sonar_frustum.beam_compass_and_pitch(beam_rot)
+    local eff_range_ft = sonar_frustum.effective_range_ft(ACTIVE_SONAR, self.sonar_mode, hfov, vfov)
+    local rx_beams = (self.sonar_mode == "directional")
+        and sonar_frustum.active_receive_beams(ACTIVE_SONAR, hfov)
+        or (ACTIVE_SONAR.digital_receive_beams or 48)
+
+    _G.player_active_sonar = {
+        omni_enabled = ACTIVE_SONAR.omni_enabled == true,
+        directional_enabled = ACTIVE_SONAR.directional_enabled ~= false,
+        mode = self.sonar_mode,
+        az_deg = az,
+        el_deg = el,
+        hfov_deg = hfov,
+        vfov_deg = vfov,
+        hfov_min_deg = ACTIVE_SONAR.hfov_min_deg or 3.0,
+        hfov_max_deg = ACTIVE_SONAR.hfov_max_deg or 120.0,
+        vfov_min_deg = ACTIVE_SONAR.vfov_min_deg or 15.0,
+        vfov_max_deg = ACTIVE_SONAR.vfov_max_deg or 45.0,
+        max_swivel_az_deg = ACTIVE_SONAR.max_swivel_az_deg or 135.0,
+        max_swivel_el_deg = ACTIVE_SONAR.max_swivel_el_deg or 45.0,
+        auto_slew = self.sonar_auto_slew == true,
+        slew_clamped = clamped,
+        preview_enabled = self.sonar_preview_enabled == true,
+        dome_pos = dome_pos,
+        beam_rot = beam_rot,
+        world_bearing_deg = world_brg,
+        world_pitch_deg = world_pitch,
+        effective_range_ft = eff_range_ft,
+        receive_beams = rx_beams,
+        sidelobe_range_ratio = ACTIVE_SONAR.sidelobe_range_ratio or 0.22,
+    }
+    return _G.player_active_sonar
 end
 
 function init(self)
@@ -57,6 +156,15 @@ function init(self)
     self.towed_array_progress = 0.0
     _G.towed_array_state = self.towed_array_state
     _G.towed_array_progress = self.towed_array_progress
+
+    self.sonar_mode = ACTIVE_SONAR.directional_enabled and "directional" or "omni"
+    self.sonar_az_deg = 0.0
+    self.sonar_el_deg = 0.0
+    self.sonar_hfov_deg = ACTIVE_SONAR.hfov_default_deg or 30.0
+    self.sonar_vfov_deg = ACTIVE_SONAR.vfov_default_deg or 25.0
+    self.sonar_auto_slew = true
+    self.sonar_preview_enabled = false
+    publish_active_sonar(self)
 end
 
 function update(self, dt)
@@ -64,6 +172,8 @@ function update(self, dt)
     if _G.mast_visible then
         world_object.apply_underwater_uniforms({ "/mast#model" })
     end
+
+    publish_active_sonar(self)
 
     -- Step Virginia-class towed sonar array deployment/retraction state machine
     local ta = specs.towed_array
@@ -101,16 +211,117 @@ function on_message(self, message_id, message, sender)
             self.towed_array_state = "retracting"
         end
         _G.towed_array_state = self.towed_array_state
+    elseif message_id == hash("set_active_sonar") and message then
+        if message.reset_frustum then
+            self.sonar_az_deg = 0.0
+            self.sonar_el_deg = 0.0
+            self.sonar_hfov_deg = ACTIVE_SONAR.hfov_default_deg or 30.0
+            self.sonar_vfov_deg = ACTIVE_SONAR.vfov_default_deg or 25.0
+            self.sonar_auto_slew = true
+            self.sonar_preview_enabled = true
+        end
+        if message.mode == "omni" and ACTIVE_SONAR.omni_enabled then
+            self.sonar_mode = "omni"
+        elseif message.mode == "directional" and ACTIVE_SONAR.directional_enabled then
+            self.sonar_mode = "directional"
+        elseif message.toggle_mode then
+            if self.sonar_mode == "directional" and ACTIVE_SONAR.omni_enabled then
+                self.sonar_mode = "omni"
+            elseif ACTIVE_SONAR.directional_enabled then
+                self.sonar_mode = "directional"
+            end
+        end
+        if message.az_delta ~= nil then
+            self.sonar_auto_slew = false
+            self.sonar_az_deg = (self.sonar_az_deg or 0.0) + message.az_delta
+        end
+        if message.el_delta ~= nil then
+            self.sonar_auto_slew = false
+            self.sonar_el_deg = (self.sonar_el_deg or 0.0) + message.el_delta
+        end
+        if message.az_deg ~= nil then
+            self.sonar_auto_slew = false
+            self.sonar_az_deg = message.az_deg
+        end
+        if message.el_deg ~= nil then
+            self.sonar_auto_slew = false
+            self.sonar_el_deg = message.el_deg
+        end
+        if message.hfov_deg ~= nil then
+            self.sonar_hfov_deg = message.hfov_deg
+        end
+        if message.vfov_deg ~= nil then
+            self.sonar_vfov_deg = message.vfov_deg
+        end
+        if message.auto_slew ~= nil then
+            self.sonar_auto_slew = (message.auto_slew == true)
+        elseif message.toggle_auto_slew then
+            self.sonar_auto_slew = not self.sonar_auto_slew
+        end
+        if message.preview_enabled ~= nil then
+            self.sonar_preview_enabled = (message.preview_enabled == true)
+        elseif message.toggle_preview then
+            self.sonar_preview_enabled = not self.sonar_preview_enabled
+        end
+        publish_active_sonar(self)
+    elseif message_id == hash("fire_active_ping") then
+        if _G.level_rules and _G.level_rules.allow_player_ping == false then return end
+        if world_object.is_destroyed("submarine") then return end
+        local snap = publish_active_sonar(self)
+        local origin = (snap.mode == "directional")
+            and snap.dome_pos
+            or go.get_world_position("/submarine")
+        local payload = {
+            origin = origin,
+            source = "sub",
+            mode = snap.mode,
+            beam_rot = snap.beam_rot,
+            hfov_deg = snap.hfov_deg,
+            vfov_deg = snap.vfov_deg,
+            max_range_ft = snap.effective_range_ft,
+            receive_beams = snap.receive_beams,
+            sidelobe_range_ratio = snap.sidelobe_range_ratio,
+        }
+        msg.post("/ping_sphere", "fire_ping", payload)
+        msg.post("/game_controller", "player_pinged", {
+            x = origin.x,
+            y = origin.y,
+            z = origin.z,
+            mode = snap.mode,
+            beam_rot = snap.beam_rot,
+            hfov_deg = snap.hfov_deg,
+            vfov_deg = snap.vfov_deg,
+            max_range_ft = snap.effective_range_ft,
+            receive_beams = snap.receive_beams,
+            sidelobe_range_ratio = snap.sidelobe_range_ratio,
+        })
     elseif message_id == hash("reset_state") then
         self.towed_array_state = "retracted"
         self.towed_array_progress = 0.0
         _G.towed_array_state = self.towed_array_state
         _G.towed_array_progress = self.towed_array_progress
+        self.sonar_mode = ACTIVE_SONAR.directional_enabled and "directional" or "omni"
+        self.sonar_az_deg = 0.0
+        self.sonar_el_deg = 0.0
+        self.sonar_hfov_deg = ACTIVE_SONAR.hfov_default_deg or 30.0
+        self.sonar_vfov_deg = ACTIVE_SONAR.vfov_default_deg or 25.0
+        self.sonar_auto_slew = true
+        self.sonar_preview_enabled = false
+        for _, shutter in ipairs(SHUTTERS) do
+            close_shutter(shutter)
+        end
+        publish_active_sonar(self)
+    elseif message_id == hash("tube_wire_released") then
+        local tube_idx = message and message.tube
+        if tube_idx and SHUTTERS[tube_idx] then
+            close_shutter(SHUTTERS[tube_idx])
+        end
     elseif message_id == hash("test_shutters") then
         local is_open = message and message.open
         for _, shutter in ipairs(SHUTTERS) do
             go.cancel_animations(shutter.url, "euler.z")
             shutter.is_open = is_open and true or false
+            if not is_open then shutter.wire_attached = false end
             local target = is_open and (shutter.dir * SHUTTER_OPEN_DEG) or 0.0
             go.animate(shutter.url, "euler.z", go.PLAYBACK_ONCE_FORWARD, target, go.EASING_INOUTCUBIC, 0.5)
         end
@@ -119,12 +330,18 @@ function on_message(self, message_id, message, sender)
         local shutter = SHUTTERS[tube_idx] or SHUTTERS[1]
         local target_key = message and message.target
         local weapon_class = (message and message.weapon_class) or "mk48"
-        open_and_fire(shutter, function()
+        local speed_profile = message and message.speed_profile or nil
+        local sonar_mode = message and message.sonar_mode or nil
+        local search_pattern = message and message.search_pattern or nil
+        open_and_fire(shutter, true, function()
             local spawn_pos, launch_yaw = compute_tube_launch(shutter)
             msg.post("/game_controller", "spawn_player_weapon", {
                 tube = tube_idx,
                 target = target_key,
                 weapon_class = weapon_class,
+                speed_profile = speed_profile,
+                sonar_mode = sonar_mode,
+                search_pattern = search_pattern,
                 spawn_pos = spawn_pos,
                 launch_yaw = launch_yaw,
             })

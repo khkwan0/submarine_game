@@ -4,6 +4,8 @@ local registry = require("main.core.registry")
 local tma = require("main.core.tma")
 local world_object = require("main.core.world_object")
 local sub_names = require("main.core.sub_names")
+local sonar_frustum = require("main.core.sonar_frustum")
+local torpedo_guidance = require("main.core.torpedo_guidance")
 
 go.property("initial_level", hash("level_01"))
 
@@ -28,6 +30,7 @@ local WEAPON_FACTORIES = {
         factory = "#mk48_factory",
         root = hash("/torpedo"),
         rotor = hash("/torpedo_rotor"),
+        cone = hash("/torpedo_cone"),
         specs = require("main.weapons.mk48.specs"),
     },
 }
@@ -69,11 +72,94 @@ local function roll_first_transient_sec(cfg)
     return 20.0 + math.random() * 40.0
 end
 
+local function apply_posture(target_id, faction, posture)
+    if not posture then return end
+    local norm = string.lower(tostring(posture))
+    if target_id then
+        local entry = registry.get(target_id)
+        if entry and not entry.destroyed then
+            entry.ordered_posture = norm
+            entry.posture = norm
+            if entry.go_id then
+                pcall(msg.post, entry.go_id, "set_posture", { posture = norm })
+            end
+        end
+        return
+    end
+    for _, entry in pairs(registry.all()) do
+        if not entry.destroyed and entry.role ~= "player" and entry.role ~= "weapon" and entry.role ~= "countermeasure" then
+            if faction == "all" or (faction and entry.faction == faction) then
+                entry.ordered_posture = norm
+                entry.posture = norm
+                if entry.go_id then
+                    pcall(msg.post, entry.go_id, "set_posture", { posture = norm })
+                end
+            end
+        end
+    end
+end
+
+local function spawn_level_object(self, obj)
+    if not obj or not obj.id then return nil end
+    local x, y, z = level_loader.resolve_pos(obj, self.level_state)
+    local first_t = (obj.faction == "hostile" and (obj.role or "ai") == "ai")
+        and roll_first_transient_sec(_G.level_rules.enemy_first_transient_sec)
+        or nil
+    local entry = registry.register(obj.id, {
+        id = obj.id,
+        class = obj.class,
+        name = obj.name,
+        kind = (obj.class == "ford") and "SHIP" or "SUB",
+        faction = obj.faction or "neutral",
+        role = obj.role or "ai",
+        posture = obj.posture or "patrol",
+        ordered_posture = obj.posture or "patrol",
+        x = x,
+        y = y,
+        z = z,
+        heading_deg = obj.heading_deg or 0.0,
+        throttle = obj.throttle or 0.0,
+        speed_kts = 0.0,
+        cavitation = 0.0,
+        transient = nil,
+        first_transient_sec = first_t,
+        hull = 100.0,
+        destroyed = false,
+    })
+
+    -- Agnostic factory spawner driven solely by CLASS_FACTORIES[obj.class]
+    local spec = CLASS_FACTORIES[obj.class]
+    if spec then
+        _G._pending_spawn_id = obj.id
+        local ids = collectionfactory.create(spec.factory, vmath.vector3(x, y, z))
+        if ids then
+            local root_id = ids[spec.root]
+            if not root_id then
+                for _, gid in pairs(ids) do root_id = gid; break end
+            end
+            entry.go_id = root_id
+            if root_id then
+                msg.post(root_id, "spawn_init", {
+                    id = obj.id,
+                    instances = ids,
+                    first_transient_sec = first_t,
+                    posture = obj.posture or "patrol",
+                })
+            end
+        end
+    end
+    return entry
+end
+
 local function load_level(self, level_module)
     _G.tma_contacts = {}
     _G.registry = registry
+    _G.cam_user_orbit_rad = 0.0
+    _G.cam_user_zoom_ft = 0.0
     self.focused_contact_id = nil
     _G.focused_contact_id = nil
+    self.pending_player_pings = {}
+    pcall(msg.post, "/ping_sphere", "reset_state")
 
     self.level_state = level_loader.load(level_module)
 
@@ -82,57 +168,18 @@ local function load_level(self, level_module)
     local r = def.rules or {}
     _G.level_rules = {
         allow_enemy_search_ping = (r.allow_enemy_search_ping ~= false and def.allow_enemy_search_ping ~= false),
+        allow_enemy_towed_array = (r.allow_enemy_towed_array ~= false),
+        allow_player_ping = (r.allow_player_ping ~= false),
+        allow_player_torpedoes = (r.allow_player_torpedoes ~= false),
+        allow_player_decoys = (r.allow_player_decoys ~= false),
         enable_proximity_bonus = (r.enable_proximity_bonus ~= false),
         enemy_first_transient_sec = r.enemy_first_transient_sec or { min = 20.0, max = 60.0 },
         enemy_transient_interval = r.enemy_transient_interval or { min = 18.0, max = 40.0 },
+        enemy_transit_interval = r.enemy_transit_interval or { min = 75.0, max = 135.0 },
         enemy_stealth = r.enemy_stealth or 0.5,
     }
     for _, obj in ipairs(def.objects or {}) do
-        local x, y, z = level_loader.resolve_pos(obj, self.level_state)
-        local first_t = (obj.faction == "hostile" and (obj.role or "ai") == "ai")
-            and roll_first_transient_sec(_G.level_rules.enemy_first_transient_sec)
-            or nil
-        local entry = registry.register(obj.id, {
-            id = obj.id,
-            class = obj.class,
-            name = obj.name,
-            kind = (obj.class == "ford") and "SHIP" or "SUB",
-            faction = obj.faction or "neutral",
-            role = obj.role or "ai",
-            posture = obj.posture or "patrol",
-            x = x,
-            y = y,
-            z = z,
-            heading_deg = obj.heading_deg or 0.0,
-            throttle = obj.throttle or 0.0,
-            speed_kts = 0.0,
-            cavitation = 0.0,
-            transient = nil,
-            first_transient_sec = first_t,
-            hull = 100.0,
-            destroyed = false,
-        })
-
-        -- Agnostic factory spawner driven solely by CLASS_FACTORIES[obj.class]
-        local spec = CLASS_FACTORIES[obj.class]
-        if spec and obj.id ~= "enemy_sub" then
-            _G._pending_spawn_id = obj.id
-            local ids = collectionfactory.create(spec.factory, vmath.vector3(x, y, z))
-            if ids then
-                local root_id = ids[spec.root]
-                if not root_id then
-                    for _, gid in pairs(ids) do root_id = gid; break end
-                end
-                entry.go_id = root_id
-                if root_id then
-                    msg.post(root_id, "spawn_init", {
-                        id = obj.id,
-                        instances = ids,
-                        first_transient_sec = first_t,
-                    })
-                end
-            end
-        end
+        spawn_level_object(self, obj)
     end
 end
 
@@ -182,6 +229,54 @@ local function step_player_passive_sonar(self, player, dt)
 
     local wf_min = (sonar_specs and sonar_specs.waterfall_min_snr) or 0.18
 
+    -- Apply any newly received active pings from non-player sources once into player TMA contacts
+    -- One-way intercept sonar gives exact bearing and a rough estimated range ONLY (never heading, speed, or depth)
+    if _G.ping_sources then
+        for pk, ps in pairs(_G.ping_sources) do
+            if pk ~= "sub" and not ps._tma_applied then
+                ps._tma_applied = true
+                local reg_obj = registry.get(pk)
+                local dx = (ps.x or 0.0) - observer.x
+                local dy = (ps.y or -400.0) - observer.y
+                local dz = (ps.z or 0.0) - observer.z
+                local dist_ft = math.sqrt(dx * dx + dy * dy + dz * dz)
+                local brg = (-math.deg(math.atan2(dx, dz))) % 360.0
+                local rel = tma.angle_diff_deg(brg, observer.heading_deg)
+                local tc = _G.tma_contacts[pk]
+                if not tc then
+                    tc = tma.new_contact(pk, ps.name or ps.label or (reg_obj and reg_obj.name) or tostring(pk))
+                    _G.tma_contacts[pk] = tc
+                end
+                local q = ps.quality or 1.0
+                if pk == "impact" then
+                    tma.update_fix(tc, ps.x, ps.y or -400.0, ps.z, nil, nil, "active", q, sonar_specs)
+                    tc.range_ft = dist_ft
+                else
+                    local obs_d = math.abs(observer.y or -400.0)
+                    local src_d = math.abs(ps.y or -400.0)
+                    local across_layer = (obs_d < layer_ft and src_d > layer_ft) or (obs_d > layer_ft and src_d < layer_ft)
+                    local est_ft, err_ft = tma.estimate_intercept_range(dist_ft, ps.main_lobe ~= false, across_layer)
+                    local brg_rad = math.rad(brg)
+                    local est_x = observer.x - math.sin(brg_rad) * est_ft
+                    local est_z = observer.z + math.cos(brg_rad) * est_ft
+                    local est_y = observer.y or -400.0
+                    ps.is_intercept = true
+                    ps.bearing_deg = brg
+                    ps.est_range_ft = est_ft
+                    ps.est_range_err_ft = err_ft
+                    ps.est_x, ps.est_y, ps.est_z = est_x, est_y, est_z
+                    tc.intercept_range_ft = est_ft
+                    tc.intercept_range_err_ft = err_ft
+                    tma.update_fix(tc, est_x, est_y, est_z, nil, nil, "intercept", q, sonar_specs)
+                end
+                tc.bearing_deg = brg
+                tc.rel_bearing_deg = rel
+                tc.last_transient = "PING"
+                tc.transient_flash = 1.0
+            end
+        end
+    end
+
     for oid, obj in pairs(registry.all()) do
         if oid ~= "submarine" and not obj.destroyed and (obj.faction == "hostile" or obj.kind == "DECOY" or (obj.kind == "TORP" and obj.faction == "hostile")) then
             if obj.kind == "DECOY" and obj.faction == "friendly" then
@@ -229,7 +324,7 @@ local function step_player_passive_sonar(self, player, dt)
                     end
                     temp_c.target_confidence = 0.90
                     temp_c.confidence = math.min(0.90, (temp_c.confidence or 0.0) + 0.30 * dt)
-                    temp_c.stage = tma.get_stage(temp_c, sonar_specs)
+                    tma.refresh_known_fields(temp_c, sonar_specs)
                     temp_c.datum_x, temp_c.datum_y, temp_c.datum_z = obj.x, obj.y or -400.0, obj.z
                     temp_c.bearing_deg = true_brg
                     temp_c.rel_bearing_deg = rel_brg
@@ -239,11 +334,17 @@ local function step_player_passive_sonar(self, player, dt)
                     temp_c.last_transient = "SUB"
                     snr, across_layer, in_baffles = temp_c.snr, d_layer, d_baffles
                 else
-                    snr, across_layer, in_baffles = tma.step_passive_contact(temp_c, observer, obj, sonar_specs, layer_ft, is_focused, dt, towed_specs)
+                    local tspecs = CLASS_SPECS[obj.class or ""]
+                    local tgt_acoustics = tspecs and tspecs.acoustics or nil
+                    snr, across_layer, in_baffles = tma.step_passive_contact(temp_c, observer, obj, sonar_specs, layer_ft, is_focused, dt, towed_specs, tgt_acoustics)
 
-                    -- Check if player is behind target's rear baffles and within 500 yd (1,500 ft)
-                    if obj.kind == "SUB" and (temp_c.range_ft or 99999.0) <= 1500.0 then
-                        local tspecs = CLASS_SPECS[obj.class or ""]
+                    -- Check if player is behind target's rear baffles and within 1,000 yd (3,000 ft)
+                    local true_dx = (obj.x or 0.0) - observer.x
+                    local true_dy = (obj.y or -400.0) - observer.y
+                    local true_dz = (obj.z or 0.0) - observer.z
+                    local true_dist_ft = math.sqrt(true_dx * true_dx + true_dy * true_dy + true_dz * true_dz)
+                    local baffle_id_ft = (_G.level_rules and _G.level_rules.baffle_id_range_ft) or 3000.0
+                    if obj.kind == "SUB" and true_dist_ft <= baffle_id_ft then
                         local target_baf_deg = tma.effective_baffle_half_angle(obj, tspecs and tspecs.sonar, tspecs and tspecs.towed_array)
                         local brg_from_target = (-math.deg(math.atan2(observer.x - (obj.x or 0.0), observer.z - (obj.z or 0.0)))) % 360.0
                         local _, behind_target_baffles = tma.baffle_factor(obj.heading_deg or 0.0, brg_from_target, target_baf_deg)
@@ -253,7 +354,7 @@ local function step_player_passive_sonar(self, player, dt)
                             temp_c.confidence = 1.0
                             temp_c.holding_track = true
                             temp_c.signature_identified = true
-                            temp_c.stage = tma.get_stage(temp_c, sonar_specs)
+                            tma.refresh_known_fields(temp_c, sonar_specs)
                         end
                     end
 
@@ -288,14 +389,30 @@ local function step_player_passive_sonar(self, player, dt)
                             holding_track = temp_c.holding_track,
                             transient = temp_c.last_transient,
                             transient_flash = temp_c.transient_flash,
+                            detection_pillar = temp_c.detection_pillar,
+                            is_narrowband_line = temp_c.is_narrowband_line == true,
+                            tonal_integration = temp_c.tonal_integration or 0.0,
+                            tonal_freq_hz = temp_c.tonal_freq_hz,
+                            nb_snr = temp_c.nb_snr or 0.0,
                             leg_ref_hdg = temp_c.leg_ref_hdg,
+                            leg_count = temp_c.leg_count or 0,
                             leg_turn_deg = temp_c.leg_turn_deg or 0.0,
                             leg_hold_t = temp_c.leg_hold_t or 0.0,
+                            eff_leg_hold_sec = temp_c.eff_leg_hold_sec,
                             leg_notice_ttl = temp_c.leg_notice_ttl or 0.0,
                             last_leg_gain = temp_c.last_leg_gain or 0.0,
+                            doppler_notice_ttl = temp_c.doppler_notice_ttl or 0.0,
+                            bearing_rate_dps = temp_c.bearing_rate_dps or 0.0,
+                            blade_rate_kts = temp_c.blade_rate_kts,
+                            range_known = temp_c.range_known == true,
+                            range_estimated = temp_c.range_estimated == true,
+                            course_known = temp_c.course_known == true,
+                            speed_known = temp_c.speed_known == true,
+                            depth_known = temp_c.depth_known == true,
                             range_ft = temp_c.range_ft,
-                            est_spd_kts = (temp_c.est_speed_fps or 0.0) / 1.68781,
-                            est_hdg_deg = math.deg(temp_c.est_heading_rad or 0.0) % 360.0,
+                            range_err_ft = temp_c.range_err_ft,
+                            est_spd_kts = (temp_c.speed_known and temp_c.est_speed_fps) and (temp_c.est_speed_fps / 1.68781) or nil,
+                            est_hdg_deg = (temp_c.course_known and temp_c.est_heading_rad) and (math.deg(temp_c.est_heading_rad) % 360.0) or nil,
                         }
                     end
                 end
@@ -343,7 +460,15 @@ local function step_player_passive_sonar(self, player, dt)
                         leg_hold_t = tc and tc.leg_hold_t or 0.0,
                         leg_notice_ttl = tc and tc.leg_notice_ttl or 0.0,
                         last_leg_gain = tc and tc.last_leg_gain or 0.0,
-                        range_ft = math.sqrt(dx * dx + dz * dz),
+                        range_known = tc and (tc.range_known == true) or false,
+                        range_estimated = tc and (tc.range_estimated == true) or (ps.is_intercept == true),
+                        course_known = tc and (tc.course_known == true) or false,
+                        speed_known = tc and (tc.speed_known == true) or false,
+                        depth_known = tc and (tc.depth_known == true) or false,
+                        range_ft = (tc and tc.range_ft) or ps.est_range_ft or math.sqrt(dx * dx + dz * dz),
+                        range_err_ft = (tc and tc.range_err_ft) or ps.est_range_err_ft,
+                        est_spd_kts = (tc and tc.speed_known and tc.est_speed_fps) and (tc.est_speed_fps / 1.68781) or nil,
+                        est_hdg_deg = (tc and tc.course_known and tc.est_heading_rad) and (math.deg(tc.est_heading_rad) % 360.0) or nil,
                     }
                 end
             end
@@ -358,11 +483,20 @@ local function step_player_passive_sonar(self, player, dt)
     end)
 
     local eff_baf_deg = tma.effective_baffle_half_angle(observer, sonar_specs, towed_specs)
+    local own_acoustics = pspecs and pspecs.acoustics or nil
+    player.acoustics = own_acoustics
+    local own_bd = tma.target_acoustic_breakdown(player, own_acoustics)
+    _G.player_pumps_on = own_bd.pumps_on == true
+    _G.player_flow_active = own_bd.flow_active == true
+    _G.player_degradation = own_bd.degradation or 0.0
     _G.waterfall_snapshot = {
         own_hdg_deg = observer.heading_deg,
         own_turn_rate_dps = observer.turn_rate_dps or 0.0,
         own_depth_ft = math.abs(observer.y),
         own_speed_kts = observer.speed_kts,
+        own_pumps_on = own_bd.pumps_on == true,
+        own_flow_active = own_bd.flow_active == true,
+        own_degradation = own_bd.degradation or 0.0,
         layer_depth_ft = layer_ft,
         below_layer = (math.abs(observer.y) >= layer_ft),
         self_noise = own_noise,
@@ -371,6 +505,7 @@ local function step_player_passive_sonar(self, player, dt)
         eff_baffle_deg = eff_baf_deg,
         leg_turn_deg = (sonar_specs and sonar_specs.leg_turn_deg) or 25.0,
         leg_hold_sec = (sonar_specs and sonar_specs.leg_hold_sec) or 4.0,
+        leg_max_turn_rate_dps = (sonar_specs and sonar_specs.leg_max_turn_rate_dps) or 0.8,
         focus_min_snr = (sonar_specs and sonar_specs.focus_min_snr) or 0.30,
         traces = traces,
     }
@@ -385,6 +520,30 @@ end
 
 function update(self, dt)
     if _G.paused then return end
+
+    -- Advance in-flight player active ping wavefronts so hostiles hear them at one-way speed-of-sound arrival (t = D/c)
+    if self.pending_player_pings and #self.pending_player_pings > 0 then
+        local c_fps = sonar_frustum.SOUND_SPEED_FPS or 4921.26
+        for i = #self.pending_player_pings, 1, -1 do
+            local pp = self.pending_player_pings[i]
+            pp.travel_r = pp.travel_r + c_fps * dt
+            for eid, obj in pairs(registry.by_faction("hostile")) do
+                if not pp.delivered[eid] and not obj.destroyed and obj.go_id and obj.x and obj.z then
+                    local dx = obj.x - pp.origin.x
+                    local dy = (obj.y or -400.0) - pp.origin.y
+                    local dz = obj.z - pp.origin.z
+                    local d = math.sqrt(dx * dx + dy * dy + dz * dz)
+                    if pp.travel_r >= d then
+                        pp.delivered[eid] = true
+                        pcall(msg.post, obj.go_id, "player_pinged", pp.payload)
+                    end
+                end
+            end
+            if pp.travel_r > pp.max_r then
+                table.remove(self.pending_player_pings, i)
+            end
+        end
+    end
 
     -- Advance active ping/detonation sources and clear expired stationary contacts (e.g. impacts)
     if _G.ping_sources then
@@ -406,6 +565,8 @@ function update(self, dt)
         player.y = -(_G.depth_ft or 400.0)
         player.z = _G.sub_z or player.z
         player.heading_deg = _G.heading_deg or player.heading_deg
+        player.turn_rate_dps = _G.turn_rate_dps or 0.0
+        player.pitch_deg = _G.pitch_deg or 0.0
         if player.destroyed then
             player.hull = 0.0
             player.speed_kts = 0.0
@@ -436,13 +597,40 @@ function update(self, dt)
                     role = "weapon",
                     x = tp.x, y = tp.y or -400.0, z = tp.z,
                     heading_deg = tp.heading_deg or 0.0,
-                    speed_kts = tp.speed_kts or 45.0,
-                    cavitation = 1.0,
+                    speed_kts = tp.speed_kts or 42.0,
+                    cavitation = tp.cavitation or 0.55,
                 })
             else
                 entry.x, entry.y, entry.z = tp.x, tp.y or entry.y, tp.z
                 if tp.heading_deg then entry.heading_deg = tp.heading_deg end
                 if tp.speed_kts then entry.speed_kts = tp.speed_kts end
+                if tp.cavitation ~= nil then entry.cavitation = tp.cavitation end
+            end
+        end
+    end
+
+    -- Push live fire-control TMA intercept updates down intact player torpedo guidance wires (~4 Hz)
+    self.fc_wire_accum = (self.fc_wire_accum or 0.0) + dt
+    if self.fc_wire_accum >= 0.25 and player and not player.destroyed then
+        self.fc_wire_accum = 0.0
+        local tlist = _G.active_torpedoes or {}
+        local ttel = _G.torpedo_telemetry or {}
+        local p_pos = vmath.vector3(player.x or 0.0, player.y or -400.0, player.z or 0.0)
+        for i = 1, #tlist do
+            local te = tlist[i]
+            if te.owner == "sub" and te.id then
+                local tel = ttel[te.id]
+                local live = tel and tel.live or nil
+                if live and live.wire_intact and live.guidance_mode == "auto" then
+                    local tkey = live.target_key or self.focused_contact_id
+                    local tc = tkey and _G.tma_contacts and _G.tma_contacts[tkey] or nil
+                    if tc and tc.active then
+                        local sol = torpedo_guidance.build_fire_control_solution(
+                            p_pos, player.heading_deg or 0.0, tc, registry.get(tkey), math.abs(player.y or -400.0)
+                        )
+                        pcall(msg.post, te.id, "fc_solution_update", sol)
+                    end
+                end
             end
         end
     end
@@ -504,7 +692,26 @@ function update(self, dt)
         end
     end
 
-    level_loader.update(self.level_state, dt)
+    local ev_ctx = {
+        state = self.level_state,
+        dt = dt,
+        elapsed = self.level_state and self.level_state.elapsed or 0.0,
+        registry = registry,
+        spawn_object = function(obj)
+            return spawn_level_object(self, obj)
+        end,
+        set_posture = function(target, posture)
+            if target == "hostile" or target == "friendly" or target == "neutral" or target == "all" then
+                apply_posture(nil, target, posture)
+            else
+                apply_posture(target, nil, posture)
+            end
+        end,
+        set_objective = function(obj_id, status)
+            level_loader.set_objective_status(self.level_state, obj_id, status)
+        end,
+    }
+    level_loader.update(self.level_state, dt, ev_ctx)
 
     if player and not player.destroyed then
         step_player_passive_sonar(self, player, dt)
@@ -520,6 +727,8 @@ function on_message(self, message_id, message, sender)
         registry.unregister(message.id)
     elseif message_id == hash("set_objective") and message.id and message.status then
         level_loader.set_objective_status(self.level_state, message.id, message.status)
+    elseif message_id == hash("set_posture") and message and message.posture then
+        apply_posture(message.id, message.faction, message.posture)
     elseif message_id == hash("focus_contact") or message_id == hash("focus_waterfall_contact") then
         local cid = message and message.id or nil
         if (message and message.clear) or (cid == nil) or (cid == self.focused_contact_id) then
@@ -536,39 +745,85 @@ function on_message(self, message_id, message, sender)
         end
         _G.focused_contact_id = self.focused_contact_id
     elseif message_id == hash("player_pinged") then
-        -- Emit a PING transient on player sub and broadcast to ALL live hostile AI subs
-        msg.post("/submarine", "emit_transient", { kind = "PING", duration = 2.5 })
+        -- Emit a 360° PING passive transient only for omnidirectional pings;
+        -- directional pings are evaluated per-listener via exact frustum & sidelobe counter-detection!
+        local mode = (message and message.mode) or "omni"
+        if mode ~= "directional" then
+            msg.post("/submarine", "emit_transient", { kind = "PING", duration = 2.5 })
+        end
         local px = (message and message.x) or _G.sub_x or 0.0
         local py = (message and message.y) or -(_G.depth_ft or 400.0)
         local pz = (message and message.z) or _G.sub_z or -220.0
-        for eid, obj in pairs(registry.by_faction("hostile")) do
-            if not obj.destroyed and obj.go_id then
-                msg.post(obj.go_id, "player_pinged", { x = px, y = py, z = pz })
-            end
-        end
+        local payload = {
+            x = px,
+            y = py,
+            z = pz,
+            origin = vmath.vector3(px, py, pz),
+            mode = mode,
+            beam_rot = message and message.beam_rot or nil,
+            hfov_deg = message and message.hfov_deg or 30.0,
+            vfov_deg = message and message.vfov_deg or 25.0,
+            max_range_ft = message and message.max_range_ft or 30000.0,
+            receive_beams = message and message.receive_beams or 16,
+            sidelobe_range_ratio = message and message.sidelobe_range_ratio or 0.22,
+        }
+        -- Deliver counter-detection to hostiles at physical one-way speed of sound (t = D / c), not instantaneously
+        self.pending_player_pings = self.pending_player_pings or {}
+        self.pending_player_pings[#self.pending_player_pings + 1] = {
+            origin = vmath.vector3(px, py, pz),
+            payload = payload,
+            travel_r = 0.0,
+            max_r = (payload.max_range_ft or 30000.0) * 2.0 + 300.0,
+            delivered = {},
+        }
     elseif message_id == hash("fire_player_torpedo") then
+        if _G.level_rules and _G.level_rules.allow_player_torpedoes == false then
+            return
+        end
         local player = registry.get("submarine")
         if not player or player.destroyed then return end
+        local target_key = (message and message.target) or self.focused_contact_id
         msg.post("/submarine", "open_tube_and_fire", {
             tube = (message and message.tube) or 1,
-            target = (message and message.target) or self.focused_contact_id or "enemy_sub",
+            target = target_key,
             weapon_class = (message and message.weapon_class) or "mk48",
+            speed_profile = message and message.speed_profile or nil,
+            sonar_mode = message and message.sonar_mode or nil,
+            search_pattern = message and message.search_pattern or nil,
         })
     elseif message_id == hash("spawn_player_weapon") then
         local wclass = (message and message.weapon_class) or "mk48"
         local wspec = WEAPON_FACTORIES[wclass] or WEAPON_FACTORIES.mk48
         if not wspec then return end
-        local target_key = (message and message.target) or "enemy_sub"
+        local target_key = message and message.target or nil
         if target_key == "enemy" then target_key = "enemy_sub" end
-        local tc = _G.tma_contacts and _G.tma_contacts[target_key]
-        local sol_q = (tc and tc.confidence) or _G.player_solution_quality or 0.25
+        local tc = target_key and _G.tma_contacts and _G.tma_contacts[target_key] or nil
         local spawn_pos = message.spawn_pos or vmath.vector3(_G.sub_x or 0.0, -(_G.depth_ft or 400.0), _G.sub_z or -220.0)
         local launch_yaw = message.launch_yaw or 0.0
+        local player = registry.get("submarine")
+        local p_pos = vmath.vector3(player and player.x or spawn_pos.x, player and player.y or spawn_pos.y, player and player.z or spawn_pos.z)
+        local p_hdg = (player and player.heading_deg) or _G.heading_deg or 0.0
+        local sol = torpedo_guidance.build_fire_control_solution(
+            p_pos, p_hdg, tc, target_key and registry.get(target_key) or nil, math.abs(p_pos.y)
+        )
 
         _G.active_torpedo_owner = "sub"
         _G.torp_launch_yaw = launch_yaw
         _G.torpedo_locked_target = target_key
-        _G.torpedo_solution_quality = math.max(0.15, math.min(0.95, sol_q))
+        _G.torpedo_solution_quality = sol.confidence or 0.0
+        _G._pending_torpedo_launch = {
+            owner = "sub",
+            shooter_id = "submarine",
+            tube = message and message.tube or 1,
+            target_key = target_key,
+            launch_yaw = launch_yaw,
+            solution = sol,
+            speed_profile = message and message.speed_profile or (wspec.specs and wspec.specs.default_speed_profile) or "cruise",
+            sonar_mode = message and message.sonar_mode or "auto",
+            search_pattern = message and message.search_pattern or "snake",
+            ordered_depth_ft = sol.depth_ft,
+            wire_enabled = true,
+        }
         local ids = collectionfactory.create(wspec.factory, spawn_pos, vmath.quat_rotation_y(launch_yaw))
         if ids then
             local torp_id = ids[wspec.root]
@@ -576,21 +831,36 @@ function on_message(self, message_id, message, sender)
                 for _, id in pairs(ids) do torp_id = id; break end
             end
             local rotor_id = wspec.rotor and ids[wspec.rotor] or nil
+            local cone_id = wspec.cone and ids[wspec.cone] or nil
             _G.active_torpedo = torp_id
             _G.active_torpedo_rotor = rotor_id
+            _G.selected_fc_torp_id = torp_id
             _G.active_torpedoes = _G.active_torpedoes or {}
             table.insert(_G.active_torpedoes, {
                 id = torp_id,
                 rotor = rotor_id,
+                cone = cone_id,
                 owner = "sub",
+                tube = message and message.tube or 1,
                 class = wclass,
                 name = (wspec.specs and wspec.specs.name) or "TORPEDO",
             })
-            msg.post(torp_id, "spawn_init", { rotor = rotor_id })
+            msg.post(torp_id, "spawn_init", { rotor = rotor_id, cone = cone_id })
             _G.torp_ping_enabled = true
             _G.player_torpedo_ammo = math.max(0, (_G.player_torpedo_ammo or 24) - 1)
             -- Torpedo launch emits a loud 3s LAUNCH transient detectable by enemies
             msg.post("/submarine", "emit_transient", { kind = "LAUNCH", duration = 3.0 })
+        end
+    elseif message_id == hash("torpedo_command") and message and message.torp_id and message.cmd then
+        pcall(msg.post, message.torp_id, "wire_command", message)
+    elseif message_id == hash("torpedo_wire_broken") and message then
+        if message.owner == "sub" and message.tube then
+            pcall(msg.post, "/submarine", "tube_wire_released", { tube = message.tube })
+            pcall(msg.post, "/ui#gui", "tube_wire_released", {
+                tube = message.tube,
+                status = message.status,
+                reason = message.reason,
+            })
         end
     elseif message_id == hash("damage") and message.id then
         local destroyed, hull, entry = world_object.damage(message.id, message.amount or 0.0)
@@ -616,8 +886,9 @@ function on_message(self, message_id, message, sender)
                 _G.enemy_sub_z = nil
                 if _G.tma_contacts then _G.tma_contacts[message.id] = nil end
                 if _G.ping_sources then _G.ping_sources[message.id] = nil end
-                local gid = (entry and entry.go_id) or "/enemy_sub"
-                pcall(go.delete, gid, true)
+                if entry and entry.go_id then
+                    pcall(go.delete, entry.go_id, true)
+                end
             end
         elseif destroyed and entry and entry.role == "ai" and entry.go_id then
             if _G.tma_contacts then _G.tma_contacts[message.id] = nil end
@@ -630,7 +901,7 @@ function on_message(self, message_id, message, sender)
     elseif message_id == hash("restart_level") then
         -- Delete dynamically spawned AI, torpedoes, and decoys before re-running level init
         for oid, obj in pairs(registry.all()) do
-            if obj.role == "ai" and oid ~= "enemy_sub" and obj.go_id then
+            if obj.role == "ai" and obj.go_id then
                 pcall(go.delete, obj.go_id, true)
             elseif (obj.role == "weapon" or obj.role == "countermeasure") and obj.go_id then
                 pcall(go.delete, obj.go_id, true)
@@ -691,6 +962,9 @@ function on_message(self, message_id, message, sender)
         _G.active_torpedo_rotor = nil
         _G.active_torpedoes = {}
         _G.torpedo_positions = {}
+        _G.torpedo_telemetry = {}
+        _G._pending_torpedo_launch = nil
+        _G.selected_fc_torp_id = nil
         _G.active_decoys = {}
         _G.decoy_positions = {}
         _G.player_torpedo_ammo = 24
@@ -708,8 +982,8 @@ function on_message(self, message_id, message, sender)
             _G.target_depth_ft = math.abs(player.y)
             _G.depth_m = _G.depth_ft * 0.3048
             _G.heading_deg = player.heading_deg or 0.0
-            _G.throttle = player.throttle or 0.67
-            _G.current_throttle = player.throttle or 0.67
+            _G.throttle = player.throttle or 0.33
+            _G.current_throttle = player.throttle or 0.33
             _G.ordered_pitch_deg = 0.0
             _G.rudder_order = 0.0
             pcall(msg.post, "/submarine", "reset_state", {
@@ -717,23 +991,17 @@ function on_message(self, message_id, message, sender)
                 y = player.y,
                 z = player.z,
                 heading_deg = player.heading_deg or 0.0,
-                throttle = player.throttle or 0.67,
+                throttle = player.throttle or 0.33,
             })
         end
 
-        -- Reposition primary enemy_sub to its freshly rolled level position and reset its AI/timers
+        -- Sync primary enemy_sub globals from its freshly spawned factory instance
         local enemy = registry.get("enemy_sub")
         if enemy then
             _G.enemy_sub_x = enemy.x
             _G.enemy_sub_y = enemy.y
             _G.enemy_sub_z = enemy.z
             _G.enemy_sub_heading_deg = enemy.heading_deg or 180.0
-            pcall(msg.post, "/enemy_sub", "reset_state", {
-                x = enemy.x,
-                y = enemy.y,
-                z = enemy.z,
-                first_transient_sec = enemy.first_transient_sec,
-            })
         end
 
         -- Reset UI timers, ammo display, tube reloads, decoy tubes, and waterfall history

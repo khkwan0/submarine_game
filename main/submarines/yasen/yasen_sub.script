@@ -3,6 +3,26 @@ local quality = require("main.core.quality")
 local world_object = require("main.core.world_object")
 local registry = require("main.core.registry")
 local tma = require("main.core.tma")
+local sonar_frustum = require("main.core.sonar_frustum")
+local torpedo_guidance = require("main.core.torpedo_guidance")
+
+-- Active ping capabilities for Yasen-class (Directional Bow Frustum only; no Omnidirectional)
+local ACTIVE_SONAR = specs.active_sonar or {
+    omni_enabled = false,
+    directional_enabled = true,
+    bow_dome_local = vmath.vector3(0.0, 0.0, -62.0),
+    directional_base_range_ft = 28000.0,
+    hfov_min_deg = 3.0,
+    hfov_max_deg = 110.0,
+    hfov_default_deg = 28.0,
+    vfov_min_deg = 15.0,
+    vfov_max_deg = 45.0,
+    vfov_default_deg = 24.0,
+    max_swivel_az_deg = 125.0,
+    max_swivel_el_deg = 40.0,
+    digital_receive_beams = 40,
+    sidelobe_range_ratio = 0.24,
+}
 
 go.property("speed", 33.756)       -- 20 kts in ft/s (1 Defold unit = 1 ft)
 go.property("inertia", 0.65)
@@ -13,6 +33,21 @@ go.property("reload_time", 28.0)   -- seconds between salvos if no torpedo activ
 go.property("max_torpedoes", 24) -- full Virginia-class torpedo room load (4 tubes + reloads)
 
 local BASE_ROT = vmath.quat_rotation_y(math.pi)
+
+local VALID_POSTURES = {
+    passive = "passive", -- Tutorial/target mode: straight steady heading/speed/depth, no towed array, no attacks
+    patrol  = "patrol",  -- Steady patrol legs (45-75s steady course/speed/depth), disciplined quiet rudder
+    search  = "search",  -- Active sweeping weave (±45° S-turns, depth/speed sweeps across thermocline)
+    weave   = "search",  -- Alias for sweeping search posture
+    transit = "transit", -- Straight steady high-speed transit
+    attack  = "attack",  -- Aggressive hunter-killer sweep, faster focus & closing TMA legs
+    evade   = "evade",   -- Defensive break-contact evasion (turns away, crosses layer, holds fire)
+}
+
+local function normalize_posture(p)
+    if type(p) ~= "string" then return "patrol" end
+    return VALID_POSTURES[string.lower(p)] or "patrol"
+end
 
 function init(self)
     if not _G._rng_seeded then
@@ -32,12 +67,17 @@ function init(self)
     self.throttle = 0.60
     self.current_throttle = 0.60
 
-    -- Acoustic hunting state: high uncertainty = wide search swaths, varied speed/depth & occasional noisy mistakes
+    -- Acoustic hunting & posture state (supports "patrol", "search", "transit", "attack", "evade")
+    self.ordered_posture = "patrol"
     self.wander_phase = math.random() * math.pi * 2.0
     self.depth_phase = math.random() * math.pi * 2.0
     self.speed_phase = math.random() * math.pi * 2.0
+    self.patrol_leg_timer = 0.0
+    self.patrol_leg_yaw = nil
+    self.patrol_leg_throttle = nil
+    self.patrol_leg_depth_ft = nil
     self.first_transient_sec = 20.0
-    self.mistake_timer = 24.0 + math.random() * 12.0
+    self.mistake_timer = 75.0 + math.random() * 45.0
     self.mistake_duration = 0.0
     self.transient_timer = 20.0
     self.transient_duration = 0.0
@@ -45,9 +85,15 @@ function init(self)
     self.wander_sign = (math.random() < 0.5) and -1.0 or 1.0
     self.ping_lock_timer = 0.0
     self.ping_datum = nil
+    self.pending_pings = {}
+    self.awaiting_attack_echo = false
     self.player_tma = tma.new_contact("submarine", "PLAYER")
     self.tma_leg_sign = (math.random() < 0.5) and -1.0 or 1.0
     self.tma_leg_timer = 0.0
+    self.tma_leg_period = 18.0 + math.random() * 8.0
+    self.ai_is_focused = false
+    self.focus_acquire_timer = 0.0
+    self.focus_delay_sec = 8.0 + math.random() * 6.0
     self.uncertainty = 1.0
     self.solution_quality = 0.0
     self.cavitation = 0.0
@@ -57,6 +103,7 @@ function init(self)
     self.depth_ft = 400.0
     self.towed_array_state = "retracted"
     self.towed_array_progress = 0.0
+    self.towed_array_cooldown = 0.0
     _G.enemy_cavitation = 0.0
     _G.enemy_transient = nil
 
@@ -71,17 +118,10 @@ function init(self)
     local reg_id = _G._pending_spawn_id or "enemy_sub"
     _G._pending_spawn_id = nil
     self.is_primary = (reg_id == "enemy_sub")
-    if self.is_primary then
-        self.rudder_url = "/enemy_rudder_top"
-        self.bow_url = "/enemy_bow_plane"
-        self.aft_url = "/enemy_stern_planes"
-        self.part_models = { "/enemy_rotor#model", "/enemy_bow_plane#model", "/enemy_stern_planes#model", "/enemy_rudder_top#model" }
-    else
-        self.rudder_url = nil
-        self.bow_url = nil
-        self.aft_url = nil
-        self.part_models = {}
-    end
+    self.rudder_url = nil
+    self.bow_url = nil
+    self.aft_url = nil
+    self.part_models = {}
 
     local entry = world_object.init(self, {
         id = reg_id,
@@ -91,6 +131,9 @@ function init(self)
         role = "ai",
         pos = "random",
     })
+    if entry and (entry.ordered_posture or entry.posture) then
+        self.ordered_posture = normalize_posture(entry.ordered_posture or entry.posture)
+    end
     if entry and entry.first_transient_sec then
         self._rules_applied = true
         self.first_transient_sec = entry.first_transient_sec
@@ -98,18 +141,26 @@ function init(self)
         self.mistake_timer = entry.first_transient_sec + 4.0 + math.random() * 12.0
     end
     local p = go.get_position()
-    -- Start facing generally toward the player (±25 deg) so the enemy doesn't immediately whip a hard turn knuckle at spawn
-    local dx_p = 0.0 - p.x
-    local dz_p = -220.0 - p.z
-    self.yaw = math.atan2(dx_p, dz_p) + math.rad((math.random() - 0.5) * 50.0)
+    self.depth_ft = math.max(40.0, math.abs(p.y))
+    self.target_depth_ft = self.depth_ft
+    -- Honor level-authored patrol heading/throttle (never omnisciently face the player at spawn)
+    if entry and entry.heading_deg ~= nil then
+        self.yaw = -math.rad(entry.heading_deg)
+    else
+        self.yaw = math.random() * math.pi * 2.0
+    end
+    if entry and entry.throttle ~= nil then
+        self.throttle = entry.throttle
+        self.current_throttle = entry.throttle
+    end
     if self.is_primary then
         _G.enemy_sub_x = p.x
+        _G.enemy_sub_y = p.y
+        _G.enemy_sub_z = p.z
+        _G.enemy_sub_heading_deg = (-math.deg(self.yaw)) % 360.0
+        _G.enemy_sub_speed_kts = self.speed / 0.5626
+        _G.enemy_sub_depth_m = self.depth_ft / 3.28084
     end
-    _G.enemy_sub_y = p.y
-    _G.enemy_sub_z = p.z
-    _G.enemy_sub_heading_deg = 0.0
-    _G.enemy_sub_speed_kts = self.speed / 0.5626
-    _G.enemy_sub_depth_m = _G.depth_m or 121.92
 end
 
 function on_message(self, message_id, message, sender)
@@ -130,6 +181,16 @@ function on_message(self, message_id, message, sender)
             self.transient_timer = message.first_transient_sec
             self.mistake_timer = message.first_transient_sec + 4.0 + math.random() * 12.0
         end
+        if message.posture then
+            self.ordered_posture = normalize_posture(message.posture)
+        end
+        return
+    end
+    if message_id == hash("set_posture") and message and message.posture then
+        self.ordered_posture = normalize_posture(message.posture)
+        self.patrol_base_yaw = self.yaw
+        self.patrol_leg_yaw = self.yaw
+        self.patrol_leg_timer = 0.0
         return
     end
     if message_id == hash("reset_state") then
@@ -154,41 +215,92 @@ function on_message(self, message_id, message, sender)
         self.active_transient = nil
         self.ping_lock_timer = 0.0
         self.ping_datum = nil
+        self.pending_pings = {}
+        self.awaiting_attack_echo = false
         self.last_known_player_pos = nil
+        self.ordered_posture = normalize_posture(message and message.posture)
+        self.wander_phase = math.random() * math.pi * 2.0
+        self.depth_phase = math.random() * math.pi * 2.0
+        self.speed_phase = math.random() * math.pi * 2.0
         self.patrol_base_yaw = nil
+        self.patrol_leg_timer = 0.0
+        self.patrol_leg_yaw = nil
+        self.patrol_leg_throttle = nil
+        self.patrol_leg_depth_ft = nil
         self.player_tma = tma.new_contact("submarine", "PLAYER")
         self.tma_leg_timer = 0.0
+        self.tma_leg_period = 18.0 + math.random() * 8.0
+        self.ai_is_focused = false
+        self.focus_acquire_timer = 0.0
+        self.focus_delay_sec = 8.0 + math.random() * 6.0
         self.uncertainty = 1.0
         self.solution_quality = 0.0
         self.cavitation = 0.0
         self.posture = "SEARCHING"
         self.towed_array_state = "retracted"
         self.towed_array_progress = 0.0
+        self.towed_array_cooldown = 0.0
         if message and message.x and message.y and message.z then
             self.depth_ft = math.abs(message.y)
             self.target_depth_ft = self.depth_ft
             go.set_position(vmath.vector3(message.x, message.y, message.z))
-            local dx_p = 0.0 - message.x
-            local dz_p = -220.0 - message.z
-            self.yaw = math.atan2(dx_p, dz_p) + math.rad((math.random() - 0.5) * 50.0)
+            if message.heading_deg ~= nil then
+                self.yaw = -math.rad(message.heading_deg)
+            else
+                self.yaw = math.random() * math.pi * 2.0
+            end
+            if message.throttle ~= nil then
+                self.throttle = message.throttle
+                self.current_throttle = message.throttle
+            end
         end
         return
     end
     if message_id == hash("player_pinged") then
-        -- Player sent an active ping: if within sonar range (~25,000 ft), drastically reduce uncertainty!
+        -- Symmetric counter-detection: Omni illuminates 360°; Directional only fully alerts
+        -- listeners inside the frustum main lobe (or faint sidelobes at close range).
         local my_pos = go.get_world_position()
         local px = message.x or 0.0
+        local py = message.y or -400.0
         local pz = message.z or 0.0
-        local d = math.sqrt((my_pos.x - px) ^ 2 + (my_pos.z - pz) ^ 2)
-        -- Active pings advertise the submarine at ~2x its own detection range (60,000 ft / 20,000 yd)
-        if d <= 60000.0 then
-            self.ping_datum = vmath.vector3(px, message.y or -400.0, pz)
-            self.ping_lock_timer = 26.0
-            if self.player_tma then
-                tma.update_fix(self.player_tma, px, message.y or -400.0, pz, nil, nil, "active", 1.0, specs.sonar)
+        local heard, is_main_lobe, strength = sonar_frustum.counter_detection(message, my_pos)
+        if heard then
+            local dx_p = px - my_pos.x
+            local dy_p = py - my_pos.y
+            local dz_p = pz - my_pos.z
+            local true_dist = math.sqrt(dx_p * dx_p + dy_p * dy_p + dz_p * dz_p)
+            local brg = (-math.deg(math.atan2(dx_p, dz_p))) % 360.0
+            local layer_ft = _G.layer_depth_ft or 300.0
+            local my_d = math.abs(my_pos.y or -400.0)
+            local p_d = math.abs(py or -400.0)
+            local across_layer = (my_d < layer_ft and p_d > layer_ft) or (my_d > layer_ft and p_d < layer_ft)
+            local est_ft, err_ft = tma.estimate_intercept_range(true_dist, is_main_lobe, across_layer)
+            local brg_rad = math.rad(brg)
+            local est_x = my_pos.x - math.sin(brg_rad) * est_ft
+            local est_z = my_pos.z + math.cos(brg_rad) * est_ft
+            if is_main_lobe then
+                self.ping_datum = vmath.vector3(est_x, my_pos.y, est_z)
+                self.ping_lock_timer = 26.0
+                if self.player_tma then
+                    self.player_tma.intercept_range_ft = est_ft
+                    self.player_tma.intercept_range_err_ft = err_ft
+                    self.player_tma.bearing_deg = brg
+                    tma.update_fix(self.player_tma, est_x, my_pos.y, est_z, nil, nil, "intercept", strength, specs.sonar)
+                end
+                self.solution_quality = self.player_tma and math.max(self.player_tma.confidence, self.player_tma.target_confidence) or 0.52
+                self.uncertainty = math.max(0.15, 1.0 - self.solution_quality)
+            else
+                -- Weak off-axis sidelobe: brief passive bearing cue rather than an instant lock
+                self.ping_lock_timer = math.max(self.ping_lock_timer, 8.0)
+                if self.player_tma then
+                    self.player_tma.intercept_range_ft = est_ft
+                    self.player_tma.intercept_range_err_ft = err_ft
+                    self.player_tma.bearing_deg = brg
+                    tma.update_fix(self.player_tma, est_x, my_pos.y, est_z, nil, nil, "passive", strength, specs.sonar)
+                end
+                self.solution_quality = self.player_tma and math.max(self.player_tma.confidence, self.player_tma.target_confidence) or self.solution_quality
+                self.uncertainty = math.max(0.20, 1.0 - self.solution_quality)
             end
-            self.solution_quality = self.player_tma and math.max(self.player_tma.confidence, self.player_tma.target_confidence) or 0.75
-            self.uncertainty = math.max(0.05, 1.0 - self.solution_quality)
         end
     end
 end
@@ -199,21 +311,175 @@ local function has_live_torpedo(self)
         and _G.torpedo_positions[self.active_torp_id] ~= nil
 end
 
+-- Transmit a directional bow-frustum ping and queue its two-way speed-of-sound propagation:
+--   t = D/c  -> wavefront reaches player (player hears ping / intercept bearing + estimated range)
+--   t = 2D/c -> reflected echo arrives back at Yasen (Yasen only THEN learns exact range & depth)
+local function emit_directional_ping(self, dome_pos, beam_rot, hfov, vfov, max_rng, rx_beams, is_attack_ping)
+    local ping_desc = {
+        origin = dome_pos,
+        source = "enemy",
+        mode = "directional",
+        beam_rot = beam_rot,
+        hfov_deg = hfov,
+        vfov_deg = vfov,
+        max_range_ft = max_rng,
+        receive_beams = rx_beams,
+        sidelobe_range_ratio = ACTIVE_SONAR.sidelobe_range_ratio,
+    }
+    msg.post("/ping_sphere", "fire_ping_at", ping_desc)
+    if (_G.focus_kind or "sub") == "enemy" then
+        sound.play("/submarine#ping_sound")
+    end
+    self.pending_pings = self.pending_pings or {}
+    self.pending_pings[#self.pending_pings + 1] = {
+        origin = vmath.vector3(dome_pos.x, dome_pos.y, dome_pos.z),
+        ping_desc = ping_desc,
+        travel_r = 0.0,
+        max_listen_r = max_rng * 2.0 + 300.0,
+        reached_player = false,
+        echo_pending = false,
+        echo_hit_pos = nil,
+        echo_hit_q = nil,
+        echo_travel_r = 0.0,
+        is_attack_ping = (is_attack_ping == true),
+    }
+    if is_attack_ping then
+        self.awaiting_attack_echo = true
+    end
+end
+
+local function step_pending_pings(self, pos, sub_pos, dt)
+    local list = self.pending_pings
+    if not list or #list == 0 then return end
+    local c_fps = sonar_frustum.SOUND_SPEED_FPS or 4921.26
+    for i = #list, 1, -1 do
+        local p = list[i]
+        if not p.reached_player then
+            p.travel_r = p.travel_r + c_fps * dt
+            local to_p = sub_pos - p.origin
+            local d_out = vmath.length(to_p)
+            if p.travel_r >= d_out then
+                p.reached_player = true
+                -- Outbound wavefront arrives at player (t = D/c): player intercepts ping NOW,
+                -- while pinger must still wait for the reflected echo to travel back!
+                local player_heard, player_main_lobe = sonar_frustum.counter_detection(p.ping_desc, sub_pos)
+                if player_heard then
+                    if (_G.focus_kind or "sub") ~= "enemy" then
+                        sound.play("/submarine#recv_ping_sound")
+                    end
+                    _G.ping_sources = _G.ping_sources or {}
+                    local pkey = self.obj_id or "enemy_sub"
+                    local pnum = tostring(pkey):match("_(%d+)$") or "1"
+                    _G.ping_sources[pkey] = {
+                        name = "ENEMY " .. pnum,
+                        x = p.origin.x,
+                        y = p.origin.y,
+                        z = p.origin.z,
+                        ttl = player_main_lobe and 8.0 or 4.5,
+                        max_ttl = player_main_lobe and 8.0 or 4.5,
+                        quality = player_main_lobe and 1.0 or 0.45,
+                        main_lobe = player_main_lobe == true,
+                        is_intercept = true,
+                    }
+                    if player_main_lobe then
+                        _G.hull_scans = _G.hull_scans or {}
+                        local wave_dir = (d_out > 0.01) and (to_p / d_out) or vmath.vector3(0, 0, 1)
+                        local srot = go.get_world_rotation("/submarine")
+                        local proj_half = math.abs(vmath.dot(wave_dir, vmath.rotate(srot, vmath.vector3(0, 0, 1)))) * 152.0
+                                        + math.abs(vmath.dot(wave_dir, vmath.rotate(srot, vmath.vector3(1, 0, 0)))) * 11.0
+                                        + math.abs(vmath.dot(wave_dir, vmath.rotate(srot, vmath.vector3(0, 1, 0)))) * 14.0
+                        _G.hull_scans["sub"] = {
+                            ox = p.origin.x, oy = p.origin.y, oz = p.origin.z,
+                            r = math.max(0.0, d_out - proj_half),
+                            r_end = d_out + proj_half + 95.0,
+                            speed = math.max(12.0, proj_half * 2.0) / 0.22,
+                        }
+                    end
+                end
+                local hit_player, _, _, _, _, hit_q = sonar_frustum.test_frustum(
+                    p.origin, p.ping_desc.beam_rot, p.ping_desc.hfov_deg, p.ping_desc.vfov_deg,
+                    p.ping_desc.max_range_ft, sub_pos, 140.0, p.ping_desc.receive_beams
+                )
+                if hit_player then
+                    -- Echo bounces off player's hull at t = D/c and begins traveling back toward Yasen
+                    p.echo_pending = true
+                    p.echo_hit_pos = vmath.vector3(sub_pos.x, sub_pos.y, sub_pos.z)
+                    p.echo_hit_q = hit_q
+                    p.echo_travel_r = math.max(0.0, p.travel_r - d_out)
+                else
+                    if p.is_attack_ping then
+                        self.awaiting_attack_echo = false
+                        self.fire_timer = math.max(self.fire_timer or 0.0, 4.0)
+                    end
+                    table.remove(list, i)
+                end
+            elseif p.travel_r > p.max_listen_r then
+                if p.is_attack_ping then
+                    self.awaiting_attack_echo = false
+                    self.fire_timer = math.max(self.fire_timer or 0.0, 4.0)
+                end
+                table.remove(list, i)
+            end
+        elseif p.echo_pending then
+            p.echo_travel_r = p.echo_travel_r + c_fps * dt
+            local d_back = vmath.length(pos - p.echo_hit_pos)
+            if p.echo_travel_r >= d_back then
+                -- Reflected echo arrives back at Yasen (t ~ 2D/c): Yasen now receives exact range & depth!
+                self.ping_datum = p.echo_hit_pos
+                self.ping_lock_timer = math.max(self.ping_lock_timer, p.is_attack_ping and 15.0 or 18.0)
+                if self.player_tma then
+                    self.player_tma.active_range_known = true
+                    self.player_tma.active_depth_known = true
+                    tma.update_fix(self.player_tma, p.echo_hit_pos.x, p.echo_hit_pos.y, p.echo_hit_pos.z, nil, nil, "active", p.echo_hit_q, specs.sonar)
+                end
+                self.solution_quality = self.player_tma and math.max(self.player_tma.confidence, self.player_tma.target_confidence) or 0.88
+                self.uncertainty = math.max(0.08, 1.0 - self.solution_quality)
+                if p.is_attack_ping then
+                    self.awaiting_attack_echo = false
+                    if self.launch_countdown < 0.0 and not has_live_torpedo(self) and self.fired_count < self.max_torpedoes then
+                        self.launch_countdown = 1.2
+                    end
+                end
+                table.remove(list, i)
+            elseif p.echo_travel_r > (p.ping_desc.max_range_ft * 1.5 + 600.0) then
+                if p.is_attack_ping then
+                    self.awaiting_attack_echo = false
+                end
+                table.remove(list, i)
+            end
+        end
+    end
+end
+
 local function fire_torpedo(self, launch_yaw)
     if self.fired_count >= self.max_torpedoes or has_live_torpedo(self) then
         return
     end
     local my_pos = go.get_world_position()
-    local sub_pos = go.get_world_position("/submarine")
-    local to_sub = sub_pos - my_pos
-    local true_yaw = math.atan2(to_sub.x, to_sub.z)
-    local launch_rot = vmath.quat_rotation_y(true_yaw)
+    local my_hdg = (-math.deg(self.yaw or 0.0)) % 360.0
+    local player_reg = registry.get("submarine")
+    local sol = torpedo_guidance.build_fire_control_solution(
+        my_pos, my_hdg, self.player_tma, player_reg, math.abs(my_pos.y)
+    )
+    local launch_rot = vmath.quat_rotation_y(self.yaw)
     local spawn_pos = my_pos
 
-    -- Set launch globals BEFORE collectionfactory.create so torpedo init() reads the exact values!
+    -- Launch symmetrically using the AI submarine's actual TMA firing solution & wire guidance
     _G.active_torpedo_owner = "enemy"
-    _G.torp_launch_yaw = true_yaw
-    _G.torpedo_solution_quality = self.solution_quality or 0.50
+    _G.torp_launch_yaw = self.yaw
+    _G.torpedo_solution_quality = sol.confidence or self.solution_quality or 0.50
+    _G._pending_torpedo_launch = {
+        owner = "enemy",
+        shooter_id = self.obj_id or "enemy_sub",
+        target_key = "submarine",
+        launch_yaw = self.yaw,
+        solution = sol,
+        speed_profile = "cruise",
+        sonar_mode = "auto",
+        search_pattern = "snake",
+        ordered_depth_ft = sol.depth_ft,
+        wire_enabled = true,
+    }
     local ids = collectionfactory.create("#torpedo_factory", spawn_pos, launch_rot)
     if ids then
         local torp_id = ids[hash("/torpedo")]
@@ -225,21 +491,30 @@ local function fire_torpedo(self, launch_yaw)
         end
         self.fired_count = self.fired_count + 1
         local rotor_id = ids[hash("/torpedo_rotor")]
+        local cone_id = ids[hash("/torpedo_cone")]
         self.active_torp_id = torp_id
         _G.active_torpedo = torp_id
         _G.active_torpedo_rotor = rotor_id
         _G.active_torpedoes = _G.active_torpedoes or {}
-        table.insert(_G.active_torpedoes, { id = torp_id, rotor = rotor_id, owner = "enemy" })
-        msg.post(torp_id, "spawn_init", { rotor = rotor_id })
+        table.insert(_G.active_torpedoes, { id = torp_id, rotor = rotor_id, cone = cone_id, owner = "enemy" })
+        msg.post(torp_id, "spawn_init", { rotor = rotor_id, cone = cone_id })
         _G.torp_ping_enabled = true
     end
 end
 
 function update(self, dt)
+    -- Skip update if this instance is pending deferred deletion after restart/respawn
+    local live_entry = self.obj_id and registry.get(self.obj_id)
+    if not live_entry or (live_entry.go_id and live_entry.go_id ~= go.get_id()) then
+        return
+    end
     if not _G.paused and not world_object.is_destroyed(self) then
         if not self._rules_applied then
             local entry = world_object.get_entry(self)
-            if entry and entry.first_transient_sec then
+            if entry and (entry.ordered_posture or entry.posture) then
+        self.ordered_posture = normalize_posture(entry.ordered_posture or entry.posture)
+    end
+    if entry and entry.first_transient_sec then
                 self._rules_applied = true
                 local first_t = entry.first_transient_sec
                 self.first_transient_sec = first_t
@@ -251,6 +526,7 @@ function update(self, dt)
 
         local pos = go.get_position()
         local sub_pos = go.get_world_position("/submarine")
+        step_pending_pings(self, pos, sub_pos, dt)
         local to_sub = sub_pos - pos
         local dist_to_sub = vmath.length(to_sub)
         local true_yaw = math.atan2(to_sub.x, to_sub.z)
@@ -258,22 +534,34 @@ function update(self, dt)
 
         -- Symmetric passive sonar & TMA using the exact same acoustic physics as the player
         local dmg_spd_mult = world_object.speed_multiplier(self)
-        -- Step Yasen-class towed sonar array (deploy while listening quietly, retract during high-speed intercept)
+        -- Step Yasen-class towed sonar array (rarely operated: deploy once quietly, long cooldown before switching)
         local ta = specs.towed_array
         local cur_spd_kts = math.abs(self.current_throttle * dmg_spd_mult * 20.0)
-        if ta and ta.enabled then
-            local want_deploy = (self.ping_lock_timer <= 0.0) and (cur_spd_kts <= (ta.max_ops_speed_kts or 15.0)) and (self.mistake_duration <= 0.0)
-            if want_deploy and (self.towed_array_state == "retracted" or self.towed_array_state == "retracting") and self.elapsed >= (self.first_transient_sec or 20.0) then
-                self.towed_array_state = "deploying"
-            elseif not want_deploy and (self.towed_array_state == "deployed" or self.towed_array_state == "deploying") then
-                self.towed_array_state = "retracting"
+        local ord_posture_pre = self.ordered_posture or "patrol"
+        local allow_ta = (_G.level_rules == nil or _G.level_rules.allow_enemy_towed_array ~= false)
+            and (ord_posture_pre ~= "passive")
+        if ta and ta.enabled and allow_ta then
+            self.towed_array_cooldown = math.max(0.0, (self.towed_array_cooldown or 0.0) - dt)
+            local want_deploy = (self.ping_lock_timer <= 0.0) and (cur_spd_kts <= (ta.max_ops_speed_kts or 15.0))
+            if self.towed_array_cooldown <= 0.0 then
+                if want_deploy and self.towed_array_state == "retracted" and self.elapsed >= (self.first_transient_sec or 20.0) then
+                    self.towed_array_state = "deploying"
+                elseif not want_deploy and self.towed_array_state == "deployed" then
+                    self.towed_array_state = "retracting"
+                end
             end
             if self.towed_array_state == "deploying" then
                 self.towed_array_progress = math.min(1.0, (self.towed_array_progress or 0.0) + dt / math.max(0.5, ta.deploy_time_sec or 22.0))
-                if self.towed_array_progress >= 1.0 then self.towed_array_state = "deployed" end
+                if self.towed_array_progress >= 1.0 then
+                    self.towed_array_state = "deployed"
+                    self.towed_array_cooldown = 180.0
+                end
             elseif self.towed_array_state == "retracting" then
                 self.towed_array_progress = math.max(0.0, (self.towed_array_progress or 0.0) - dt / math.max(0.5, ta.retract_time_sec or 18.0))
-                if self.towed_array_progress <= 0.0 then self.towed_array_state = "retracted" end
+                if self.towed_array_progress <= 0.0 then
+                    self.towed_array_state = "retracted"
+                    self.towed_array_cooldown = 180.0
+                end
             end
         end
 
@@ -299,15 +587,41 @@ function update(self, dt)
             cavitation = _G.cavitation or 0.0,
             transient = _G.player_transient,
         }
+        local ord_posture = self.ordered_posture or "patrol"
         local ptma = self.player_tma
         if ptma and not world_object.is_destroyed(player_entry) then
             local has_cue = (player_entry.transient ~= nil)
                 or ((player_entry.cavitation or 0.0) > 0.05)
                 or (ptma.active_mistake_kind ~= nil)
+                or (ptma.holding_track == true)
+                or ((ptma.tonal_integration or 0.0) >= 0.50)
                 or (self.ping_lock_timer > 0.0)
-            local ai_focused = ptma.active and has_cue
+            -- Human-like sonar operator reaction delay before focusing a new passive trace (scaled by posture)
+            if ptma.active and has_cue and not ptma.in_baffles then
+                if not self.ai_is_focused then
+                    local lt = ptma.last_transient
+                    local is_urgent = (self.ping_lock_timer > 0.0)
+                        or (lt == "PING" or lt == "LAUNCH" or lt == "TORP" or lt == "CAV")
+                    local posture_mult = (ord_posture == "attack") and 0.50 or ((ord_posture == "search") and 0.75 or 1.0)
+                    local need_delay = is_urgent
+                        and math.min(self.focus_delay_sec or 3.0, 3.0)
+                        or ((self.focus_delay_sec or 10.0) * posture_mult)
+                    self.focus_acquire_timer = (self.focus_acquire_timer or 0.0) + dt
+                    if self.focus_acquire_timer >= need_delay then
+                        self.ai_is_focused = true
+                        ptma.leg_ref_hdg = my_obs.heading_deg
+                        ptma.leg_turn_deg = 0.0
+                        ptma.leg_hold_t = 0.0
+                    end
+                end
+            else
+                self.ai_is_focused = false
+                self.focus_acquire_timer = 0.0
+                self.focus_delay_sec = 8.0 + math.random() * 6.0
+            end
+            local ai_focused = ptma.active and self.ai_is_focused
             local p_snr, p_across_layer = tma.step_passive_contact(
-                ptma, my_obs, player_entry, specs.sonar, layer_ft, ai_focused, dt, specs.towed_array
+                ptma, my_obs, player_entry, specs.sonar, layer_ft, ai_focused, dt, specs.towed_array, player_entry.acoustics
             )
             tma.step(ptma, dt, specs.sonar)
             self.player_across_layer = p_across_layer
@@ -316,41 +630,101 @@ function update(self, dt)
         self.solution_quality = (ptma and ptma.active) and (ptma.confidence or 0.0) or 0.0
         self.uncertainty = 1.0 - self.solution_quality
         local p_stage = (ptma and ptma.active) and ptma.stage or "none"
+        if ptma and ptma.active and (ptma.range_known or ptma.range_estimated) and (ptma.holding_track or self.solution_quality > 0.0) then
+            self.last_known_player_pos = vmath.vector3(ptma.datum_x, ptma.datum_y, ptma.datum_z)
+        end
 
         local desired_yaw
         local rules = _G.level_rules or {}
         local stealth = rules.enemy_stealth or 0.5
-        if self.ping_lock_timer > 0.0 then
-            -- Active ping detected: steer toward pinged bearing and match depth side of layer
+        local track_thresh = (ord_posture == "attack") and 0.14 or 0.18
+        if ord_posture == "passive" then
+            -- PASSIVE posture: hold exact initial heading, speed, and depth (never turns, never attacks)
+            if self.patrol_base_yaw == nil then
+                self.patrol_base_yaw = self.yaw
+            end
+            desired_yaw = self.patrol_base_yaw
+            self.target_depth_ft = self.target_depth_ft or self.depth_ft or 400.0
+        elseif ord_posture == "evade" then
+            -- EVADE posture: turn away from threat bearing/datum, jink, and cross thermocline to break contact
+            local threat_yaw
+            local threat_sprint = false
+            if _G.torpedo_positions then
+                for _, tp in pairs(_G.torpedo_positions) do
+                    if tp.owner == "sub" and tp.x and tp.z then
+                        local dxt = tp.x - pos.x
+                        local dzt = tp.z - pos.z
+                        if (dxt * dxt + dzt * dzt) <= (12000.0 * 12000.0) then
+                            threat_yaw = math.atan2(dxt, dzt)
+                            threat_sprint = true
+                            break
+                        end
+                    end
+                end
+            end
+            if not threat_yaw then
+                if self.ping_datum then
+                    threat_yaw = math.atan2(self.ping_datum.x - pos.x, self.ping_datum.z - pos.z)
+                elseif ptma and ptma.active and ptma.bearing_deg ~= nil then
+                    threat_yaw = -math.rad(ptma.bearing_deg)
+                elseif self.last_known_player_pos then
+                    threat_yaw = math.atan2(self.last_known_player_pos.x - pos.x, self.last_known_player_pos.z - pos.z)
+                else
+                    threat_yaw = (self.patrol_base_yaw or self.yaw)
+                end
+            end
+            self.wander_phase = (self.wander_phase or 0.0) + dt * 0.18
+            desired_yaw = threat_yaw + math.pi + math.sin(self.wander_phase) * math.rad(38.0)
+            self.throttle = threat_sprint and 0.85 or 0.36
+            self.target_depth_ft = (self.depth_ft < layer_ft) and (layer_ft + 260.0) or math.max(120.0, layer_ft - 120.0)
+        elseif self.ping_lock_timer > 0.0 then
+            -- Active ping / echo datum: steer toward datum bearing; only match target depth when depth is actually known
             self.ping_lock_timer = math.max(0.0, self.ping_lock_timer - dt)
-            self.last_known_player_pos = vmath.vector3(sub_pos.x, sub_pos.y, sub_pos.z)
-            desired_yaw = true_yaw
+            local datum = self.ping_datum or (ptma and ptma.active and vmath.vector3(ptma.datum_x, ptma.datum_y, ptma.datum_z)) or sub_pos
+            self.last_known_player_pos = vmath.vector3(datum.x, datum.y, datum.z)
+            local to_d = datum - pos
+            desired_yaw = math.atan2(to_d.x, to_d.z)
             self.throttle = 0.95
-            self.target_depth_ft = math.max(60.0, -sub_pos.y)
-        elseif self.solution_quality > 0.10 then
-            -- Player tracked above 10%: keep bearing toward player & update last known location
-            self.last_known_player_pos = vmath.vector3(sub_pos.x, sub_pos.y, sub_pos.z)
+            if ptma and ptma.depth_known then
+                self.target_depth_ft = math.max(60.0, -datum.y)
+            end
+        elseif self.ai_is_focused and self.solution_quality >= track_thresh then
+            -- Operator has focused the contact and developed an initial track: run parallax TMA legs on tracked bearing only
+            local track_yaw = -math.rad((ptma and ptma.bearing_deg) or 0.0)
             self.tma_leg_timer = (self.tma_leg_timer or 0.0) + dt
-            if self.tma_leg_timer >= 14.0 then
+            local leg_period = self.tma_leg_period or ((ord_posture == "attack") and 16.0 or 20.0)
+            if self.tma_leg_timer >= leg_period then
                 self.tma_leg_timer = 0.0
+                self.tma_leg_period = (ord_posture == "attack") and (14.0 + math.random() * 5.0) or (18.0 + math.random() * 8.0)
                 self.tma_leg_sign = -(self.tma_leg_sign or 1.0)
             end
             if p_stage == "solution" then
-                desired_yaw = true_yaw
-                self.throttle = (dist_to_sub > self.fire_range * 0.92) and 0.72 or 0.45
+                desired_yaw = track_yaw
+                local est_dist = (ptma and ptma.range_ft) or self.fire_range
+                if ord_posture == "attack" then
+                    self.throttle = (est_dist > self.fire_range * 0.85) and 0.80 or 0.55
+                else
+                    self.throttle = (est_dist > self.fire_range * 0.92) and 0.72 or 0.45
+                end
             else
-                -- Offset ±35 deg off bearing to build parallax while staying relatively quiet
-                desired_yaw = true_yaw + (self.tma_leg_sign or 1.0) * math.rad(35.0)
-                self.throttle = (dist_to_sub > 18000.0) and 0.75 or (0.42 + (1.0 - stealth) * 0.18)
+                -- Offset ±35 deg off passive bearing to build parallax while staying relatively quiet
+                desired_yaw = track_yaw + (self.tma_leg_sign or 1.0) * math.rad(35.0)
+                local known_far = ptma and ptma.range_known and ptma.range_ft and (ptma.range_ft > 18000.0)
+                if ord_posture == "attack" then
+                    self.throttle = known_far and 0.80 or 0.55
+                else
+                    self.throttle = known_far and 0.75 or (0.42 + (1.0 - stealth) * 0.14)
+                end
             end
-            -- If contact is faint across the thermocline layer, cross the layer to match!
-            if self.player_across_layer and (self.player_snr or 0.0) < 0.40 then
+            -- Only match target depth once depth is actually known (Leg 3 / active echo);
+            -- otherwise cross the thermocline only if a focused contact remains faint
+            if ptma and ptma.depth_known then
+                self.target_depth_ft = math.max(60.0, -(ptma.datum_y or -400.0))
+            elseif self.player_across_layer and (self.player_snr or 0.0) < 0.36 then
                 self.target_depth_ft = (self.depth_ft >= layer_ft) and math.max(80.0, layer_ft - 110.0) or (layer_ft + 140.0)
-            elseif p_stage ~= "waterfall" then
-                self.target_depth_ft = math.max(60.0, -sub_pos.y)
             end
         elseif self.last_known_player_pos ~= nil then
-            -- Track dropped below 10%: head to last known location and do large circles around it
+            -- Track dropped: head to last known datum and orbit smoothly
             local lkp = self.last_known_player_pos
             local dx_l = lkp.x - pos.x
             local dz_l = lkp.z - pos.z
@@ -366,44 +740,105 @@ function update(self, dt)
                 local pull = math.max(-0.8, math.min(0.8, r_err * 0.9))
                 desired_yaw = tangent_yaw - (self.wander_sign or 1.0) * pull
             end
-            self.speed_phase = self.speed_phase + dt * 0.08
-            self.depth_phase = self.depth_phase + dt * 0.05
+            local tr_cfg = rules.enemy_transit_interval or { min = 75.0, max = 135.0 }
+            local tr_span = math.max(0.0, (tr_cfg.max or 135.0) - (tr_cfg.min or 75.0))
             self.mistake_timer = self.mistake_timer - dt
             if self.mistake_duration > 0.0 then
                 self.mistake_duration = self.mistake_duration - dt
-                self.throttle = 1.25 -- noisy cavitation mistake burst!
+                self.throttle = (ord_posture == "attack") and 0.72 or 0.62
             elseif self.mistake_timer <= 0.0 then
-                self.mistake_duration = 4.0 + math.random() * 4.5
-                self.mistake_timer = (20.0 + math.random() * 20.0) * (0.6 + stealth * 0.8)
+                self.mistake_duration = 8.0 + math.random() * 6.0
+                self.mistake_timer = ((tr_cfg.min or 75.0) + math.random() * tr_span) * (0.75 + stealth * 0.5)
+            elseif ord_posture == "search" or ord_posture == "attack" then
+                self.speed_phase = (self.speed_phase or 0.0) + dt * 0.05
+                self.depth_phase = (self.depth_phase or 0.0) + dt * 0.04
+                self.throttle = (ord_posture == "attack")
+                    and (0.44 + 0.22 * (math.sin(self.speed_phase) * 0.5 + 0.5))
+                    or  (0.30 + 0.26 * (math.sin(self.speed_phase) * 0.5 + 0.5))
+                self.target_depth_ft = 160.0 + 480.0 * (math.sin(self.depth_phase) * 0.5 + 0.5)
             else
-                self.throttle = 0.48 + 0.20 * (math.sin(self.speed_phase) * 0.5 + 0.5)
+                self.throttle = self.patrol_leg_throttle or 0.38
+                if self.patrol_leg_depth_ft then
+                    self.target_depth_ft = self.patrol_leg_depth_ft
+                end
             end
-            self.target_depth_ft = 160.0 + 480.0 * (math.sin(self.depth_phase) * 0.5 + 0.5)
-        else
-            -- Player has never been tracked above 10%: blind patrol around initial heading (never home on player!)
+        elseif ord_posture == "search" or ord_posture == "attack" then
+            -- SEARCH / ATTACK (unalerted): active sinusoidal weaving S-turns + speed/depth sweeps across thermocline
             if self.patrol_base_yaw == nil then
                 self.patrol_base_yaw = self.yaw
             end
-            self.wander_phase = self.wander_phase + dt * 0.14
+            local weave_rate = (ord_posture == "attack") and 0.16 or 0.14
+            local weave_deg = (ord_posture == "attack") and 50.0 or 45.0
+            self.wander_phase = (self.wander_phase or 0.0) + dt * weave_rate
             local swath = math.sin(self.wander_phase) * 0.78 + math.cos(self.wander_phase * 0.41) * 0.22
-            desired_yaw = self.patrol_base_yaw + self.wander_sign * math.rad(45.0) * swath
+            desired_yaw = self.patrol_base_yaw + (self.wander_sign or 1.0) * math.rad(weave_deg) * swath
 
-            self.speed_phase = self.speed_phase + dt * 0.08
-            self.depth_phase = self.depth_phase + dt * 0.05
+            self.speed_phase = (self.speed_phase or 0.0) + dt * 0.05
+            self.depth_phase = (self.depth_phase or 0.0) + dt * 0.04
+            local tr_cfg = rules.enemy_transit_interval or { min = 75.0, max = 135.0 }
+            local tr_span = math.max(0.0, (tr_cfg.max or 135.0) - (tr_cfg.min or 75.0))
             self.mistake_timer = self.mistake_timer - dt
             if self.mistake_duration > 0.0 then
                 self.mistake_duration = self.mistake_duration - dt
-                self.throttle = 1.25 -- noisy cavitation mistake burst!
+                self.throttle = (ord_posture == "attack") and 0.74 or 0.68
             elseif self.mistake_timer <= 0.0 then
-                self.mistake_duration = 4.0 + math.random() * 4.5
-                self.mistake_timer = (20.0 + math.random() * 20.0) * (0.6 + stealth * 0.8)
+                self.mistake_duration = 10.0 + math.random() * 10.0
+                self.mistake_timer = ((tr_cfg.min or 75.0) + math.random() * tr_span) * ((ord_posture == "attack") and 0.55 or 0.75)
+            elseif ord_posture == "attack" then
+                self.throttle = 0.42 + 0.22 * (math.sin(self.speed_phase) * 0.5 + 0.5)
             else
-                self.throttle = 0.48 + 0.26 * (math.sin(self.speed_phase) * 0.5 + 0.5)
+                self.throttle = 0.30 + 0.26 * (math.sin(self.speed_phase) * 0.5 + 0.5)
             end
+            self.target_depth_ft = 160.0 + 480.0 * (math.sin(self.depth_phase) * 0.5 + 0.5)
+        elseif ord_posture == "transit" then
+            -- TRANSIT posture: straight steady heading & depth at brisk transit speed
+            if self.patrol_base_yaw == nil then
+                self.patrol_base_yaw = self.yaw
+            end
+            desired_yaw = self.patrol_base_yaw
+            self.throttle = 0.58
+            self.target_depth_ft = self.patrol_leg_depth_ft or self.depth_ft or 400.0
+        else
+            -- PATROL posture (default): disciplined steady patrol legs (45-75s steady course/speed/depth)
+            if self.patrol_base_yaw == nil then
+                self.patrol_base_yaw = self.yaw
+                self.patrol_leg_yaw = self.yaw
+                self.patrol_leg_throttle = math.max(0.31, math.min(0.46, self.throttle or 0.38))
+                self.patrol_leg_depth_ft = self.depth_ft or 400.0
+                self.patrol_leg_timer = 45.0 + math.random() * 30.0
+            end
+            self.patrol_leg_timer = (self.patrol_leg_timer or 0.0) - dt
+            if self.patrol_leg_timer <= 0.0 then
+                self.patrol_leg_timer = 45.0 + math.random() * 30.0
+                self.wander_sign = -(self.wander_sign or 1.0)
+                self.patrol_leg_yaw = self.patrol_base_yaw + self.wander_sign * math.rad(25.0 + math.random() * 30.0)
+                -- Steady quiet-to-moderate patrol speed (6.2 - 9.2 kts)
+                self.patrol_leg_throttle = 0.31 + math.random() * 0.15
+                -- Hold steady depth per leg; occasionally step across thermocline between legs
+                if math.random() < 0.35 then
+                    self.patrol_leg_depth_ft = (self.depth_ft >= layer_ft)
+                        and (180.0 + math.random() * 90.0)
+                        or  (layer_ft + 110.0 + math.random() * 240.0)
+                else
+                    self.patrol_leg_depth_ft = math.max(160.0, math.min(680.0, (self.patrol_leg_depth_ft or self.depth_ft or 400.0) + (math.random() - 0.5) * 140.0))
+                end
+            end
+            desired_yaw = self.patrol_leg_yaw or self.patrol_base_yaw
 
-            -- Sweep above and below thermocline layer during patrol
-            local search_depth = 160.0 + 480.0 * (math.sin(self.depth_phase) * 0.5 + 0.5)
-            self.target_depth_ft = search_depth
+            local tr_cfg = rules.enemy_transit_interval or { min = 75.0, max = 135.0 }
+            local tr_span = math.max(0.0, (tr_cfg.max or 135.0) - (tr_cfg.min or 75.0))
+            self.mistake_timer = self.mistake_timer - dt
+            if self.mistake_duration > 0.0 then
+                -- Rare operational transit leg between patrol zones
+                self.mistake_duration = self.mistake_duration - dt
+                self.throttle = 0.62
+            elseif self.mistake_timer <= 0.0 then
+                self.mistake_duration = 8.0 + math.random() * 6.0
+                self.mistake_timer = ((tr_cfg.min or 75.0) + math.random() * tr_span) * (0.75 + stealth * 0.5)
+            else
+                self.throttle = self.patrol_leg_throttle or 0.38
+            end
+            self.target_depth_ft = self.patrol_leg_depth_ft or self.depth_ft or 400.0
         end
 
         -- Collision avoidance: smoothly steer away from player sub, decoys, and active torpedo
@@ -425,7 +860,8 @@ function update(self, dt)
         if _G.active_torpedo then
             add_avoidance(go.get_world_position(_G.active_torpedo), 280.0, 1.6)
         end
-        if vmath.length_sqr(avoid_vec) > 0.001 then
+        local avoiding = (vmath.length_sqr(avoid_vec) > 0.001)
+        if avoiding then
             local goal_dir = vmath.vector3(math.sin(desired_yaw), 0.0, math.cos(desired_yaw))
             local blend = vmath.normalize(goal_dir + avoid_vec)
             desired_yaw = math.atan2(blend.x, blend.z)
@@ -436,8 +872,17 @@ function update(self, dt)
         self.current_throttle = self.current_throttle + (self.throttle - self.current_throttle) * t_ease
 
         -- Smooth rudder deflection & yaw steering matching player turn_rate & max rudder (0.45)
+        -- Rudder discipline scales with posture: gentle in patrol/transit, wider in search, full in attack/evade/intercept
         local diff = math.atan2(math.sin(desired_yaw - self.yaw), math.cos(desired_yaw - self.yaw))
-        local rudder_order = math.max(-1.0, math.min(1.0, diff * 1.8))
+        local rudder_cap = 1.0
+        if not avoiding and self.ping_lock_timer <= 0.0 and p_stage ~= "solution" then
+            if ord_posture == "patrol" or ord_posture == "transit" then
+                rudder_cap = 0.42
+            elseif ord_posture == "search" then
+                rudder_cap = 0.72
+            end
+        end
+        local rudder_order = math.max(-rudder_cap, math.min(rudder_cap, diff * 1.5))
         local target_rudder = rudder_order * 0.45
         self.rudder_angle = self.rudder_angle + (target_rudder - self.rudder_angle) * math.min(1.0, 4.0 * dt)
         if self.rudder_url then
@@ -477,8 +922,10 @@ function update(self, dt)
 
         -- Compute enemy cavitation & acoustic transients (per-instance, symmetric with player!)
         local enemy_pressure_atm = 1.0 + self.depth_ft / 33.07
-        local enemy_cav_onset = 0.42 * math.sqrt(enemy_pressure_atm)
-        self.cavitation = math.max(0.0, math.min(1.0, (math.abs(self.current_throttle) - enemy_cav_onset) / 0.50))
+        local enemy_cav_onset = (specs.cav_onset_factor or 0.42) * math.sqrt(enemy_pressure_atm)
+        local slip = math.abs((self.throttle or 0.0) - (self.current_throttle or 0.0)) * 0.30
+        local effective_rpm = math.abs(self.current_throttle) + slip
+        self.cavitation = math.max(0.0, math.min(1.0, (effective_rpm - enemy_cav_onset) / 0.50))
         if self.is_primary then
             _G.enemy_cavitation = self.cavitation
         end
@@ -494,41 +941,40 @@ function update(self, dt)
             local ti = rules.enemy_transient_interval or { min = 18.0, max = 40.0 }
             local stealth = rules.enemy_stealth or 0.5
             local span = math.max(0.0, (ti.max or 40.0) - (ti.min or 18.0))
-            local scale = 0.6 + stealth * 0.8 -- stealthier subs wait longer between transients
+            local scale = (0.6 + stealth * 0.8) * 2.2 -- rare human/mechanical transients; operational & narrowband drive detection
             self.transient_timer = ((ti.min or 18.0) + math.random() * span) * scale
             local roll = math.random()
-            if roll < 0.55 then
-                -- Machinery transient ("CLANK"): brief 3s passive spike
+            if roll < 0.25 then
+                -- Dropped wrench / tool transient
                 self.transient_kind = "CLANK"
-                self.transient_duration = 3.0
-            elseif roll < 0.80 and dist_to_sub <= 30000.0 and (_G.level_rules == nil or _G.level_rules.allow_enemy_search_ping ~= false) then
-                -- Impatient active search ping: exposes enemy bearing & PING: ENEMY beacon
-                sound.play(((_G.focus_kind or "sub") == "enemy") and "/submarine#ping_sound" or "/submarine#recv_ping_sound")
-            msg.post("/ping_sphere", "fire_ping_at", { origin = pos, source = "enemy" })
-                _G.ping_sources = _G.ping_sources or {}
-                local pkey = self.obj_id or "enemy_sub"
-                local pnum = tostring(pkey):match("_(%d+)$") or "1"
-                _G.ping_sources[pkey] = {
-                    name = "ENEMY " .. pnum, x = pos.x, y = pos.y, z = pos.z, ttl = 8.0, max_ttl = 8.0,
-                }
-                _G.hull_scans = _G.hull_scans or {}
-                local wave_dir = (dist_to_sub > 0.01) and (to_sub / dist_to_sub) or vmath.vector3(0, 0, 1)
-                local srot = go.get_world_rotation("/submarine")
-                local proj_half = math.abs(vmath.dot(wave_dir, vmath.rotate(srot, vmath.vector3(0, 0, 1)))) * 152.0
-                                + math.abs(vmath.dot(wave_dir, vmath.rotate(srot, vmath.vector3(1, 0, 0)))) * 11.0
-                                + math.abs(vmath.dot(wave_dir, vmath.rotate(srot, vmath.vector3(0, 1, 0)))) * 14.0
-                _G.hull_scans["sub"] = {
-                    ox = pos.x, oy = pos.y, oz = pos.z,
-                    r = math.max(0.0, dist_to_sub - proj_half),
-                    r_end = dist_to_sub + proj_half + 95.0,
-                    speed = math.max(12.0, proj_half * 2.0) / 0.22,
-                }
-                self.ping_datum = vmath.vector3(sub_pos.x, 0.0, sub_pos.z)
-                self.ping_lock_timer = 18.0
-                self.uncertainty = math.min(self.uncertainty, 0.12)
-                self.solution_quality = 1.0 - self.uncertainty
-                self.transient_kind = "PING"
                 self.transient_duration = 2.5
+            elseif roll < 0.45 then
+                -- Slammed watertight hatch
+                self.transient_kind = "HATCH"
+                self.transient_duration = 2.5
+            elseif roll < 0.65 then
+                -- Improper air vent
+                self.transient_kind = "VENT"
+                self.transient_duration = 3.0
+            elseif roll < 0.85 and dist_to_sub <= 36000.0 and (_G.level_rules == nil or _G.level_rules.allow_enemy_search_ping ~= false) then
+                -- Yasen directional bow-frustum search ping (no omni mode): wide 90°×35° sweep with 40 digital receive beams
+                local my_rot = go.get_world_rotation()
+                local my_scale = go.get_world_scale()
+                local dome_pos = sonar_frustum.bow_dome_world_pos(pos, my_rot, my_scale, ACTIVE_SONAR.bow_dome_local)
+                local aim_pos = self.ping_datum or (self.player_tma and self.player_tma.active and vmath.vector3(self.player_tma.datum_x, self.player_tma.datum_y, self.player_tma.datum_z)) or nil
+                local az, el
+                if aim_pos then
+                    az, el = sonar_frustum.slew_to_world_pos(my_rot, dome_pos, aim_pos, ACTIVE_SONAR.max_swivel_az_deg, ACTIVE_SONAR.max_swivel_el_deg)
+                else
+                    -- Blind search sweep across forward bow sector (no omniscient aiming!)
+                    az = (math.random() - 0.5) * 90.0
+                    el = (math.random() - 0.5) * 16.0
+                end
+                local hfov, vfov = 90.0, 35.0
+                local beam_rot = sonar_frustum.beam_world_rotation(my_rot, az, el)
+                local max_rng = sonar_frustum.effective_range_ft(ACTIVE_SONAR, "directional", hfov, vfov)
+                local rx_beams = sonar_frustum.active_receive_beams(ACTIVE_SONAR, hfov)
+                emit_directional_ping(self, dome_pos, beam_rot, hfov, vfov, max_rng, rx_beams, false)
             else
                 -- Rapid depth/ballast transient
                 self.transient_kind = "BALLAST"
@@ -543,8 +989,8 @@ function update(self, dt)
         if not active_trans and self.elapsed >= first_t then
             if math.abs(self.rudder_angle) > 0.22 and math.abs(self.current_throttle) > 0.45 then
                 active_trans = "KNUCKLE"
-            elseif math.abs(self.pitch) > 0.20 and math.abs(self.current_throttle) > 0.50 then
-                active_trans = "FLOW"
+            elseif math.abs(self.pitch) > 0.20 and math.abs(self.current_throttle) > 0.40 then
+                active_trans = "TRIM"
             elseif self.towed_array_state == "deploying" or self.towed_array_state == "retracting" then
                 active_trans = (specs.towed_array and specs.towed_array.winch_transient) or "WINCH"
             end
@@ -554,27 +1000,46 @@ function update(self, dt)
         world_object.sync(self, {
             heading_deg = (-math.deg(self.yaw)) % 360.0,
             speed_kts = (self.current_throttle or 0.0) * dmg_spd_mult * 20.0,
+            turn_rate_dps = self.turn_rate_dps or 0.0,
+            pitch_deg = math.deg(self.pitch or 0.0),
             cavitation = self.cavitation or 0.0,
             transient = self.active_transient,
             posture = self.posture or "SEARCHING",
             player_track_prob = self.solution_quality or 0.0,
         })
+        -- Push live TMA updates over intact guidance wire for AI's active torpedo
+        self.ai_fc_accum = (self.ai_fc_accum or 0.0) + dt
+        if self.ai_fc_accum >= 0.35 and has_live_torpedo(self) and self.player_tma and self.player_tma.active then
+            self.ai_fc_accum = 0.0
+            local sol = torpedo_guidance.build_fire_control_solution(
+                pos, (-math.deg(self.yaw)) % 360.0, self.player_tma, registry.get("submarine"), self.depth_ft
+            )
+            pcall(msg.post, self.active_torp_id, "fc_solution_update", sol)
+        end
         local my_hdg_deg = (-math.deg(self.yaw)) % 360.0
         local my_spd_kts = self.current_throttle * dmg_spd_mult * 20.0
         if self.launch_countdown >= 0.0 then
             self.posture = "FIRING"
+        elseif ord_posture == "passive" then
+            self.posture = "PASSIVE"
+        elseif ord_posture == "evade" then
+            self.posture = "EVADING"
         elseif self.ping_lock_timer > 0.0 then
             self.posture = "INTERCEPT"
-        elseif self.mistake_duration > 0.0 then
-            self.posture = "CAVITATING"
+        elseif self.mistake_duration > 0.0 or ord_posture == "transit" then
+            self.posture = "TRANSIT"
         elseif dist_to_sub > 22000.0 then
             self.posture = "CLOSING"
         elseif (self.solution_quality or 0.0) >= 0.65 then
             self.posture = "SOLUTION"
         elseif (self.solution_quality or 0.0) >= 0.20 then
             self.posture = "TRACKING"
-        else
+        elseif ord_posture == "attack" then
+            self.posture = "ATTACK"
+        elseif ord_posture == "search" then
             self.posture = "SEARCHING"
+        else
+            self.posture = "PATROL"
         end
         if self.is_primary then
             _G.enemy_transient = active_trans
@@ -588,9 +1053,9 @@ function update(self, dt)
             _G.enemy_posture = self.posture
         end
 
-        -- Attack sequence: when enemy has high certainty within torpedo range,
-        -- emit a submarine active ping (player hears hollow_hull_ping-v2.wav), then fire torpedo
-        if not has_live_torpedo(self) and self.fired_count < self.max_torpedoes then
+        -- Attack sequence: when enemy has high certainty within torpedo range (and is not evading/passive),
+        -- emit a submarine active ping, then fire torpedo
+        if ord_posture ~= "evade" and ord_posture ~= "passive" and not has_live_torpedo(self) and self.fired_count < self.max_torpedoes then
             if self.launch_countdown >= 0.0 then
                 self.launch_countdown = self.launch_countdown - dt
                 if self.launch_countdown <= 0.0 then
@@ -601,38 +1066,18 @@ function update(self, dt)
             else
                 if self.fire_timer > 0.0 then
                     self.fire_timer = self.fire_timer - dt
-                elseif dist_to_sub <= self.fire_range and self.solution_quality >= 0.65 then
-                    -- Enemy confirms exact range with active submarine ping before firing
-                    sound.play(((_G.focus_kind or "sub") == "enemy") and "/submarine#ping_sound" or "/submarine#recv_ping_sound")
-            msg.post("/ping_sphere", "fire_ping_at", { origin = pos, source = "enemy" })
-                    _G.ping_sources = _G.ping_sources or {}
-                    local pkey = self.obj_id or "enemy_sub"
-                    local pnum = tostring(pkey):match("_(%d+)$") or "1"
-                    _G.ping_sources[pkey] = {
-                        name = "ENEMY " .. pnum,
-                        x = pos.x,
-                        y = pos.y,
-                        z = pos.z,
-                        ttl = 8.0,
-                        max_ttl = 8.0,
-                    }
-                    _G.hull_scans = _G.hull_scans or {}
-                    local wave_dir = (dist_to_sub > 0.01) and (to_sub / dist_to_sub) or vmath.vector3(0, 0, 1)
-                    local srot = go.get_world_rotation("/submarine")
-                    local sfwd = vmath.rotate(srot, vmath.vector3(0, 0, 1))
-                    local sright = vmath.rotate(srot, vmath.vector3(1, 0, 0))
-                    local sup = vmath.rotate(srot, vmath.vector3(0, 1, 0))
-                    local proj_half = math.abs(vmath.dot(wave_dir, sfwd)) * 152.0
-                                    + math.abs(vmath.dot(wave_dir, sright)) * 11.0
-                                    + math.abs(vmath.dot(wave_dir, sup)) * 14.0
-                    _G.hull_scans["sub"] = {
-                        ox = pos.x, oy = pos.y, oz = pos.z,
-                        r = math.max(0.0, dist_to_sub - proj_half),
-                        r_end = dist_to_sub + proj_half + 95.0,
-                        speed = math.max(12.0, proj_half * 2.0) / 0.22,
-                    }
-                    self.ping_lock_timer = math.max(self.ping_lock_timer, 15.0)
-                    self.launch_countdown = 2.2
+                elseif not self.awaiting_attack_echo and dist_to_sub <= self.fire_range and self.solution_quality >= 0.65 then
+                    -- Enemy confirms exact range with a tight directional bow frustum (18°×20°) and waits for the echo to return before firing
+                    local my_rot = go.get_world_rotation()
+                    local my_scale = go.get_world_scale()
+                    local dome_pos = sonar_frustum.bow_dome_world_pos(pos, my_rot, my_scale, ACTIVE_SONAR.bow_dome_local)
+                    local aim_pos = (self.player_tma and self.player_tma.active and vmath.vector3(self.player_tma.datum_x, self.player_tma.datum_y, self.player_tma.datum_z)) or sub_pos
+                    local az, el = sonar_frustum.slew_to_world_pos(my_rot, dome_pos, aim_pos, ACTIVE_SONAR.max_swivel_az_deg, ACTIVE_SONAR.max_swivel_el_deg)
+                    local hfov, vfov = 18.0, 20.0
+                    local beam_rot = sonar_frustum.beam_world_rotation(my_rot, az, el)
+                    local max_rng = sonar_frustum.effective_range_ft(ACTIVE_SONAR, "directional", hfov, vfov)
+                    local rx_beams = sonar_frustum.active_receive_beams(ACTIVE_SONAR, hfov)
+                    emit_directional_ping(self, dome_pos, beam_rot, hfov, vfov, max_rng, rx_beams, true)
                 end
             end
         end
@@ -659,7 +1104,7 @@ function update(self, dt)
     self.cp_vec.w = math.max(_G.show_outline or 0.0, ping_k)
     self.dl_vec.x = _G.depth_light or 1.0
     self.dl_vec.y = q.caustics_detail
-    local sc = _G.hull_scans and _G.hull_scans["enemy"]
+    local sc = _G.hull_scans and (_G.hull_scans[self.obj_id] or (self.is_primary and _G.hull_scans["enemy"]))
     if sc then
         self.pw_vec.x, self.pw_vec.y, self.pw_vec.z, self.pw_vec.w = sc.ox, sc.oy, sc.oz, sc.r
     else

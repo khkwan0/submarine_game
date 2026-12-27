@@ -59,8 +59,15 @@ function update(self, dt)
     local dl_sq = dl * dl
     local fk = _G.focus_kind or "sub"
     local focus_pos = go.get_world_position("/submarine")
-    if fk == "enemy" and _G.enemy_sub_x then
-        focus_pos = go.get_world_position("/enemy_sub")
+    if fk == "enemy" then
+        local eid = _G.focus_enemy_id or "enemy_sub"
+        local eobj = _G.registry and _G.registry.get(eid)
+        if eobj and not eobj.destroyed and eobj.go_id then
+            focus_pos = go.get_world_position(eobj.go_id)
+        elseif _G.enemy_sub_x then
+            self.tmp_pos.x, self.tmp_pos.y, self.tmp_pos.z = _G.enemy_sub_x, _G.enemy_sub_y or -400.0, _G.enemy_sub_z or 0.0
+            focus_pos = self.tmp_pos
+        end
     elseif fk == "torpedo" and _G.active_torpedo then
         focus_pos = go.get_world_position(_G.active_torpedo)
     elseif fk == "decoy" and _G.focus_decoy_id and _G.decoy_positions and _G.decoy_positions[_G.focus_decoy_id] then

@@ -1,5 +1,24 @@
 local specs = require("main.submarines.yasen.specs")
 local world_object = require("main.core.world_object")
+local sonar_frustum = require("main.core.sonar_frustum")
+
+-- Active ping capabilities for Yasen-class (Directional Bow Frustum only; no Omnidirectional)
+local ACTIVE_SONAR = specs.active_sonar or {
+    omni_enabled = false,
+    directional_enabled = true,
+    bow_dome_local = vmath.vector3(0.0, 0.0, -62.0),
+    directional_base_range_ft = 28000.0,
+    hfov_min_deg = 3.0,
+    hfov_max_deg = 110.0,
+    hfov_default_deg = 28.0,
+    vfov_min_deg = 15.0,
+    vfov_max_deg = 45.0,
+    vfov_default_deg = 24.0,
+    max_swivel_az_deg = 125.0,
+    max_swivel_el_deg = 40.0,
+    digital_receive_beams = 40,
+    sidelobe_range_ratio = 0.24,
+}
 
 go.property("rudder_id", hash("rudder_top"))
 go.property("bow_planes_id", hash("bow_plane"))

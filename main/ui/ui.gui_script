@@ -1,7 +1,7 @@
 local quality = require("main.core.quality")
 local canyon = require("main.ocean.canyon")
-local tma_mod = require("main.core.tma")
 local registry = require("main.core.registry")
+local fire_control_hud = require("main.ui.fire_control_hud")
 
 local TRACK_HALF_H = 126.0
 local RUDDER_HALF_W = 97.0
@@ -17,6 +17,25 @@ local SUB_PING_RATES = {
     { label = "AUTO: 4s",  interval = 4.0 },
 }
 
+local HFOV_PRESETS = { 3, 10, 20, 30, 60, 90, 120 }
+local VFOV_PRESETS = { 15, 25, 35, 45 }
+
+local function next_fov_preset(list, cur, lo, hi)
+    local valid = {}
+    for _, v in ipairs(list) do
+        if v >= (lo or 1) - 0.1 and v <= (hi or 180) + 0.1 then
+            valid[#valid + 1] = v
+        end
+    end
+    if #valid == 0 then return lo or cur or 30 end
+    for i, v in ipairs(valid) do
+        if cur < v - 0.5 then
+            return v
+        end
+    end
+    return valid[1]
+end
+
 local function fire_sub_ping(self)
     self.ping_light_timer = 0.35
     gui.set_color(self.ping_light, vmath.vector4(1.0, 0.14, 0.10, 1.0))
@@ -25,8 +44,8 @@ local function fire_sub_ping(self)
     else
         sound.play("/submarine#recv_ping_sound")
     end
-    msg.post("/ping_sphere", "fire_ping")
-    msg.post("/game_controller", "player_pinged", { x = _G.sub_x or 0.0, y = -(_G.depth_ft or 400.0), z = _G.sub_z or -220.0 })
+    -- Delegate active ping transmission to the submarine's own class script (handles omni vs bow directional frustum)
+    msg.post("/submarine", "fire_active_ping")
 
     local sx = _G.sub_x or 0.0
     local sz = _G.sub_z or -220.0
@@ -45,24 +64,126 @@ local ORDERS = {
     { label = "STOP",       val =  0.0  },
     { label = "AHEAD 1/3",  val =  0.33 },
     { label = "AHEAD 2/3",  val =  0.67 },
+    { label = "AHEAD STD",  val =  0.85 },
     { label = "AHEAD FULL", val =  1.0  },
     { label = "FLANK",      val =  1.35 },
 }
 
-local function update_throttle(self, y)
-    local clamped = math.max(-TRACK_HALF_H, math.min(TRACK_HALF_H, y))
-    local pos = gui.get_position(self.handle)
-    pos.y = clamped
-    gui.set_position(self.handle, pos)
+local function throttle_to_y(val)
+    local v = math.max(-1.0, math.min(1.35, val or 0.0))
+    for i = 1, #ORDERS - 1 do
+        local a, b = ORDERS[i].val, ORDERS[i + 1].val
+        if v >= a and v <= b then
+            local t = (b > a) and ((v - a) / (b - a)) or 0.0
+            local norm = ((i - 1) + t) / (#ORDERS - 1)
+            return math.max(-TRACK_HALF_H, math.min(TRACK_HALF_H, norm * TRACK_HALF_H * 2.0 - TRACK_HALF_H))
+        end
+    end
+    return (v >= 0.0) and TRACK_HALF_H or -TRACK_HALF_H
+end
 
+local function y_to_throttle(y)
+    local clamped = math.max(-TRACK_HALF_H, math.min(TRACK_HALF_H, y))
+    local norm = (clamped + TRACK_HALF_H) / (TRACK_HALF_H * 2.0)
+    local fidx = norm * (#ORDERS - 1) + 1.0
+    local lo = math.max(1, math.min(#ORDERS - 1, math.floor(fidx)))
+    local t = fidx - lo
+    return ORDERS[lo].val + (ORDERS[lo + 1].val - ORDERS[lo].val) * t
+end
+
+local function format_throttle_label(val, fine_mode, matched)
+    if not fine_mode then
+        for i = 1, #ORDERS do
+            if math.abs((val or 0.0) - ORDERS[i].val) < 0.015 then
+                return ORDERS[i].label
+            end
+        end
+    end
+    local kts = math.floor((val or 0.0) * 20.0 + ((val or 0.0) >= 0 and 0.5 or -0.5))
+    local suffix = matched and " [M]" or ""
+    if kts == 0 then
+        return "STOP"
+    elseif kts > 0 then
+        return string.format("TURNS %d KT%s", kts, suffix)
+    else
+        return string.format("BACK %d KT", math.abs(kts))
+    end
+end
+
+local function rpm_val_to_y(val)
+    -- Linear RPM scale: -1.0 (-200 RPM / -20 kts) at bottom to +1.35 (+270 RPM / +27 kts) at top
+    local v = math.max(-1.0, math.min(1.35, val or 0.0))
+    local norm = (v - (-1.0)) / (1.35 - (-1.0))
+    return math.max(-TRACK_HALF_H, math.min(TRACK_HALF_H, norm * TRACK_HALF_H * 2.0 - TRACK_HALF_H))
+end
+
+local function y_to_rpm_val(y)
+    local clamped = math.max(-TRACK_HALF_H, math.min(TRACK_HALF_H, y))
+    local norm = (clamped + TRACK_HALF_H) / (TRACK_HALF_H * 2.0)
+    return -1.0 + norm * (1.35 - (-1.0))
+end
+
+local function sync_rpm_handle(self)
+    if not self.rpm_handle then return end
+    local val = _G.throttle or 0.0
+    local pos = gui.get_position(self.rpm_handle)
+    pos.y = rpm_val_to_y(val)
+    gui.set_position(self.rpm_handle, pos)
+    local rpm = math.floor(val * 200.0 + (val >= 0 and 0.5 or -0.5))
+    gui.set_text(self.rpm_label, string.format("RPM %d\n%.1f kt", rpm, rpm / 10.0))
+end
+
+local function update_rpm_from_y(self, y, commit)
+    local clamped = math.max(-TRACK_HALF_H, math.min(TRACK_HALF_H, y))
+    local raw_val = y_to_rpm_val(clamped)
+    local rpm = math.floor(raw_val * 200.0 + (raw_val >= 0 and 0.5 or -0.5))
+    if math.abs(rpm) <= 4 then
+        rpm = 0
+        clamped = rpm_val_to_y(0.0)
+    end
+    rpm = math.max(-200, math.min(270, rpm))
+    local val = rpm / 200.0
+    local pos = gui.get_position(self.rpm_handle)
+    pos.y = clamped
+    gui.set_position(self.rpm_handle, pos)
+    self.pending_rpm_val = val
+    gui.set_text(self.rpm_label, string.format("RPM %d\n%.1f kt", rpm, rpm / 10.0))
+    if commit ~= false then
+        _G.throttle = val
+        gui.set_text(self.throttle_label, format_throttle_label(val, true, false))
+    end
+end
+
+local function sync_throttle_handle(self, fine_mode, matched)
+    local val = _G.throttle or 0.0
+    local y = throttle_to_y(val)
+    local pos = gui.get_position(self.handle)
+    pos.y = y
+    gui.set_position(self.handle, pos)
+    gui.set_text(self.throttle_label, format_throttle_label(val, fine_mode, matched))
+    sync_rpm_handle(self)
+end
+
+local function update_throttle(self, y, commit)
+    local clamped = math.max(-TRACK_HALF_H, math.min(TRACK_HALF_H, y))
     local norm = (clamped + TRACK_HALF_H) / (TRACK_HALF_H * 2.0)
     local idx = math.floor(norm * (#ORDERS - 1) + 0.5) + 1
     local order = ORDERS[idx]
-    _G.throttle = order.val
+    -- Snap bell handle cleanly onto the exact bell notch position
+    local snap_norm = (idx - 1) / (#ORDERS - 1)
+    local snap_y = snap_norm * TRACK_HALF_H * 2.0 - TRACK_HALF_H
+    local pos = gui.get_position(self.handle)
+    pos.y = snap_y
+    gui.set_position(self.handle, pos)
+    self.pending_bell_val = order.val
     gui.set_text(self.throttle_label, order.label)
+    if commit ~= false then
+        _G.throttle = order.val
+        sync_rpm_handle(self)
+    end
 end
 
-local function update_depth_from_y(self, y)
+local function update_depth_from_y(self, y, commit)
     local clamped = math.max(-TRACK_HALF_H, math.min(TRACK_HALF_H, y))
     local pos = gui.get_position(self.depth_handle)
     pos.y = clamped
@@ -71,7 +192,11 @@ local function update_depth_from_y(self, y)
     -- Top of track = shallow (0 ft), bottom of track = deep (2200 ft)
     local norm = 1.0 - (clamped + TRACK_HALF_H) / (TRACK_HALF_H * 2.0)
     local target_ft = MIN_DEPTH + norm * (MAX_DEPTH - MIN_DEPTH)
-    _G.target_depth_ft = target_ft
+    self.pending_target_depth_ft = target_ft
+    if commit ~= false then
+        _G.target_depth_ft = target_ft
+        _G.depth_manual_seq = (_G.depth_manual_seq or 0) + 1
+    end
     gui.set_text(self.depth_label, string.format("ORD %d ft", math.floor(target_ft + 0.5)))
 end
 
@@ -96,20 +221,32 @@ local function update_pitch_label(self, deg)
     end
 end
 
-local function update_pitch_from_y(self, y)
+local function update_pitch_from_y(self, y, commit)
     local clamped = math.max(-TRACK_HALF_H, math.min(TRACK_HALF_H, y))
-    local pos = gui.get_position(self.pitch_handle)
-    pos.y = clamped
-    gui.set_position(self.pitch_handle, pos)
-
     local deg = (clamped / TRACK_HALF_H) * MAX_PITCH_DEG
     if math.abs(deg) < 1.2 then
         deg = 0.0
-        pos.y = 0.0
-        gui.set_position(self.pitch_handle, pos)
+        clamped = 0.0
     end
-    _G.ordered_pitch_deg = deg
-    _G.pitch_manual_seq = (_G.pitch_manual_seq or 0) + 1
+    -- In ordered_preference, clamp manual pitch so player cannot pitch opposite to ordered depth
+    if (_G.depth_control_scheme or "ordered_preference") == "ordered_preference" then
+        local derr = (_G.target_depth_ft or 400.0) - (_G.depth_ft or 400.0)
+        if derr > 1.0 and deg > 0.0 then
+            deg = 0.0
+            clamped = 0.0
+        elseif derr < -1.0 and deg < 0.0 then
+            deg = 0.0
+            clamped = 0.0
+        end
+    end
+    local pos = gui.get_position(self.pitch_handle)
+    pos.y = clamped
+    gui.set_position(self.pitch_handle, pos)
+    self.pending_ordered_pitch_deg = deg
+    if commit ~= false then
+        _G.ordered_pitch_deg = deg
+        _G.pitch_manual_seq = (_G.pitch_manual_seq or 0) + 1
+    end
     update_pitch_label(self, deg)
 end
 
@@ -133,7 +270,7 @@ local function update_rudder_label(self, order)
     end
 end
 
-local function update_rudder_from_x(self, x)
+local function update_rudder_from_x(self, x, commit)
     local clamped = math.max(-RUDDER_HALF_W, math.min(RUDDER_HALF_W, x))
     local pos = gui.get_position(self.rudder_handle)
     pos.x = clamped
@@ -146,7 +283,12 @@ local function update_rudder_from_x(self, x)
         pos.x = 0.0
         gui.set_position(self.rudder_handle, pos)
     end
-    _G.rudder_order = order
+    if commit == false then
+        self.pending_rudder_order = order
+    else
+        _G.rudder_order = order
+        self.pending_rudder_order = nil
+    end
     update_rudder_label(self, order)
 end
 
@@ -211,27 +353,48 @@ function init(self)
     _G.player_torpedo_ammo = _G.player_torpedo_ammo or 24
     self.torp_global_cd = 0.0
     self.torp_tubes = {}
-    self.torp_tubes_label = gui.new_text_node(vmath.vector3(0, 294.0, 0), "TORP TUBES (" .. _G.player_torpedo_ammo .. ")")
+    self.torp_tubes_label = gui.new_text_node(vmath.vector3(0, 298.0, 0), "TORP TUBES (" .. _G.player_torpedo_ammo .. ")")
     gui.set_font(self.torp_tubes_label, "default")
-    gui.set_scale(self.torp_tubes_label, vmath.vector3(0.82, 0.82, 1.0))
-    gui.set_color(self.torp_tubes_label, vmath.vector4(0.95, 0.85, 0.72, 0.92))
+    gui.set_scale(self.torp_tubes_label, vmath.vector3(0.76, 0.76, 1.0))
+    gui.set_color(self.torp_tubes_label, vmath.vector4(0.88, 0.84, 0.72, 0.94))
     gui.set_parent(self.torp_tubes_label, self.track)
     local t_offsets = {
-        { x = -36, y = 266, label = "T1" },
-        { x =  36, y = 266, label = "T2" },
-        { x = -36, y = 228, label = "T3" },
-        { x =  36, y = 228, label = "T4" },
+        { x = -37, y = 266, label = "T1" },
+        { x =  37, y = 266, label = "T2" },
+        { x = -37, y = 226, label = "T3" },
+        { x =  37, y = 226, label = "T4" },
     }
     for i, td in ipairs(t_offsets) do
-        local box = gui.new_box_node(vmath.vector3(td.x, td.y, 0), vmath.vector3(64, 30, 0))
-        gui.set_color(box, vmath.vector4(0.10, 0.22, 0.28, 0.90))
+        -- Outer recessed military bezel / housing (also click target)
+        local box = gui.new_box_node(vmath.vector3(td.x, td.y, 0), vmath.vector3(68, 34, 0))
+        gui.set_color(box, vmath.vector4(0.06, 0.08, 0.09, 0.96))
         gui.set_parent(box, self.track)
-        local txt = gui.new_text_node(vmath.vector3(0, 0, 0), td.label)
+        -- Inner shadow well
+        local well = gui.new_box_node(vmath.vector3(0, 0, 0), vmath.vector3(64, 30, 0))
+        gui.set_color(well, vmath.vector4(0.02, 0.03, 0.04, 0.98))
+        gui.set_parent(well, box)
+        -- Raised tactile keycap face
+        local face = gui.new_box_node(vmath.vector3(0, 1, 0), vmath.vector3(60, 26, 0))
+        gui.set_color(face, vmath.vector4(0.14, 0.18, 0.20, 0.98))
+        gui.set_parent(face, well)
+        -- Top bevel highlight edge for 3D pushbutton depth
+        local bevel = gui.new_box_node(vmath.vector3(0, 12, 0), vmath.vector3(58, 2, 0))
+        gui.set_color(bevel, vmath.vector4(0.45, 0.52, 0.55, 0.45))
+        gui.set_parent(bevel, face)
+        -- Illuminated LED status lamp bar
+        local led = gui.new_box_node(vmath.vector3(0, 7, 0), vmath.vector3(22, 4, 0))
+        gui.set_color(led, vmath.vector4(0.22, 0.78, 0.36, 0.95))
+        gui.set_parent(led, face)
+        -- Etched keycap label
+        local txt = gui.new_text_node(vmath.vector3(0, -4, 0), td.label)
         gui.set_font(txt, "default")
-        gui.set_scale(txt, vmath.vector3(0.90, 0.90, 1.0))
-        gui.set_color(txt, vmath.vector4(0.92, 0.96, 0.98, 1.0))
-        gui.set_parent(txt, box)
-        self.torp_tubes[i] = { box = box, txt = txt, name = td.label, reload = 0.0 }
+        gui.set_scale(txt, vmath.vector3(0.84, 0.84, 1.0))
+        gui.set_color(txt, vmath.vector4(0.92, 0.95, 0.96, 1.0))
+        gui.set_parent(txt, face)
+        self.torp_tubes[i] = {
+            box = box, well = well, face = face, bevel = bevel, led = led, txt = txt,
+            name = td.label, reload = 0.0, wire_attached = false
+        }
     end
     self.handle = gui.get_node("throttle_handle")
     self.throttle_label = gui.get_node("throttle_label")
@@ -322,18 +485,56 @@ function init(self)
     gui.set_color(self.towed_label, vmath.vector4(0.75, 0.88, 0.96, 1.0))
     gui.set_parent(self.towed_label, self.towed_btn)
 
-    -- Player submarine AUTO PING rate selector button (right beneath sonar_bg)
+    -- Active Sonar Mode (DIR / OMNI) + AUTO PING rate selector row (right beneath sonar_bg)
     local sonar_bg = gui.get_node("sonar_bg")
+    local function make_sonar_btn(parent, x, y, w, h, text, text_scale, bg_col, txt_col)
+        local box = gui.new_box_node(vmath.vector3(x, y, 0), vmath.vector3(w, h, 0))
+        gui.set_parent(box, parent)
+        gui.set_color(box, bg_col or vmath.vector4(0.06, 0.20, 0.28, 0.92))
+        local lbl = gui.new_text_node(vmath.vector3(0, 0, 0), text)
+        gui.set_font(lbl, "default")
+        local ts = text_scale or 0.72
+        gui.set_scale(lbl, vmath.vector3(ts, ts, 1.0))
+        gui.set_color(lbl, txt_col or vmath.vector4(0.85, 0.95, 1.0, 0.95))
+        gui.set_parent(lbl, box)
+        return box, lbl
+    end
+
+    self.sonar_mode_btn, self.sonar_mode_lbl = make_sonar_btn(
+        sonar_bg, -56.0, -54.0, 106.0, 24.0, "MODE: DIR", 0.70,
+        vmath.vector4(0.07, 0.24, 0.34, 0.94), vmath.vector4(0.42, 0.96, 1.0, 1.0)
+    )
     self.sub_ping_rate_idx = 1
     self.sub_auto_ping_accum = 0.0
-    self.sub_auto_ping_btn = gui.new_box_node(vmath.vector3(0, -56.0, 0), vmath.vector3(118.0, 26.0, 0))
-    gui.set_parent(self.sub_auto_ping_btn, sonar_bg)
-    gui.set_color(self.sub_auto_ping_btn, vmath.vector4(0.06, 0.20, 0.28, 0.92))
-    self.sub_auto_ping_lbl = gui.new_text_node(vmath.vector3(0, 0, 0), "AUTO: OFF")
-    gui.set_font(self.sub_auto_ping_lbl, "default")
-    gui.set_scale(self.sub_auto_ping_lbl, vmath.vector3(0.75, 0.75, 1.0))
-    gui.set_color(self.sub_auto_ping_lbl, vmath.vector4(0.85, 0.95, 1.0, 0.95))
-    gui.set_parent(self.sub_auto_ping_lbl, self.sub_auto_ping_btn)
+    self.sub_auto_ping_btn, self.sub_auto_ping_lbl = make_sonar_btn(
+        sonar_bg, 56.0, -54.0, 106.0, 24.0, "AUTO: OFF", 0.70,
+        vmath.vector4(0.06, 0.20, 0.28, 0.92), vmath.vector4(0.85, 0.95, 1.0, 0.95)
+    )
+
+    -- Directional Bow Frustum Control Panel (Az/El swivel, Auto-Slew, 3D Cone Preview, HFOV/VFOV presets)
+    self.dir_panel = gui.new_box_node(vmath.vector3(0.0, -126.0, 0), vmath.vector3(220.0, 112.0, 0))
+    gui.set_parent(self.dir_panel, sonar_bg)
+    gui.set_color(self.dir_panel, vmath.vector4(0.03, 0.11, 0.18, 0.84))
+
+    self.az_left_btn,  self.az_left_lbl  = make_sonar_btn(self.dir_panel, -88.0,  40.0, 36.0, 22.0, "<15", 0.66)
+    self.az_lbl_btn,   self.az_lbl       = make_sonar_btn(self.dir_panel, -26.0,  40.0, 82.0, 22.0, "AZ +000", 0.66, vmath.vector4(0.04, 0.14, 0.22, 0.92))
+    self.az_right_btn, self.az_right_lbl = make_sonar_btn(self.dir_panel,  36.0,  40.0, 36.0, 22.0, "15>", 0.66)
+    self.slew_btn,     self.slew_lbl     = make_sonar_btn(self.dir_panel,  84.0,  40.0, 48.0, 22.0, "SLEW", 0.62, vmath.vector4(0.07, 0.28, 0.24, 0.94), vmath.vector4(0.36, 1.0, 0.62, 1.0))
+
+    self.el_down_btn,  self.el_down_lbl  = make_sonar_btn(self.dir_panel, -88.0,  14.0, 36.0, 22.0, "DN", 0.66)
+    self.el_lbl_btn,   self.el_lbl       = make_sonar_btn(self.dir_panel, -26.0,  14.0, 82.0, 22.0, "EL +00", 0.66, vmath.vector4(0.04, 0.14, 0.22, 0.92))
+    self.el_up_btn,    self.el_up_lbl    = make_sonar_btn(self.dir_panel,  36.0,  14.0, 36.0, 22.0, "UP", 0.66)
+    self.cone_btn,     self.cone_lbl     = make_sonar_btn(self.dir_panel,  84.0,  14.0, 48.0, 22.0, "CONE", 0.62, vmath.vector4(0.07, 0.26, 0.36, 0.94), vmath.vector4(0.45, 0.96, 1.0, 1.0))
+
+    self.hfov_btn,     self.hfov_lbl     = make_sonar_btn(self.dir_panel, -68.0, -14.0, 80.0, 24.0, "HFOV: 30", 0.64)
+    self.vfov_btn,     self.vfov_lbl     = make_sonar_btn(self.dir_panel,  14.0, -14.0, 80.0, 24.0, "VFOV: 25", 0.64)
+    self.dir_rst_btn,  self.dir_rst_lbl  = make_sonar_btn(self.dir_panel,  84.0, -14.0, 48.0, 24.0, "RST", 0.62, vmath.vector4(0.18, 0.14, 0.08, 0.94), vmath.vector4(1.0, 0.80, 0.42, 1.0))
+
+    self.beam_info_lbl = gui.new_text_node(vmath.vector3(0.0, -40.0, 0), "RNG 10.0k yd | 20 RX | BRG 000")
+    gui.set_font(self.beam_info_lbl, "default")
+    gui.set_scale(self.beam_info_lbl, vmath.vector3(0.58, 0.58, 1.0))
+    gui.set_color(self.beam_info_lbl, vmath.vector4(0.58, 0.92, 0.86, 0.95))
+    gui.set_parent(self.beam_info_lbl, self.dir_panel)
 
     -- TORP PING toggle button (replaces PING button when focused on torpedo; green = ON, red = OFF)
     self.torp_ping_btn = gui.new_box_node(ping_pos, vmath.vector3(66.0, 32.0, 0))
@@ -356,6 +557,53 @@ function init(self)
     gui.set_font(self.pitch_label, "default")
     gui.set_color(self.pitch_label, vmath.vector4(0.85, 0.95, 1.0, 1.0))
     gui.set_parent(self.pitch_label, self.pitch_track)
+
+    -- Dedicated RPM / Turns slider parented to the Bell slider (matched 280px height)
+    self.rpm_track = gui.new_box_node(vmath.vector3(-78.0, 0.0, 0.0), vmath.vector3(20.0, 280.0, 0))
+    gui.set_color(self.rpm_track, vmath.vector4(0.04, 0.14, 0.22, 0.85))
+    gui.set_parent(self.rpm_track, self.track)
+    self.rpm_handle = gui.new_box_node(vmath.vector3(0, 0, 0), vmath.vector3(44.0, 22.0, 0))
+    gui.set_color(self.rpm_handle, vmath.vector4(0.24, 0.62, 0.82, 0.95))
+    gui.set_parent(self.rpm_handle, self.rpm_track)
+    self.rpm_label = gui.new_text_node(vmath.vector3(0, -162.0, 0), "RPM 0\n0.0 kt")
+    gui.set_font(self.rpm_label, "default")
+    gui.set_scale(self.rpm_label, vmath.vector3(0.86, 0.86, 1.0))
+    gui.set_color(self.rpm_label, vmath.vector4(0.85, 0.95, 1.0, 1.0))
+    gui.set_parent(self.rpm_label, self.rpm_track)
+
+    -- Military console Match Target Speed button to the left of the middle of the RPM & Bell sliders
+    self.match_spd_bezel = gui.new_box_node(vmath.vector3(-186.0, 0.0, 0.0), vmath.vector3(138.0, 34.0, 0.0))
+    gui.set_color(self.match_spd_bezel, vmath.vector4(0.18, 0.28, 0.32, 0.96))
+    gui.set_parent(self.match_spd_bezel, self.track)
+    self.match_spd_btn = gui.new_box_node(vmath.vector3(0.0, 0.0, 0.0), vmath.vector3(126.0, 28.0, 0.0))
+    gui.set_color(self.match_spd_btn, vmath.vector4(0.03, 0.08, 0.11, 0.98))
+    gui.set_parent(self.match_spd_btn, self.match_spd_bezel)
+    self.match_spd_led = gui.new_box_node(vmath.vector3(-49.0, 0.0, 0.0), vmath.vector3(8.0, 14.0, 0.0))
+    gui.set_color(self.match_spd_led, vmath.vector4(0.32, 0.42, 0.46, 0.70))
+    gui.set_parent(self.match_spd_led, self.match_spd_btn)
+    self.match_spd_lbl = gui.new_text_node(vmath.vector3(8.0, 0.0, 0.0), "MATCH [E]")
+    gui.set_font(self.match_spd_lbl, "default")
+    gui.set_scale(self.match_spd_lbl, vmath.vector3(0.74, 0.74, 1.0))
+    gui.set_color(self.match_spd_lbl, vmath.vector4(0.62, 0.74, 0.80, 0.85))
+    gui.set_parent(self.match_spd_lbl, self.match_spd_btn)
+    self.match_speed_contact_id = nil
+    self.match_speed_last_kts = nil
+
+    -- Military console Depth/Pitch Control Scheme switch ("pitch_precedence" vs "ordered_preference")
+    self.depth_mode_bezel = gui.new_box_node(vmath.vector3(39.0, -216.0, 0.0), vmath.vector3(138.0, 34.0, 0.0))
+    gui.set_color(self.depth_mode_bezel, vmath.vector4(0.18, 0.28, 0.32, 0.96))
+    gui.set_parent(self.depth_mode_bezel, self.depth_track)
+    self.depth_mode_btn = gui.new_box_node(vmath.vector3(0.0, 0.0, 0.0), vmath.vector3(132.0, 28.0, 0.0))
+    gui.set_color(self.depth_mode_btn, vmath.vector4(0.03, 0.08, 0.11, 0.98))
+    gui.set_parent(self.depth_mode_btn, self.depth_mode_bezel)
+    self.depth_mode_led = gui.new_box_node(vmath.vector3(-52.0, 0.0, 0.0), vmath.vector3(8.0, 14.0, 0.0))
+    gui.set_color(self.depth_mode_led, vmath.vector4(0.24, 1.0, 0.52, 1.0))
+    gui.set_parent(self.depth_mode_led, self.depth_mode_btn)
+    self.depth_mode_lbl = gui.new_text_node(vmath.vector3(8.0, 0.0, 0.0), "DEPTH CTL")
+    gui.set_font(self.depth_mode_lbl, "default")
+    gui.set_scale(self.depth_mode_lbl, vmath.vector3(0.76, 0.76, 1.0))
+    gui.set_color(self.depth_mode_lbl, vmath.vector4(0.32, 1.0, 0.58, 1.0))
+    gui.set_parent(self.depth_mode_lbl, self.depth_mode_btn)
 
     -- Style sliders with a crisp military console look (recessed slate tracks, tick marks, center index lines)
     local function style_slider(track, handle, is_horiz, half_len, zero_center)
@@ -380,6 +628,7 @@ function init(self)
     style_slider(self.depth_track, self.depth_handle, false, TRACK_HALF_H, false)
     style_slider(self.pitch_track, self.pitch_handle, false, TRACK_HALF_H, true)
     style_slider(self.track, self.handle, false, TRACK_HALF_H, false)
+    style_slider(self.rpm_track, self.rpm_handle, false, TRACK_HALF_H, false)
     style_slider(self.rudder_track, self.rudder_handle, true, RUDDER_HALF_W, true)
 
     -- Scale all HUD elements smaller for a sleek, screen-responsive layout
@@ -391,9 +640,20 @@ function init(self)
     }) do
         gui.set_scale(node, hud_s)
     end
-    for _, lbl in ipairs({ self.hud_depth, self.hud_pressure, self.hud_speed, self.hud_cavitation, self.hud_hull }) do
+    for _, lbl in ipairs({ self.hud_depth, self.hud_pressure, self.hud_cavitation, self.hud_hull }) do
         gui.set_scale(lbl, vmath.vector3(0.68, 0.68, 1.0))
     end
+    -- Reparent live SPEED readout directly above both the RPM & Bell sliders, and close gap in top-left HUD
+    local speed_old_y = gui.get_position(self.hud_speed).y
+    local cav_pos = gui.get_position(self.hud_cavitation)
+    local hull_pos = gui.get_position(self.hud_hull)
+    local dy_gap = speed_old_y - cav_pos.y
+    gui.set_position(self.hud_cavitation, vmath.vector3(cav_pos.x, cav_pos.y + dy_gap, 0))
+    gui.set_position(self.hud_hull, vmath.vector3(hull_pos.x, hull_pos.y + dy_gap, 0))
+    gui.set_parent(self.hud_speed, self.track)
+    gui.set_pivot(self.hud_speed, gui.PIVOT_CENTER)
+    gui.set_position(self.hud_speed, vmath.vector3(-39.0, 166.0, 0))
+    gui.set_scale(self.hud_speed, vmath.vector3(0.95, 0.95, 1.0))
     local hud_panel = gui.get_parent(self.hud_depth)
     if hud_panel then
         gui.set_xanchor(hud_panel, gui.ANCHOR_LEFT)
@@ -669,6 +929,11 @@ function init(self)
     gui.set_scale(self.geo_ind_n, vmath.vector3(0.40, 0.40, 1.0))
     gui.set_color(self.geo_ind_n, vmath.vector4(0.75, 0.90, 0.98, 0.85))
     gui.set_parent(self.geo_ind_n, self.geo_ind_bg)
+    if self.match_spd_bezel then
+        gui.set_parent(self.match_spd_bezel, self.geo_ind_bg)
+        gui.set_position(self.match_spd_bezel, vmath.vector3(0.0, 64.0, 0.0))
+        gui.set_scale(self.match_spd_bezel, vmath.vector3(0.58, 0.58, 1.0))
+    end
     self.geo_ind_title = gui.new_text_node(vmath.vector3(0.0, 26.0, 0), "GEO")
     gui.set_font(self.geo_ind_title, "default")
     gui.set_scale(self.geo_ind_title, vmath.vector3(0.38, 0.38, 1.0))
@@ -886,10 +1151,13 @@ function init(self)
         "AUTO FOLLOW    : AUTO FOLLOW toggle button\n" ..
         "LOOK AT TARGET : 1-9 keys (0 = clear look)\n" ..
         "FOCUS TARGET   : F key (or Tab to cycle)\n" ..
-        "TACTICAL OUTLINE: Hold Left Shift\n" ..
+        "TACTICAL OUTLINE: Hold Left Ctrl\n" ..
+        "FINE DEPTH/KNOTS: Hold Left Shift + drag slider\n" ..
+        "MATCH TGT SPEED : E key (requires known speed)\n" ..
         "PITCH / RUDDER : W/S and A/D (or sliders)\n" ..
         "PAUSE          : Space\n" ..
-        "TORP PING      : P key (or PING on torpedo)"
+        "GEO-PLOT MAP   : M key (click map to steer wire torp)\n" ..
+        "TORP SONAR     : P key (toggle wire torp active/passive)"
     )
     gui.set_pivot(help_body, gui.PIVOT_NW)
     gui.set_font(help_body, "default")
@@ -916,6 +1184,66 @@ function init(self)
     gui.set_parent(self.thermo_label, self.depth_track)
     self.last_thermo_ft = init_layer
 
+    -- Live Current Depth red marker line directly on the Ordered Depth slider
+    local init_d = _G.depth_ft or 400.0
+    local init_dnorm = (init_d - MIN_DEPTH) / (MAX_DEPTH - MIN_DEPTH)
+    local init_dy = math.max(-TRACK_HALF_H, math.min(TRACK_HALF_H, (1.0 - init_dnorm) * TRACK_HALF_H * 2.0 - TRACK_HALF_H))
+    self.cur_depth_line = gui.new_box_node(vmath.vector3(0, init_dy, 0), vmath.vector3(52.0, 3.0, 0))
+    gui.set_color(self.cur_depth_line, vmath.vector4(1.0, 0.22, 0.18, 0.96))
+    gui.set_parent(self.cur_depth_line, self.depth_track)
+
+    -- Live Current Pitch red marker line directly on the Pitch slider (matches handle = desired pitch)
+    local init_p = _G.pitch_deg or 0.0
+    local init_py = math.max(-TRACK_HALF_H, math.min(TRACK_HALF_H, (init_p / MAX_PITCH_DEG) * TRACK_HALF_H))
+    self.cur_pitch_line = gui.new_box_node(vmath.vector3(0, init_py, 0), vmath.vector3(52.0, 3.0, 0))
+    gui.set_color(self.cur_pitch_line, vmath.vector4(1.0, 0.22, 0.18, 0.96))
+    gui.set_parent(self.cur_pitch_line, self.pitch_track)
+    self.cur_pitch_label = gui.new_text_node(vmath.vector3(42.0, init_py, 0), "0")
+    gui.set_font(self.cur_pitch_label, "default")
+    gui.set_scale(self.cur_pitch_label, vmath.vector3(0.56, 0.56, 1.0))
+    gui.set_color(self.cur_pitch_label, vmath.vector4(1.0, 0.34, 0.28, 0.96))
+    gui.set_parent(self.cur_pitch_label, self.pitch_track)
+
+    -- Live Current Rudder red marker line directly on the Rudder slider (matches handle = ordered rudder)
+    local init_rn = _G.rudder_angle_norm or 0.0
+    local init_rx = math.max(-RUDDER_HALF_W, math.min(RUDDER_HALF_W, -init_rn * RUDDER_HALF_W))
+    self.cur_rudder_line = gui.new_box_node(vmath.vector3(init_rx, 0, 0), vmath.vector3(3.0, 34.0, 0))
+    gui.set_color(self.cur_rudder_line, vmath.vector4(1.0, 0.22, 0.18, 0.96))
+    gui.set_parent(self.cur_rudder_line, self.rudder_track)
+
+    -- Compact Rate of Turn (ROT) readout to the left of the Rudder slider
+    self.rot_label = gui.new_text_node(vmath.vector3(-164.0, 0.0, 0), "ROT: 0.0°/s")
+    gui.set_font(self.rot_label, "default")
+    gui.set_scale(self.rot_label, vmath.vector3(0.72, 0.72, 1.0))
+    gui.set_color(self.rot_label, vmath.vector4(0.68, 0.80, 0.86, 0.88))
+    gui.set_parent(self.rot_label, self.rudder_track)
+
+    -- Live depth-dependent Cavitation Onset marker on the RPM slider (shifts up as you dive deeper)
+    local init_cav = _G.cav_onset or 1.5
+    local init_cy = rpm_val_to_y(init_cav)
+    self.cav_line = gui.new_box_node(vmath.vector3(0, init_cy, 0), vmath.vector3(48.0, 3.0, 0))
+    gui.set_color(self.cav_line, vmath.vector4(1.0, 0.44, 0.16, 0.95))
+    gui.set_parent(self.cav_line, self.rpm_track)
+    self.cav_label = gui.new_text_node(vmath.vector3(-42.0, init_cy, 0), "CAV")
+    gui.set_font(self.cav_label, "default")
+    gui.set_scale(self.cav_label, vmath.vector3(0.52, 0.52, 1.0))
+    gui.set_color(self.cav_label, vmath.vector4(1.0, 0.52, 0.20, 0.95))
+    gui.set_parent(self.cav_label, self.rpm_track)
+    gui.set_enabled(self.cav_line, init_cav < 1.35)
+    gui.set_enabled(self.cav_label, init_cav < 1.35)
+
+    -- Live Current Shaft RPM red marker line + numeric readout on the RPM slider
+    local init_spin = _G.current_spin or _G.throttle or 0.33
+    local init_ry = rpm_val_to_y(init_spin)
+    self.cur_rpm_line = gui.new_box_node(vmath.vector3(0, init_ry, 0), vmath.vector3(52.0, 3.0, 0))
+    gui.set_color(self.cur_rpm_line, vmath.vector4(1.0, 0.22, 0.18, 0.96))
+    gui.set_parent(self.cur_rpm_line, self.rpm_track)
+    self.cur_rpm_label = gui.new_text_node(vmath.vector3(-44.0, init_ry, 0), tostring(math.floor(init_spin * 200.0 + 0.5)))
+    gui.set_font(self.cur_rpm_label, "default")
+    gui.set_scale(self.cur_rpm_label, vmath.vector3(0.54, 0.54, 1.0))
+    gui.set_color(self.cur_rpm_label, vmath.vector4(1.0, 0.34, 0.28, 0.96))
+    gui.set_parent(self.cur_rpm_label, self.rpm_track)
+
     -- Place FOCUS label cleanly between the target bar (-30) and the scrolling sonar waterfall (-92)
     gui.set_position(self.focus_label, vmath.vector3(0, -54.0, 0))
     gui.set_scale(self.focus_label, vmath.vector3(0.72, 0.72, 1.0))
@@ -925,6 +1253,28 @@ function init(self)
     gui.set_scale(self.dev_warn_label, vmath.vector3(0.76, 0.76, 1.0))
     gui.set_color(self.dev_warn_label, vmath.vector4(1.0, 0.78, 0.22, 1.0))
     gui.set_parent(self.dev_warn_label, gui.get_node("compass_bg"))
+
+    self.level_notice_label = gui.new_text_node(vmath.vector3(0, -190.0, 0), "")
+    gui.set_font(self.level_notice_label, "default")
+    gui.set_scale(self.level_notice_label, vmath.vector3(1.52, 1.52, 1.0))
+    gui.set_size(self.level_notice_label, vmath.vector3(420.0, 90.0, 0.0))
+    gui.set_line_break(self.level_notice_label, true)
+    gui.set_color(self.level_notice_label, vmath.vector4(0.95, 0.92, 0.42, 1.0))
+    gui.set_parent(self.level_notice_label, gui.get_node("compass_bg"))
+
+    self.detected_warn_label = gui.new_text_node(vmath.vector3(0, -250.0, 0), "")
+    gui.set_font(self.detected_warn_label, "default")
+    gui.set_scale(self.detected_warn_label, vmath.vector3(1.15, 1.15, 1.0))
+    gui.set_color(self.detected_warn_label, vmath.vector4(1.0, 0.22, 0.20, 1.0))
+    gui.set_parent(self.detected_warn_label, gui.get_node("compass_bg"))
+
+    self.rule_alert_label = gui.new_text_node(vmath.vector3(0, -284.0, 0), "")
+    gui.set_font(self.rule_alert_label, "default")
+    gui.set_scale(self.rule_alert_label, vmath.vector3(1.22, 1.22, 1.0))
+    gui.set_color(self.rule_alert_label, vmath.vector4(1.0, 0.18, 0.16, 0.0))
+    gui.set_parent(self.rule_alert_label, gui.get_node("compass_bg"))
+    self.rule_alert_ttl = 0.0
+    self.rule_alert_text = ""
 
     -- Compact Real-Time Scrolling Passive Sonar Waterfall (bearing X vs scrolling time history Y)
     self.passive_strip_w = 340.0
@@ -1020,12 +1370,13 @@ function init(self)
     self.leg_idx = 1
     self.leg_dist_yd = 0.0
 
-    -- Start at AHEAD 2/3 (index 6 of 8) and 400 ft depth
-    local start_norm = (6 - 1) / (#ORDERS - 1)
+    -- Start at AHEAD 1/3 (index 5 of 8, ~6.6 kts natural circulation) and 400 ft depth
+    local start_norm = (5 - 1) / (#ORDERS - 1)
     update_throttle(self, start_norm * TRACK_HALF_H * 2.0 - TRACK_HALF_H)
     _G.target_depth_ft = _G.target_depth_ft or 400.0
     sync_depth_handle(self)
     gui.set_text(self.quality_label, "GFX: " .. quality.current().name)
+    self.fc_hud = fire_control_hud.init()
 end
 
 function update(self, dt)
@@ -1038,28 +1389,63 @@ function update(self, dt)
             self.torp_global_cd = math.max(0.0, self.torp_global_cd - dt)
         end
         if self.torp_tubes then
-            local has_focus = (_G.focused_contact_id ~= nil)
+            local fc_id = _G.focused_contact_id
+            local fc_tc = fc_id and _G.tma_contacts and _G.tma_contacts[fc_id] or nil
+            local has_sol = (fc_tc ~= nil and fc_tc.active and (fc_tc.stage == "solution" or fc_tc.color_kind == "active"))
+            local has_focus = (fc_id ~= nil)
             for i = 1, #self.torp_tubes do
                 local tb = self.torp_tubes[i]
-                if tb.reload > 0.0 then
+                if tb.wire_attached then
+                    gui.set_text(tb.txt, "WIRE")
+                    gui.set_position(tb.face, vmath.vector3(0, -1, 0))
+                    gui.set_color(tb.box, vmath.vector4(0.08, 0.22, 0.28, 0.96))
+                    gui.set_color(tb.face, vmath.vector4(0.06, 0.24, 0.32, 0.98))
+                    gui.set_color(tb.bevel, vmath.vector4(0.32, 0.78, 0.90, 0.45))
+                    gui.set_color(tb.led, vmath.vector4(0.25, 0.95, 1.0, 1.0))
+                    gui.set_color(tb.txt, vmath.vector4(0.75, 0.98, 1.0, 1.0))
+                elseif tb.reload > 0.0 then
                     tb.reload = math.max(0.0, tb.reload - dt)
                     local m = math.floor(tb.reload / 60.0)
                     local s = math.floor(tb.reload - m * 60.0)
                     gui.set_text(tb.txt, string.format("%d:%02d", m, s))
-                    gui.set_color(tb.box, vmath.vector4(0.08, 0.12, 0.15, 0.85))
-                    gui.set_color(tb.txt, vmath.vector4(0.80, 0.88, 0.92, 1.0))
+                    gui.set_position(tb.face, vmath.vector3(0, -1, 0))
+                    gui.set_color(tb.box, vmath.vector4(0.06, 0.08, 0.09, 0.92))
+                    gui.set_color(tb.face, vmath.vector4(0.09, 0.11, 0.13, 0.96))
+                    gui.set_color(tb.bevel, vmath.vector4(0.28, 0.32, 0.35, 0.28))
+                    gui.set_color(tb.led, vmath.vector4(0.22, 0.24, 0.26, 0.75))
+                    gui.set_color(tb.txt, vmath.vector4(0.68, 0.74, 0.78, 0.92))
                 elseif self.torp_global_cd > 0.0 then
                     gui.set_text(tb.txt, string.format("%ds", math.ceil(self.torp_global_cd)))
-                    gui.set_color(tb.box, vmath.vector4(0.28, 0.22, 0.08, 0.88))
-                    gui.set_color(tb.txt, vmath.vector4(0.95, 0.80, 0.35, 0.95))
+                    gui.set_position(tb.face, vmath.vector3(0, 0, 0))
+                    gui.set_color(tb.box, vmath.vector4(0.14, 0.12, 0.06, 0.96))
+                    gui.set_color(tb.face, vmath.vector4(0.22, 0.18, 0.08, 0.98))
+                    gui.set_color(tb.bevel, vmath.vector4(0.68, 0.56, 0.26, 0.42))
+                    gui.set_color(tb.led, vmath.vector4(0.96, 0.76, 0.22, 0.95))
+                    gui.set_color(tb.txt, vmath.vector4(0.98, 0.88, 0.55, 1.0))
+                elseif has_sol then
+                    gui.set_text(tb.txt, tb.name)
+                    gui.set_position(tb.face, vmath.vector3(0, 1, 0))
+                    gui.set_color(tb.box, vmath.vector4(0.22, 0.08, 0.06, 0.96))
+                    gui.set_color(tb.face, vmath.vector4(0.46, 0.12, 0.10, 0.98))
+                    gui.set_color(tb.bevel, vmath.vector4(0.88, 0.42, 0.36, 0.55))
+                    gui.set_color(tb.led, vmath.vector4(1.0, 0.28, 0.20, 1.0))
+                    gui.set_color(tb.txt, vmath.vector4(1.0, 0.95, 0.90, 1.0))
                 elseif has_focus then
                     gui.set_text(tb.txt, tb.name)
-                    gui.set_color(tb.box, vmath.vector4(0.68, 0.16, 0.12, 0.95))
-                    gui.set_color(tb.txt, vmath.vector4(1.0, 0.95, 0.90, 1.0))
+                    gui.set_position(tb.face, vmath.vector3(0, 1, 0))
+                    gui.set_color(tb.box, vmath.vector4(0.18, 0.12, 0.06, 0.96))
+                    gui.set_color(tb.face, vmath.vector4(0.36, 0.23, 0.08, 0.98))
+                    gui.set_color(tb.bevel, vmath.vector4(0.82, 0.60, 0.28, 0.50))
+                    gui.set_color(tb.led, vmath.vector4(1.0, 0.72, 0.18, 1.0))
+                    gui.set_color(tb.txt, vmath.vector4(1.0, 0.93, 0.76, 1.0))
                 else
                     gui.set_text(tb.txt, tb.name)
-                    gui.set_color(tb.box, vmath.vector4(0.10, 0.22, 0.28, 0.88))
-                    gui.set_color(tb.txt, vmath.vector4(0.86, 0.94, 0.98, 1.0))
+                    gui.set_position(tb.face, vmath.vector3(0, 1, 0))
+                    gui.set_color(tb.box, vmath.vector4(0.06, 0.08, 0.09, 0.96))
+                    gui.set_color(tb.face, vmath.vector4(0.14, 0.19, 0.21, 0.98))
+                    gui.set_color(tb.bevel, vmath.vector4(0.45, 0.54, 0.58, 0.45))
+                    gui.set_color(tb.led, vmath.vector4(0.24, 0.80, 0.38, 0.92))
+                    gui.set_color(tb.txt, vmath.vector4(0.88, 0.94, 0.96, 1.0))
                 end
             end
         end
@@ -1095,13 +1481,16 @@ function update(self, dt)
                 cx = math.max(1, math.min(w, cx))
                 local is_friendly = (tr.color_kind == "friendly") or (tr.faction == "friendly")
                 local is_red = (not is_friendly) and ((tr.color_kind == "active") or (tr.kind == "TORP"))
+                local is_nb_line = (not is_friendly) and (not is_red) and (tr.is_narrowband_line == true) and ((tr.transient_flash or 0.0) < 0.25)
                 local flash = tr.transient_flash or 0.0
-                local inten = math.min(1.0, math.max(0.18, (tr.snr or 0.3) * 0.72) + flash * 0.55)
-                local spread = (flash > 0.35 or is_red) and 2 or 1
+                local inten = is_nb_line
+                    and math.min(1.0, math.max(0.28, (tr.nb_snr or tr.snr or 0.3) * 0.85))
+                    or  math.min(1.0, math.max(0.18, (tr.snr or 0.3) * 0.72) + flash * 0.55)
+                local spread = is_nb_line and 0 or ((flash > 0.35 or is_red) and 2 or 1)
                 for ox = -spread, spread do
                     local px = cx + ox
                     if px >= 1 and px <= w then
-                        local k = inten * (1.0 - math.abs(ox) / (spread + 1.2))
+                        local k = is_nb_line and inten or (inten * (1.0 - math.abs(ox) / (spread + 1.2)))
                         if is_friendly then
                             r_buf[px] = math.min(255, math.floor(r_buf[px] + 45 * k))
                             g_buf[px] = math.min(255, math.floor(g_buf[px] + 225 * k))
@@ -1110,6 +1499,11 @@ function update(self, dt)
                             r_buf[px] = math.min(255, math.floor(r_buf[px] + 245 * k))
                             g_buf[px] = math.min(255, math.floor(g_buf[px] + (45 + 110 * flash) * k))
                             b_buf[px] = math.min(255, math.floor(b_buf[px] + 40 * k))
+                        elseif is_nb_line then
+                            -- Crisp razor-thin vertical LOFARgram tonal line emerging from broadband static
+                            r_buf[px] = math.min(255, math.floor(r_buf[px] + 150 * k))
+                            g_buf[px] = math.min(255, math.floor(g_buf[px] + 245 * k))
+                            b_buf[px] = math.min(255, math.floor(b_buf[px] + 185 * k))
                         else
                             r_buf[px] = math.min(255, math.floor(r_buf[px] + (235 + 20 * flash) * k))
                             g_buf[px] = math.min(255, math.floor(g_buf[px] + (185 + 65 * flash) * k))
@@ -1206,6 +1600,10 @@ function update(self, dt)
                         ping = false,
                         stage = "solution",
                         bearing_deg = brg,
+                        range_known = true,
+                        course_known = true,
+                        speed_known = true,
+                        depth_known = true,
                         est_spd_kts = obj.speed_kts or 0.0,
                         est_hdg_deg = obj.heading_deg or 0.0,
                     }
@@ -1266,20 +1664,8 @@ function update(self, dt)
                     table.insert(st.samples, { t = st.clock, x = ps.x, z = ps.z })
                     if #st.samples > 4 then table.remove(st.samples, 1) end
                     st.bearing_deg = (-math.deg(math.atan2(ps.x - fx, ps.z - fz))) % 360.0
-                    local n = #st.samples
-                    if k ~= "impact" and n >= 2 then
-                        local s_old, s_new = st.samples[1], st.samples[n]
-                        local dts = s_new.t - s_old.t
-                        if dts > 0.25 then
-                            local vx = (s_new.x - s_old.x) / dts
-                            local vz = (s_new.z - s_old.z) / dts
-                            local spd_fps = math.sqrt(vx * vx + vz * vz)
-                            st.est_kts = spd_fps / 1.68781
-                            st.est_hdg = (n >= 3 and spd_fps > 1.0) and ((-math.deg(math.atan2(vx, vz))) % 360.0) or nil
-                        end
-                    else
-                        st.est_kts, st.est_hdg = nil, nil
-                    end
+                    -- Receiving an active ping yields bearing & range only (never heading, speed, or depth)
+                    st.est_kts, st.est_hdg = nil, nil
                 end
                 _G.tma_tracks = _G.tma_tracks or {}
                 _G.tma_tracks["src_" .. k] = st
@@ -1289,39 +1675,54 @@ function update(self, dt)
                     or math.min(1.0, ps.ttl / 2.0)
                 local tc = _G.tma_contacts and _G.tma_contacts[k]
                 if tc then
-                    -- Active ping sharply raises certainty and shrinks the probability bubble
-                    tma_mod.update_fix(tc, ps.x, ps.y or -400.0, ps.z, nil, nil, "active", 1.0)
-                    fade = fade * math.max(0.0, tc.confidence or 1.0)
-                else
-                    _G.tma_contacts = _G.tma_contacts or {}
-                    tc = tma_mod.new_contact(k, ps.name or tostring(k))
-                    tma_mod.update_fix(tc, ps.x, ps.y or -400.0, ps.z, nil, nil, "active", 1.0)
-                    _G.tma_contacts[k] = tc
+                    local c_vis = math.max(tc.confidence or 0.0, tc.target_confidence or 0.0)
+                    fade = fade * math.max(0.0, c_vis)
                 end
                 if fade >= 0.08 then
                     local pulse = 0.5 + 0.5 * math.sin((ps.max_ttl - ps.ttl) * 10.0)
                     local col = (k == "sub")
                         and vmath.vector4(0.22, 0.92 + 0.08 * pulse, 1.0, fade)
                         or  vmath.vector4(1.0, 0.18 + 0.25 * pulse, 0.16 + 0.18 * pulse, fade)
+                    local is_est = (tc and tc.range_estimated == true) or ((k ~= "sub" and k ~= "impact") and (not tc or not tc.range_known) and (ps.is_intercept == true or ps.est_range_ft ~= nil))
+                    local reg_obj = (k ~= "impact") and registry.get(k) or nil
+                    local px_w = (reg_obj and reg_obj.x) or ps.x
+                    local py_w = (reg_obj and (reg_obj.y or -400.0)) or ps.y
+                    local pz_w = (reg_obj and reg_obj.z) or ps.z
+                    local est_r = (tc and tc.range_ft) or ps.est_range_ft
+                    local err_r = (tc and tc.range_err_ft) or ps.est_range_err_ft
+                    local brg_v = (tc and tc.bearing_deg) or ps.bearing_deg or st.bearing_deg
                     local idx = listed[k]
                     if idx then
                         items[idx].key = "src_" .. k
                         items[idx].name = "PING: " .. items[idx].name
+                        items[idx].x = px_w
+                        items[idx].y = py_w
+                        items[idx].z = pz_w
                         items[idx].col = col
                         items[idx].ping = true
                         items[idx].ping_src_pulse = pulse
+                        items[idx].bearing_deg = brg_v
+                        items[idx].range_known = (tc and tc.range_known == true) or (not is_est)
+                        items[idx].range_estimated = is_est
+                        items[idx].range_est_ft = est_r
+                        items[idx].range_err_ft = err_r
                         items[idx].uncertainty_ft = tc and tc.uncertainty_ft or nil
                         items[idx].confidence = tc and tc.confidence or fade
                     else
                         items[#items + 1] = {
                             key = "src_" .. k,
-                            name = "PING: " .. (ps.name or tostring(k)),
-                            x = ps.x,
-                            y = ps.y,
-                            z = ps.z,
+                            name = "PING: " .. (ps.name or ps.label or tostring(k)),
+                            x = px_w,
+                            y = py_w,
+                            z = pz_w,
                             col = col,
                             ping = true,
                             ping_src_pulse = pulse,
+                            bearing_deg = brg_v,
+                            range_known = (tc and tc.range_known == true) or (not is_est),
+                            range_estimated = is_est,
+                            range_est_ft = est_r,
+                            range_err_ft = err_r,
                             uncertainty_ft = tc and tc.uncertainty_ft or nil,
                             confidence = tc and tc.confidence or fade,
                         }
@@ -1363,9 +1764,16 @@ function update(self, dt)
                         col = col,
                         ping = false,
                         stage = tc.stage,
-                        est_spd_kts = (tc.est_speed_fps or 0.0) / 1.68781,
-                        est_hdg_deg = math.deg(tc.est_heading_rad or 0.0) % 360.0,
+                        est_spd_kts = tc.speed_known and ((tc.est_speed_fps or 0.0) / 1.68781) or nil,
+                        est_hdg_deg = tc.course_known and (math.deg(tc.est_heading_rad or 0.0) % 360.0) or nil,
                         bearing_deg = tc.bearing_deg,
+                        range_known = (tc.range_known == true),
+                        range_estimated = (tc.range_estimated == true),
+                        range_est_ft = tc.range_ft,
+                        range_err_ft = tc.range_err_ft,
+                        course_known = (tc.course_known == true),
+                        speed_known = (tc.speed_known == true),
+                        depth_known = (tc.depth_known == true),
                         uncertainty_ft = show_bubble and tc.uncertainty_ft or nil,
                         confidence = tc.confidence,
                         show_bubble = show_bubble,
@@ -1479,14 +1887,9 @@ function update(self, dt)
                 gui.set_color(td.lbl, is_focused and vmath.vector4(1.0, 0.90, 0.28, 1.0) or it.col)
                 local txt
                 local own_hdg_deg = _G.heading_deg or 0.0
-                if it.stage == "solution" and not it.ping then
-                    local brg = math.floor((it.bearing_deg or 0.0) + 0.5) % 360
-                    local rel = math.floor(((brg - own_hdg_deg) % 360.0) + 0.5) % 360
-                    local dep_ft = math.max(0, math.floor(math.abs(it.y or 0.0) + 0.5))
-                    txt = string.format("%s %d yd BRG %03d REL %03d\n%d kts HDG %03d DEP %dft",
-                        it.name, math.floor(dist_yd + 0.5), brg, rel, math.floor((it.est_spd_kts or 0.0) + 0.5), math.floor((it.est_hdg_deg or 0.0) + 0.5) % 360, dep_ft)
-                elseif it.is_friendly_decoy then
-                    local brg = math.floor((it.bearing_deg or 0.0) + 0.5) % 360
+                local brg_deg = it.bearing_deg or ((-math.deg(math.atan2(it.x - fx, it.z - fz))) % 360.0)
+                if it.is_friendly_decoy then
+                    local brg = math.floor(brg_deg + 0.5) % 360
                     local rel = math.floor(((brg - own_hdg_deg) % 360.0) + 0.5) % 360
                     if it.remaining_sec then
                         local rem_s = math.max(0, math.floor(it.remaining_sec + 0.5))
@@ -1496,8 +1899,45 @@ function update(self, dt)
                     else
                         txt = string.format("%s %d yd BRG %03d REL %03d", it.name, math.floor(dist_yd + 0.5), brg, rel)
                     end
+                elseif it.range_estimated and not it.range_known and not it.is_look then
+                    local brg = math.floor(brg_deg + 0.5) % 360
+                    local rel = math.floor(((brg - own_hdg_deg) % 360.0) + 0.5) % 360
+                    local est_yd = math.floor(((it.range_est_ft or (dist_yd * 3.0)) / 3.0) + 0.5)
+                    if it.range_err_ft and it.range_err_ft > 0.0 then
+                        local err_yd = math.floor((it.range_err_ft / 3.0) + 0.5)
+                        txt = string.format("%s BRG %03d REL %03d\nEST RNG ~%d +/-%d yd", it.name, brg, rel, est_yd, err_yd)
+                    else
+                        txt = string.format("%s BRG %03d REL %03d\nEST RNG ~%d yd", it.name, brg, rel, est_yd)
+                    end
+                    if it.speed_known and it.est_spd_kts ~= nil then
+                        txt = string.format("%s | ~%d kts", txt, math.floor(it.est_spd_kts + 0.5))
+                    end
+                elseif it.range_known == false and not it.ping and not it.is_look then
+                    local brg = math.floor(brg_deg + 0.5) % 360
+                    local rel = math.floor(((brg - own_hdg_deg) % 360.0) + 0.5) % 360
+                    txt = string.format("%s BRG %03d REL %03d", it.name, brg, rel)
+                    if it.speed_known and it.est_spd_kts ~= nil then
+                        txt = string.format("%s\n~%d kts", txt, math.floor(it.est_spd_kts + 0.5))
+                    end
+                elseif not it.ping and (it.stage == "solution" or it.stage == "bubble") then
+                    local brg = math.floor(brg_deg + 0.5) % 360
+                    local rel = math.floor(((brg - own_hdg_deg) % 360.0) + 0.5) % 360
+                    txt = string.format("%s %d yd BRG %03d REL %03d", it.name, math.floor(dist_yd + 0.5), brg, rel)
+                    local kin = {}
+                    if it.speed_known and it.est_spd_kts ~= nil then
+                        kin[#kin + 1] = string.format("%d kts", math.floor(it.est_spd_kts + 0.5))
+                    end
+                    if it.course_known and it.est_hdg_deg ~= nil then
+                        kin[#kin + 1] = string.format("HDG %03d", math.floor(it.est_hdg_deg + 0.5) % 360)
+                    end
+                    if it.depth_known then
+                        local dep_ft = math.max(0, math.floor(math.abs(it.y or 0.0) + 0.5))
+                        kin[#kin + 1] = string.format("DEP %dft", dep_ft)
+                    end
+                    if #kin > 0 then
+                        txt = txt .. "\n" .. table.concat(kin, " ")
+                    end
                 else
-                    local brg_deg = it.bearing_deg or ((-math.deg(math.atan2(it.x - fx, it.z - fz))) % 360.0)
                     txt = format_tma(it.name, it.key, dist_yd, it.ping, brg_deg)
                 end
                 local disp_conf = it.confidence
@@ -1515,9 +1955,9 @@ function update(self, dt)
                     txt = string.format("%s\n[DBG TRK: %d%%]", txt, math.floor(dbg_obj.player_track_prob * 100.0 + 0.5))
                 end
                 if dbg_obj and dbg_obj.kind == "SUB" then
-                    local mistake = dbg_obj.transient or (((dbg_obj.cavitation or 0.0) > 0.05) and "CAV" or nil)
-                    if mistake then
-                        txt = string.format("%s\nMISTAKE: %s", txt, tostring(mistake))
+                    local cue = dbg_obj.transient or (((dbg_obj.cavitation or 0.0) > 0.05) and "CAV" or nil)
+                    if cue then
+                        txt = string.format("%s\nACOUSTIC: %s", txt, tostring(cue))
                     end
                 end
                 gui.set_text(td.lbl, txt)
@@ -1581,6 +2021,17 @@ function update(self, dt)
     if (_G.ping_flash_torp or 0.0) > 0.0 then
         _G.ping_flash_torp = math.max(0.0, _G.ping_flash_torp - dt * 2.2)
     end
+    -- Blinking red scenario-rule alert (full 60 FPS, exact 3.0s total visibility to completely faded)
+    if (self.rule_alert_ttl or 0.0) > 0.0 then
+        self.rule_alert_ttl = math.max(0.0, self.rule_alert_ttl - dt)
+        local fade = self.rule_alert_ttl / 3.0
+        local blink = 0.35 + 0.65 * math.abs(math.sin(self.rule_alert_ttl * 12.0))
+        gui.set_text(self.rule_alert_label, self.rule_alert_text or "")
+        gui.set_color(self.rule_alert_label, vmath.vector4(1.0, 0.18, 0.16, fade * blink))
+    elseif self.rule_alert_label then
+        gui.set_text(self.rule_alert_label, "")
+        gui.set_color(self.rule_alert_label, vmath.vector4(1.0, 0.18, 0.16, 0.0))
+    end
 
     local focus_kind = _G.focus_kind or "sub"
     local is_sub = (focus_kind == "sub")
@@ -1600,10 +2051,14 @@ function update(self, dt)
         gui.set_enabled(self.torp_pad, focus_kind == "torpedo")
         gui.set_enabled(self.torp_ping_btn, focus_kind == "torpedo")
         gui.set_enabled(self.ping_btn, is_sub)
+        gui.set_enabled(self.sonar_mode_btn, is_sub)
         gui.set_enabled(self.sub_auto_ping_btn, is_sub)
         gui.set_enabled(self.sonar_label, is_sub)
         gui.set_enabled(self.passive_bg, is_sub)
         gui.set_enabled(self.passive_label, is_sub)
+        if not is_sub and self.dir_panel then
+            gui.set_enabled(self.dir_panel, false)
+        end
         if focus_kind ~= "torpedo" and self.dragging_torp_pad then
             self.dragging_torp_pad = false
             gui.set_position(self.torp_knob, vmath.vector3(0, 0, 0))
@@ -1612,6 +2067,62 @@ function update(self, dt)
         end
         if focus_kind == "torpedo" then
             self.torpedo_ping_accum = 1.0 -- fire immediately on focus
+        end
+    end
+
+    -- Sync Active Sonar Mode & Directional Bow Frustum telemetry panel
+    if focus_kind == "sub" and self.dir_panel then
+        local as = _G.player_active_sonar
+        if as then
+            local is_dir = (as.mode == "directional")
+            gui.set_enabled(self.dir_panel, is_dir)
+            if not as.omni_enabled then
+                gui.set_text(self.sonar_mode_lbl, "DIR ONLY")
+                gui.set_color(self.sonar_mode_lbl, vmath.vector4(0.62, 0.78, 0.84, 0.85))
+                gui.set_color(self.sonar_mode_btn, vmath.vector4(0.05, 0.14, 0.20, 0.85))
+            elseif is_dir then
+                gui.set_text(self.sonar_mode_lbl, "MODE: DIR")
+                gui.set_color(self.sonar_mode_lbl, vmath.vector4(0.42, 0.96, 1.0, 1.0))
+                gui.set_color(self.sonar_mode_btn, vmath.vector4(0.07, 0.24, 0.34, 0.94))
+            else
+                gui.set_text(self.sonar_mode_lbl, "MODE: OMNI")
+                gui.set_color(self.sonar_mode_lbl, vmath.vector4(1.0, 0.76, 0.30, 1.0))
+                gui.set_color(self.sonar_mode_btn, vmath.vector4(0.28, 0.18, 0.06, 0.94))
+            end
+            if is_dir then
+                local az = math.floor((as.az_deg or 0.0) + (as.az_deg >= 0 and 0.5 or -0.5))
+                local el = math.floor((as.el_deg or 0.0) + (as.el_deg >= 0 and 0.5 or -0.5))
+                gui.set_text(self.az_lbl, string.format("AZ %+04d", az))
+                gui.set_text(self.el_lbl, string.format("EL %+03d", el))
+                gui.set_text(self.hfov_lbl, string.format("HFOV: %d", math.floor((as.hfov_deg or 30.0) + 0.5)))
+                gui.set_text(self.vfov_lbl, string.format("VFOV: %d", math.floor((as.vfov_deg or 25.0) + 0.5)))
+                if as.auto_slew then
+                    if as.slew_clamped then
+                        gui.set_text(self.slew_lbl, "LIM")
+                        gui.set_color(self.slew_lbl, vmath.vector4(1.0, 0.72, 0.24, 1.0))
+                        gui.set_color(self.slew_btn, vmath.vector4(0.32, 0.18, 0.05, 0.94))
+                    else
+                        gui.set_text(self.slew_lbl, "SLEW")
+                        gui.set_color(self.slew_lbl, vmath.vector4(0.36, 1.0, 0.62, 1.0))
+                        gui.set_color(self.slew_btn, vmath.vector4(0.07, 0.28, 0.24, 0.94))
+                    end
+                else
+                    gui.set_text(self.slew_lbl, "MAN")
+                    gui.set_color(self.slew_lbl, vmath.vector4(0.75, 0.86, 0.92, 0.88))
+                    gui.set_color(self.slew_btn, vmath.vector4(0.06, 0.16, 0.24, 0.90))
+                end
+                if as.preview_enabled then
+                    gui.set_color(self.cone_lbl, vmath.vector4(0.45, 0.96, 1.0, 1.0))
+                    gui.set_color(self.cone_btn, vmath.vector4(0.07, 0.26, 0.36, 0.94))
+                else
+                    gui.set_color(self.cone_lbl, vmath.vector4(0.55, 0.66, 0.72, 0.80))
+                    gui.set_color(self.cone_btn, vmath.vector4(0.05, 0.13, 0.18, 0.85))
+                end
+                local rng_kyd = (as.effective_range_ft or 30000.0) / 3000.0
+                local brg = math.floor((as.world_bearing_deg or 0.0) + 0.5) % 360
+                gui.set_text(self.beam_info_lbl, string.format("RNG %.1fk yd | %d RX | BRG %03d",
+                    rng_kyd, as.receive_beams or 16, brg))
+            end
         end
     end
 
@@ -1625,56 +2136,16 @@ function update(self, dt)
         end
     end
 
-    -- Active torpedo auto-pings (accelerating in terminal homing) across all live torpedoes
-    local live_torp_list = _G.active_torpedoes or {}
-    if not _G.paused and (#live_torp_list > 0 or _G.active_torpedo) and (_G.torp_ping_enabled == true) then
-        local interval = _G.torpedo_ping_interval or 1.0
-        self.torpedo_ping_accum = self.torpedo_ping_accum + dt
-        if self.torpedo_ping_accum >= interval then
-            self.torpedo_ping_accum = self.torpedo_ping_accum - interval
-            self.ping_light_timer = 0.35
-            gui.set_color(self.ping_light, vmath.vector4(1.0, 0.14, 0.10, 1.0))
-            local has_hostile_torp = false
-            local tpos_map = _G.torpedo_positions or {}
-            _G.ping_sources = _G.ping_sources or {}
-            for idx = 1, #live_torp_list do
-                local te = live_torp_list[idx]
-                local tp = tpos_map[te.id]
-                local is_own_from_sub = (focus_kind == "sub" and te.owner == "sub")
-                if tp and not is_own_from_sub then
-                    has_hostile_torp = true
-                    local tkey = "torp_" .. tostring(te.id)
-                    _G.ping_sources[tkey] = {
-                        name = (#live_torp_list > 1) and ("TORP " .. tostring(idx)) or "TORP",
-                        x = tp.x,
-                        y = tp.y or -400.0,
-                        z = tp.z,
-                        ttl = 2.5,
-                        max_ttl = 2.5,
-                    }
-                end
-            end
-            if focus_kind == "torpedo" and _G.active_torpedo then
-                pcall(sound.play, msg.url(nil, _G.active_torpedo, "ping_sound"))
-            elseif has_hostile_torp then
-                sound.play("/submarine#torp_recv_sound")
-            end
-            _G.ping_origin_x = _G.torpedo_x or 35.0
-            _G.ping_origin_y = _G.torpedo_y or 12.0
-            _G.ping_origin_z = _G.torpedo_z or -1313.6
-            _G.ping_flash_torp = 1.0
-            if focus_kind == "torpedo" then
-                local tx = _G.torpedo_x or 35.0
-                local tz = _G.torpedo_z or -1313.6
-                local td = _G.torpedo_depth_m or 45.0
-                local th = _G.torpedo_heading_deg or 0.0
-                local keel_m, bow_yd, port_yd, stbd_yd = canyon.ping(tx, tz, td, th)
-                local fmt = function(v) return v and string.format("%d", math.floor(v + 0.5)) or "---" end
-                gui.set_text(self.sonar_label, string.format("KEEL: %d ft\nBOW: %s yd\nP:%s S:%s",
-                    math.floor(keel_m * 3.28084 + 0.5), fmt(bow_yd), fmt(port_yd), fmt(stbd_yd)))
-            end
+    -- Per-torpedo active/passive sonar pinging now runs inside each torpedo's own seeker loop.
+    -- Sync focused torpedo ping indicator button & update Fire Control HUD + Geo-Plot.
+    if focus_kind == "torpedo" and _G.active_torpedo and _G.torpedo_telemetry and _G.torpedo_telemetry[_G.active_torpedo] then
+        local tlive = _G.torpedo_telemetry[_G.active_torpedo].live
+        if tlive then
+            local act = (tlive.active_sonar_on == true)
+            gui.set_color(self.torp_ping_label, act and vmath.vector4(0.30, 1.0, 0.45, 1.0) or vmath.vector4(1.0, 0.32, 0.28, 1.0))
         end
     end
+    fire_control_hud.update(self.fc_hud, dt)
 
     -- Highlight active W/A/S/D direction on torpedo disc
     if focus_kind == "torpedo" and self.torp_keys then
@@ -1701,8 +2172,71 @@ function update(self, dt)
         if not self.dragging_pitch then
             sync_pitch_handle(self)
         end
+        if not self.dragging_rpm then
+            sync_rpm_handle(self)
+        end
+        -- Match Target Speed continuous tracking (holds last known speed on lost contact; resumes on reacquire)
+        if self.match_speed_contact_id and not self.dragging_throttle and not self.dragging_rpm then
+            local mtc = _G.tma_contacts and _G.tma_contacts[self.match_speed_contact_id] or nil
+            if mtc and mtc.active and mtc.speed_known then
+                local kts = mtc.blade_rate_kts or ((mtc.est_speed_fps or 0.0) / 1.68781)
+                self.match_speed_last_kts = math.max(0, math.min(27, math.floor(kts + 0.5)))
+            end
+            if self.match_speed_last_kts ~= nil then
+                _G.throttle = self.match_speed_last_kts / 20.0
+                sync_throttle_handle(self, true, true)
+            end
+        end
+        if self.match_spd_lbl then
+            local m_active = (self.match_speed_contact_id ~= nil)
+            local cid = _G.focused_contact_id
+            local ftc = cid and _G.tma_contacts and _G.tma_contacts[cid] or nil
+            local can_match = (ftc ~= nil and ftc.active and ftc.speed_known == true)
+            if m_active then
+                gui.set_color(self.match_spd_lbl, vmath.vector4(0.32, 1.0, 0.58, 1.0))
+                gui.set_color(self.match_spd_led, vmath.vector4(0.24, 1.0, 0.52, 1.0))
+                gui.set_color(self.match_spd_bezel, vmath.vector4(0.16, 0.38, 0.28, 0.96))
+            elseif can_match then
+                gui.set_color(self.match_spd_lbl, vmath.vector4(0.82, 0.94, 1.0, 0.95))
+                gui.set_color(self.match_spd_led, vmath.vector4(0.28, 0.72, 0.85, 0.85))
+                gui.set_color(self.match_spd_bezel, vmath.vector4(0.18, 0.30, 0.36, 0.96))
+            else
+                gui.set_color(self.match_spd_lbl, vmath.vector4(0.46, 0.54, 0.58, 0.65))
+                gui.set_color(self.match_spd_led, vmath.vector4(0.22, 0.26, 0.28, 0.55))
+                gui.set_color(self.match_spd_bezel, vmath.vector4(0.14, 0.18, 0.20, 0.75))
+            end
+        end
+        if self.depth_mode_lbl then
+            local is_ord = ((_G.depth_control_scheme or "ordered_preference") == "ordered_preference")
+            gui.set_text(self.depth_mode_lbl, is_ord and "DEPTH CTL" or "PITCH CTL")
+            gui.set_color(self.depth_mode_lbl, is_ord and vmath.vector4(0.32, 1.0, 0.58, 1.0) or vmath.vector4(0.95, 0.85, 0.35, 1.0))
+            if self.depth_mode_led then
+                gui.set_color(self.depth_mode_led, is_ord and vmath.vector4(0.24, 1.0, 0.52, 1.0) or vmath.vector4(0.98, 0.76, 0.22, 1.0))
+            end
+            if self.depth_mode_bezel then
+                gui.set_color(self.depth_mode_bezel, is_ord and vmath.vector4(0.16, 0.38, 0.28, 0.96) or vmath.vector4(0.28, 0.26, 0.16, 0.96))
+            end
+        end
         if not self.dragging_rudder then
             sync_rudder_handle(self)
+        end
+        if self.cur_rudder_line then
+            local rn = _G.rudder_angle_norm or 0.0
+            local rx = math.max(-RUDDER_HALF_W, math.min(RUDDER_HALF_W, -rn * RUDDER_HALF_W))
+            gui.set_position(self.cur_rudder_line, vmath.vector3(rx, 0, 0))
+        end
+        if self.rot_label then
+            local rot = _G.turn_rate_dps or 0.0
+            if math.abs(rot) < 0.05 then
+                gui.set_text(self.rot_label, "ROT: 0.0°/s")
+                gui.set_color(self.rot_label, vmath.vector4(0.68, 0.80, 0.86, 0.88))
+            elseif math.abs(rot) <= 0.8 then
+                gui.set_text(self.rot_label, string.format("ROT: %+.1f°/s", rot))
+                gui.set_color(self.rot_label, vmath.vector4(0.45, 0.94, 0.62, 0.96))
+            else
+                gui.set_text(self.rot_label, string.format("ROT: %+.1f°/s", rot))
+                gui.set_color(self.rot_label, vmath.vector4(1.0, 0.78, 0.30, 0.98))
+            end
         end
     end
 
@@ -1870,6 +2404,48 @@ function update(self, dt)
         gui.set_position(self.thermo_label, vmath.vector3(-44.0, ly, 0))
         gui.set_text(self.thermo_label, string.format("L:%d", math.floor(layer_ft + 0.5)))
     end
+    if self.cur_depth_line then
+        local cur_d = _G.depth_ft or 400.0
+        local dnorm = (cur_d - MIN_DEPTH) / (MAX_DEPTH - MIN_DEPTH)
+        local dy = math.max(-TRACK_HALF_H, math.min(TRACK_HALF_H, (1.0 - dnorm) * TRACK_HALF_H * 2.0 - TRACK_HALF_H))
+        gui.set_position(self.cur_depth_line, vmath.vector3(0, dy, 0))
+    end
+    if self.cur_pitch_line then
+        local cur_p = _G.pitch_deg or 0.0
+        local py = math.max(-TRACK_HALF_H, math.min(TRACK_HALF_H, (cur_p / MAX_PITCH_DEG) * TRACK_HALF_H))
+        gui.set_position(self.cur_pitch_line, vmath.vector3(0, py, 0))
+        if self.cur_pitch_label then
+            gui.set_position(self.cur_pitch_label, vmath.vector3(42.0, py, 0))
+            local pi = math.floor(math.abs(cur_p) + 0.5)
+            local ptxt = (pi == 0) and "0" or ((cur_p > 0) and ("+" .. pi) or ("-" .. pi))
+            gui.set_text(self.cur_pitch_label, ptxt)
+        end
+    end
+    if self.cav_line then
+        local cav_on = _G.cav_onset or 1.5
+        local show_cav = (cav_on < 1.35)
+        gui.set_enabled(self.cav_line, show_cav)
+        if self.cav_label then gui.set_enabled(self.cav_label, show_cav) end
+        if show_cav then
+            local cy = rpm_val_to_y(cav_on)
+            gui.set_position(self.cav_line, vmath.vector3(0, cy, 0))
+            if self.cav_label then
+                gui.set_position(self.cav_label, vmath.vector3(-42.0, cy, 0))
+            end
+            local cavitating = ((_G.cavitation or 0.0) > 0.02)
+            gui.set_color(self.cav_line, cavitating and vmath.vector4(1.0, 0.18, 0.16, 1.0) or vmath.vector4(1.0, 0.46, 0.16, 0.94))
+        end
+    end
+    if self.cur_rpm_line then
+        local cur_s = _G.current_spin or _G.current_throttle or 0.0
+        local ry = rpm_val_to_y(cur_s)
+        gui.set_position(self.cur_rpm_line, vmath.vector3(0, ry, 0))
+        if self.cur_rpm_label then
+            gui.set_position(self.cur_rpm_label, vmath.vector3(-44.0, ry, 0))
+            local r_i = math.floor(cur_s * 200.0 + (cur_s >= 0 and 0.5 or -0.5))
+            gui.set_text(self.cur_rpm_label, tostring(r_i))
+        end
+    end
 
     -- Passive Sonar Waterfall top pips, focus cursor & actionable TMA/layer guidance (from game_controller snapshot)
     if not _G.paused and is_sub then
@@ -1991,10 +2567,17 @@ function update(self, dt)
         if focused_tr then
             local pct = math.floor((focused_tr.confidence or 0.0) * 100.0 + 0.5)
             local brg = math.floor((focused_tr.bearing_deg or 0.0) + 0.5) % 360
-            if (focused_tr.leg_notice_ttl or 0.0) > 0.0 then
+            local legs = focused_tr.leg_count or 0
+            local need_t = (snap and snap.leg_turn_deg) or 25.0
+            local blade_tag = focused_tr.blade_rate_kts and string.format(" | BLADE ~%dkt", math.floor(focused_tr.blade_rate_kts + 0.5)) or ""
+            if (focused_tr.doppler_notice_ttl or 0.0) > 0.0 then
+                gui.set_text(self.passive_label, string.format("TRK %s | DOPPLER SHIFT - TGT MANEUVERED (LEG %d/3) | %s",
+                    focused_tr.label, math.min(3, legs), layer_tag))
+                gui.set_color(self.passive_label, vmath.vector4(1.0, 0.45, 0.25, 0.98))
+            elseif (focused_tr.leg_notice_ttl or 0.0) > 0.0 then
                 local lg = math.floor((focused_tr.last_leg_gain or 0.24) * 100.0 + 0.5)
-                gui.set_text(self.passive_label, string.format("TRK %s | TMA LEG LOCKED (+%d%%) -> %d%% | %s",
-                    focused_tr.label, lg, pct, layer_tag))
+                gui.set_text(self.passive_label, string.format("TRK %s | TMA LEG %d/3 LOCKED (+%d%%) -> %d%% | %s",
+                    focused_tr.label, math.min(3, legs), lg, pct, layer_tag))
                 gui.set_color(self.passive_label, vmath.vector4(0.32, 1.0, 0.58, 0.98))
             elseif focused_tr.in_baffles then
                 gui.set_text(self.passive_label, string.format("TRK %s | BRG %03d [%d%%] - IN BAFFLES (CLEAR ASTERN)",
@@ -2004,30 +2587,73 @@ function update(self, dt)
                 gui.set_text(self.passive_label, string.format("TRK %s | BRG %03d [%d%%] - ACROSS LAYER (%s)",
                     focused_tr.label, brg, pct, layer_tag))
                 gui.set_color(self.passive_label, vmath.vector4(0.30, 0.92, 1.0, 0.96))
+            elseif focused_tr.range_estimated and not focused_tr.range_known then
+                local est_yd = math.floor((focused_tr.range_ft or 0.0) / 3.0 + 0.5)
+                local err_yd = focused_tr.range_err_ft and math.floor(focused_tr.range_err_ft / 3.0 + 0.5) or nil
+                local rng_tag = err_yd and string.format("EST RNG ~%d+/-%dyd", est_yd, err_yd) or string.format("EST RNG ~%dyd", est_yd)
+                local cue
+                if legs == 0 then
+                    cue = "HOLD STEADY FOR LEG 1"
+                else
+                    cue = ((focused_tr.leg_turn_deg or 0.0) >= need_t) and "HOLD STEADY" or string.format("TURN %d+ FOR LEG %d", math.floor(need_t + 0.5), math.min(3, legs + 1))
+                end
+                gui.set_text(self.passive_label, string.format("TRK %s | INTERCEPT BRG %03d | %s (%d%%)%s - %s | %s",
+                    focused_tr.label, brg, rng_tag, pct, blade_tag, cue, layer_tag))
+                gui.set_color(self.passive_label, vmath.vector4(1.0, 0.42, 0.34, 0.98))
             elseif focused_tr.stage == "solution" then
                 local yd = math.floor((focused_tr.range_ft or 0.0) / 3.0 + 0.5)
-                gui.set_text(self.passive_label, string.format("TRK %s | SOL %d%% ~%dyd %dkt HDG %03d | %s",
-                    focused_tr.label, pct, yd, math.floor((focused_tr.est_spd_kts or 0.0) + 0.5),
-                    math.floor((focused_tr.est_hdg_deg or 0.0) + 0.5) % 360, layer_tag))
-                gui.set_color(self.passive_label, vmath.vector4(0.36, 1.0, 0.62, 0.98))
+                if focused_tr.course_known and focused_tr.speed_known and focused_tr.est_hdg_deg ~= nil and focused_tr.est_spd_kts ~= nil then
+                    gui.set_text(self.passive_label, string.format("TRK %s | SOL %d%% ~%dyd %dkt HDG %03d | %s",
+                        focused_tr.label, pct, yd, math.floor(focused_tr.est_spd_kts + 0.5),
+                        math.floor(focused_tr.est_hdg_deg + 0.5) % 360, layer_tag))
+                    gui.set_color(self.passive_label, vmath.vector4(0.36, 1.0, 0.62, 0.98))
+                else
+                    local cue
+                    if legs == 0 then
+                        cue = "HOLD STEADY FOR LEG 1"
+                    elseif legs < 3 then
+                        cue = ((focused_tr.leg_turn_deg or 0.0) >= need_t) and "HOLD STEADY" or string.format("TURN %d+ FOR LEG %d", math.floor(need_t + 0.5), math.min(3, legs + 1))
+                    else
+                        cue = "TRACKING"
+                    end
+                    gui.set_text(self.passive_label, string.format("TRK %s | PING BRG %03d ~%dyd (%d%%)%s - %s | %s",
+                        focused_tr.label, brg, yd, pct, blade_tag, cue, layer_tag))
+                    gui.set_color(self.passive_label, (focused_tr.color_kind == "active")
+                        and vmath.vector4(1.0, 0.42, 0.34, 0.98)
+                        or  vmath.vector4(0.36, 1.0, 0.62, 0.98))
+                end
             elseif focused_tr.stage == "bubble" then
-                local cue = ((focused_tr.leg_turn_deg or 0.0) >= 25.0) and "HOLD STEADY" or "TURN 25+ FOR LEG"
-                gui.set_text(self.passive_label, string.format("TRK %s | BRG %03d | BUBBLE %d%% - %s | %s",
-                    focused_tr.label, brg, pct, cue, layer_tag))
+                local cue = ((focused_tr.leg_turn_deg or 0.0) >= need_t) and "HOLD STEADY" or string.format("TURN %d+ FOR LEG 3", math.floor(need_t + 0.5))
+                gui.set_text(self.passive_label, string.format("TRK %s | BRG %03d | LEG %d/3 (%d%%)%s - %s | %s",
+                    focused_tr.label, brg, math.min(3, legs), pct, blade_tag, cue, layer_tag))
                 gui.set_color(self.passive_label, vmath.vector4(1.0, 0.86, 0.34, 0.98))
             else
-                local cue = ((focused_tr.leg_turn_deg or 0.0) >= 25.0) and "HOLD STEADY" or "TURN 25+ FOR LEG"
-                gui.set_text(self.passive_label, string.format("TRK %s | BRG %03d [%d%%] - %s | %s",
-                    focused_tr.label, brg, pct, cue, layer_tag))
+                local cue
+                if legs == 0 then
+                    cue = "HOLD STEADY FOR LEG 1"
+                else
+                    cue = ((focused_tr.leg_turn_deg or 0.0) >= need_t) and "HOLD STEADY" or string.format("TURN %d+ FOR LEG %d", math.floor(need_t + 0.5), math.min(3, legs + 1))
+                end
+                gui.set_text(self.passive_label, string.format("TRK %s | BRG %03d ONLY [LEG %d/3]%s - %s | %s",
+                    focused_tr.label, brg, math.min(3, legs), blade_tag, cue, layer_tag))
                 gui.set_color(self.passive_label, vmath.vector4(0.32, 0.94, 1.0, 0.98))
             end
         elseif active_tr then
             local brg = math.floor((active_tr.bearing_deg or 0.0) + 0.5) % 360
             local pct = math.floor((active_tr.confidence or 0.0) * 100.0 + 0.5)
-            local ttag = active_tr.transient and (" [" .. active_tr.transient .. "]") or ""
+            local ttag = ""
+            if active_tr.transient then
+                if active_tr.is_narrowband_line and active_tr.tonal_freq_hz then
+                    ttag = string.format(" [%s %dHz]", active_tr.transient, math.floor(active_tr.tonal_freq_hz + 0.5))
+                else
+                    ttag = " [" .. active_tr.transient .. "]"
+                end
+            end
             gui.set_text(self.passive_label, string.format("CONTACT BRG %03d%s (%d%%) - CLICK TRACE TO TRACK | %s",
                 brg, ttag, pct, layer_tag))
-            gui.set_color(self.passive_label, vmath.vector4(1.0, 0.84, 0.34, 0.96))
+            gui.set_color(self.passive_label, active_tr.is_narrowband_line
+                and vmath.vector4(0.55, 0.98, 0.72, 0.96)
+                or  vmath.vector4(1.0, 0.84, 0.34, 0.96))
         elseif best_friendly_tr then
             local brg = math.floor((best_friendly_tr.bearing_deg or 0.0) + 0.5) % 360
             local yd = math.floor((best_friendly_tr.range_ft or 0.0) / 3.0 + 0.5)
@@ -2064,12 +2690,25 @@ function update(self, dt)
                             g_col = vmath.vector4(1.0, 0.28, 0.22, 1.0)
                         elseif focused_tr.in_baffles then
                             g_col = vmath.vector4(1.0, 0.42, 0.22, 0.80)
-                        elseif focused_tr.stage == "solution" then
+                        elseif focused_tr.range_estimated and not focused_tr.range_known then
+                local est_yd = math.floor((focused_tr.range_ft or 0.0) / 3.0 + 0.5)
+                local err_yd = focused_tr.range_err_ft and math.floor(focused_tr.range_err_ft / 3.0 + 0.5) or nil
+                local rng_tag = err_yd and string.format("EST RNG ~%d+/-%dyd", est_yd, err_yd) or string.format("EST RNG ~%dyd", est_yd)
+                local cue
+                if legs == 0 then
+                    cue = "HOLD STEADY FOR LEG 1"
+                else
+                    cue = ((focused_tr.leg_turn_deg or 0.0) >= need_t) and "HOLD STEADY" or string.format("TURN %d+ FOR LEG %d", math.floor(need_t + 0.5), math.min(3, legs + 1))
+                end
+                gui.set_text(self.passive_label, string.format("TRK %s | INTERCEPT BRG %03d | %s (%d%%)%s - %s | %s",
+                    focused_tr.label, brg, rng_tag, pct, blade_tag, cue, layer_tag))
+                gui.set_color(self.passive_label, vmath.vector4(1.0, 0.42, 0.34, 0.98))
+            elseif focused_tr.stage == "solution" then
                             g_col = vmath.vector4(0.32, 1.0, 0.56, 1.0)
                         else
                             g_col = vmath.vector4(1.0, 0.84, 0.26, 1.0)
                         end
-                        if focused_tr.stage == "solution" and focused_tr.est_hdg_deg ~= nil and self.geo_ind_contact_arrow then
+                        if focused_tr.course_known and focused_tr.est_hdg_deg ~= nil and self.geo_ind_contact_arrow then
                             gui.set_position(self.geo_ind_contact_arrow, g_pos)
                             gui.set_rotation(self.geo_ind_contact_arrow, vmath.vector3(0, 0, -focused_tr.est_hdg_deg))
                             gui.set_color(self.geo_ind_contact_arrow, g_col)
@@ -2133,12 +2772,25 @@ function update(self, dt)
                             c_col = vmath.vector4(1.0, 0.28, 0.22, 1.0)
                         elseif in_baf then
                             c_col = vmath.vector4(1.0, 0.42, 0.22, 0.80)
-                        elseif focused_tr.stage == "solution" then
+                        elseif focused_tr.range_estimated and not focused_tr.range_known then
+                local est_yd = math.floor((focused_tr.range_ft or 0.0) / 3.0 + 0.5)
+                local err_yd = focused_tr.range_err_ft and math.floor(focused_tr.range_err_ft / 3.0 + 0.5) or nil
+                local rng_tag = err_yd and string.format("EST RNG ~%d+/-%dyd", est_yd, err_yd) or string.format("EST RNG ~%dyd", est_yd)
+                local cue
+                if legs == 0 then
+                    cue = "HOLD STEADY FOR LEG 1"
+                else
+                    cue = ((focused_tr.leg_turn_deg or 0.0) >= need_t) and "HOLD STEADY" or string.format("TURN %d+ FOR LEG %d", math.floor(need_t + 0.5), math.min(3, legs + 1))
+                end
+                gui.set_text(self.passive_label, string.format("TRK %s | INTERCEPT BRG %03d | %s (%d%%)%s - %s | %s",
+                    focused_tr.label, brg, rng_tag, pct, blade_tag, cue, layer_tag))
+                gui.set_color(self.passive_label, vmath.vector4(1.0, 0.42, 0.34, 0.98))
+            elseif focused_tr.stage == "solution" then
                             c_col = vmath.vector4(0.32, 1.0, 0.56, 1.0)
                         else
                             c_col = vmath.vector4(1.0, 0.84, 0.26, 1.0)
                         end
-                        if focused_tr.stage == "solution" and focused_tr.est_hdg_deg ~= nil and self.leg_ind_contact_arrow then
+                        if focused_tr.course_known and focused_tr.est_hdg_deg ~= nil and self.leg_ind_contact_arrow then
                             local h_rel = ((focused_tr.est_hdg_deg - ref_hdg + 540.0) % 360.0) - 180.0
                             gui.set_position(self.leg_ind_contact_arrow, c_pos)
                             gui.set_rotation(self.leg_ind_contact_arrow, vmath.vector3(0, 0, -h_rel))
@@ -2168,10 +2820,25 @@ function update(self, dt)
                     end
 
                     -- 3-step TMA leg coach state + blocker feedback
-                    if notice_ttl > 0.0 then
+                    local legs = focused_tr.leg_count or 0
+                    local next_leg = math.min(3, legs + 1)
+                    local leg_title = string.format("LEG %d/3", next_leg)
+                    local eff_hold = focused_tr.eff_leg_hold_sec or need_hold
+                    local dopp_ttl = focused_tr.doppler_notice_ttl or 0.0
+                    local leg_ready = (legs == 0) or (abs_d >= need_turn)
+
+                    if dopp_ttl > 0.0 then
+                        gui.set_color(self.leg_ind_bg, vmath.vector4(1.0, 0.80, 0.72, 1.0))
+                        gui.set_text(self.leg_ind_title, "DOPPLER")
+                        gui.set_color(self.leg_ind_title, vmath.vector4(1.0, 0.45, 0.25, 1.0))
+                        gui.set_color(self.leg_ind_hdg_line, vmath.vector4(1.0, 0.45, 0.25, 1.0))
+                        gui.set_text(self.leg_ind_label, "TGT TURNED")
+                        gui.set_color(self.leg_ind_label, vmath.vector4(1.0, 0.45, 0.25, 1.0))
+                        gui.set_enabled(self.leg_ind_hold_bg, false)
+                    elseif notice_ttl > 0.0 then
                         local gain_pct = math.floor((focused_tr.last_leg_gain or 0.24) * 100.0 + 0.5)
                         gui.set_color(self.leg_ind_bg, vmath.vector4(0.75, 1.0, 0.82, 1.0))
-                        gui.set_text(self.leg_ind_title, "LEG LOCKED")
+                        gui.set_text(self.leg_ind_title, string.format("LEG %d/3 OK", math.min(3, legs)))
                         gui.set_color(self.leg_ind_title, vmath.vector4(0.32, 1.0, 0.58, 1.0))
                         gui.set_color(self.leg_ind_hdg_line, vmath.vector4(0.32, 1.0, 0.58, 1.0))
                         gui.set_text(self.leg_ind_label, string.format("+%d%% PROB", gain_pct))
@@ -2181,7 +2848,7 @@ function update(self, dt)
                         gui.set_color(self.leg_ind_hold_fill, vmath.vector4(0.32, 1.0, 0.58, 1.0))
                     elseif in_baf then
                         gui.set_color(self.leg_ind_bg, vmath.vector4(1.0, 0.86, 0.82, 1.0))
-                        gui.set_text(self.leg_ind_title, "TMA")
+                        gui.set_text(self.leg_ind_title, leg_title)
                         gui.set_color(self.leg_ind_title, vmath.vector4(1.0, 0.52, 0.30, 0.95))
                         gui.set_color(self.leg_ind_hdg_line, vmath.vector4(1.0, 0.45, 0.25, 0.95))
                         gui.set_text(self.leg_ind_label, "IN BAFFLES")
@@ -2189,7 +2856,7 @@ function update(self, dt)
                         gui.set_enabled(self.leg_ind_hold_bg, false)
                     elseif snr < focus_min then
                         gui.set_color(self.leg_ind_bg, vmath.vector4(0.92, 0.92, 0.92, 0.92))
-                        gui.set_text(self.leg_ind_title, "TMA")
+                        gui.set_text(self.leg_ind_title, leg_title)
                         gui.set_color(self.leg_ind_title, vmath.vector4(0.85, 0.78, 0.52, 0.90))
                         gui.set_color(self.leg_ind_hdg_line, vmath.vector4(0.82, 0.78, 0.52, 0.90))
                         if own_spd > 16.0 then
@@ -2203,14 +2870,15 @@ function update(self, dt)
                             gui.set_color(self.leg_ind_label, vmath.vector4(1.0, 0.82, 0.34, 0.95))
                         end
                         gui.set_enabled(self.leg_ind_hold_bg, false)
-                    elseif abs_d >= need_turn then
-                        local frac = math.max(0.0, math.min(1.0, hold_t / math.max(0.1, need_hold)))
+                    elseif leg_ready then
+                        local frac = math.max(0.0, math.min(1.0, hold_t / math.max(0.1, eff_hold)))
                         gui.set_color(self.leg_ind_bg, vmath.vector4(1.0, 1.0, 1.0, 1.0))
-                        gui.set_text(self.leg_ind_title, "TMA")
+                        gui.set_text(self.leg_ind_title, leg_title)
                         gui.set_color(self.leg_ind_title, vmath.vector4(0.38, 1.0, 0.64, 0.96))
                         gui.set_enabled(self.leg_ind_hold_bg, true)
                         gui.set_size(self.leg_ind_hold_fill, vmath.vector3(38.0 * frac, 3.0, 0))
-                        if turn_rate > 2.8 then
+                        local max_tr = (snap and snap.leg_max_turn_rate_dps) or 0.8
+                        if turn_rate > max_tr then
                             gui.set_color(self.leg_ind_hdg_line, vmath.vector4(1.0, 0.84, 0.30, 0.98))
                             gui.set_color(self.leg_ind_hold_fill, vmath.vector4(1.0, 0.84, 0.30, 0.98))
                             gui.set_text(self.leg_ind_label, "STEADY RUD")
@@ -2218,16 +2886,16 @@ function update(self, dt)
                         else
                             gui.set_color(self.leg_ind_hdg_line, vmath.vector4(0.32, 1.0, 0.56, 0.98))
                             gui.set_color(self.leg_ind_hold_fill, vmath.vector4(0.32, 1.0, 0.56, 0.98))
-                            gui.set_text(self.leg_ind_label, string.format("HOLD %.1fs", math.max(0.0, need_hold - hold_t)))
+                            gui.set_text(self.leg_ind_label, string.format("HOLD %.1fs", math.max(0.0, eff_hold - hold_t)))
                             gui.set_color(self.leg_ind_label, vmath.vector4(0.32, 1.0, 0.56, 0.98))
                         end
                     else
                         gui.set_color(self.leg_ind_bg, vmath.vector4(1.0, 1.0, 1.0, 1.0))
-                        gui.set_text(self.leg_ind_title, "TMA")
+                        gui.set_text(self.leg_ind_title, leg_title)
                         gui.set_color(self.leg_ind_title, vmath.vector4(0.62, 0.84, 0.94, 0.90))
                         gui.set_enabled(self.leg_ind_hold_bg, hold_t > 0.05)
                         if hold_t > 0.05 then
-                            local frac = math.max(0.0, math.min(1.0, hold_t / math.max(0.1, need_hold)))
+                            local frac = math.max(0.0, math.min(1.0, hold_t / math.max(0.1, eff_hold)))
                             gui.set_size(self.leg_ind_hold_fill, vmath.vector3(38.0 * frac, 3.0, 0))
                             gui.set_color(self.leg_ind_hold_fill, vmath.vector4(1.0, 0.84, 0.30, 0.85))
                         end
@@ -2275,8 +2943,8 @@ function update(self, dt)
             gui.set_text(self.dev_warn_label, _G.layer_cross_notice)
             gui.set_color(self.dev_warn_label, vmath.vector4(0.24, 0.96, 1.0, 1.0))
         elseif _G.player_transient then
-            gui.set_text(self.dev_warn_label, "MISTAKE: " .. tostring(_G.player_transient))
-            gui.set_color(self.dev_warn_label, vmath.vector4(1.0, 0.48, 0.22, 1.0))
+            gui.set_text(self.dev_warn_label, "ACOUSTIC: " .. tostring(_G.player_transient))
+            gui.set_color(self.dev_warn_label, vmath.vector4(1.0, 0.62, 0.25, 1.0))
         else
             local cur_ft = _G.depth_ft or 400.0
             local ord_ft = _G.target_depth_ft or 400.0
@@ -2298,6 +2966,58 @@ function update(self, dt)
         gui.set_text(self.dev_warn_label, "")
     end
 
+    -- Tutorial / level prompt (2x size) and red enemy-detection alert directly below it
+    if is_sub and _G.level_notice and _G.level_notice ~= "" then
+        local notice_txt = tostring(_G.level_notice)
+        gui.set_text(self.level_notice_label, notice_txt)
+        if _G.level_notice_color then
+            gui.set_color(self.level_notice_label, _G.level_notice_color)
+        elseif string.find(notice_txt, "COMPLETE", 1, true) then
+            gui.set_color(self.level_notice_label, vmath.vector4(0.28, 0.96, 0.45, 1.0))
+        else
+            gui.set_color(self.level_notice_label, vmath.vector4(0.95, 0.92, 0.42, 1.0))
+        end
+    else
+        gui.set_text(self.level_notice_label, "")
+    end
+
+    local max_enemy_trk = 0.0
+    if _G.registry and _G.registry.by_faction then
+        for _, obj in pairs(_G.registry.by_faction("hostile")) do
+            if not obj.destroyed and (obj.player_track_prob or 0.0) > max_enemy_trk then
+                max_enemy_trk = obj.player_track_prob
+            end
+        end
+    end
+    local enemy_trk_pct = math.floor(max_enemy_trk * 100.0 + 0.5)
+    if is_sub and enemy_trk_pct > 0 then
+        gui.set_text(self.detected_warn_label, string.format("DETECTED BY ENEMY (%d%%)", enemy_trk_pct))
+    else
+        gui.set_text(self.detected_warn_label, "")
+    end
+
+    -- Visually dim ping / torpedo / decoy buttons when disabled by level_rules
+    local lr = _G.level_rules or {}
+    local ping_ok = (lr.allow_player_ping ~= false)
+    local torp_ok = (lr.allow_player_torpedoes ~= false)
+    local decoy_ok = (lr.allow_player_decoys ~= false)
+    if self.ping_btn then
+        gui.set_color(self.ping_btn, ping_ok and vmath.vector4(0.08, 0.25, 0.38, 0.95) or vmath.vector4(0.12, 0.14, 0.16, 0.45))
+    end
+    if self.sub_auto_ping_btn then
+        gui.set_color(self.sub_auto_ping_btn, ping_ok and vmath.vector4(0.08, 0.22, 0.34, 0.92) or vmath.vector4(0.12, 0.14, 0.16, 0.45))
+    end
+    if self.test_fire_btns then
+        for t = 1, #self.test_fire_btns do
+            gui.set_color(self.test_fire_btns[t], torp_ok and vmath.vector4(0.45, 0.28, 0.08, 0.92) or vmath.vector4(0.14, 0.14, 0.16, 0.40))
+        end
+    end
+    if self.decoy_tubes and not decoy_ok then
+        for slot = 1, #self.decoy_tubes do
+            gui.set_color(self.decoy_tubes[slot].box, vmath.vector4(0.10, 0.12, 0.14, 0.38))
+        end
+    end
+
     local mins = math.floor(self.timer_elapsed / 60.0)
     local secs = self.timer_elapsed - mins * 60.0
     local dist_yd = self.timer_dist_nm * 2025.37
@@ -2317,8 +3037,11 @@ function update(self, dt)
 
     local cav_state = (cav > 0.55) and 2 or ((cav > 0.05) and 1 or 0)
     local self_noise_high = (is_sub and math.abs(speed_kts) > 14.0)
+    local own_flow = (is_sub and (_G.player_flow_active == true))
+    local own_pumps = (is_sub and (_G.player_pumps_on == true))
+    local own_deg = (is_sub and ((_G.player_degradation or 0.0) >= 0.15))
     local own_trans = is_sub and _G.player_transient or nil
-    local combined_cav_key = string.format("%d_%s_%s", cav_state, tostring(self_noise_high), tostring(own_trans))
+    local combined_cav_key = string.format("%d_%s_%s_%s_%s_%s", cav_state, tostring(self_noise_high), tostring(own_flow), tostring(own_pumps), tostring(own_deg), tostring(own_trans))
     if combined_cav_key ~= self.last_cav_state then
         self.last_cav_state = combined_cav_key
         local sn_tag = self_noise_high and " | LOUD" or ""
@@ -2333,11 +3056,17 @@ function update(self, dt)
         elseif cav_state == 1 then
             gui.set_text(self.hud_cavitation, "CAVITATION: LIGHT" .. sn_tag)
             gui.set_color(self.hud_cavitation, vmath.vector4(1.0, 0.82, 0.35, 1.0))
-        elseif self_noise_high then
+        elseif own_flow or self_noise_high then
             gui.set_text(self.hud_cavitation, "ACOUSTICS: FLOW NOISE" .. sn_tag)
             gui.set_color(self.hud_cavitation, vmath.vector4(1.0, 0.82, 0.35, 1.0))
+        elseif own_pumps then
+            gui.set_text(self.hud_cavitation, "ACOUSTICS: REACTOR PUMPS")
+            gui.set_color(self.hud_cavitation, vmath.vector4(0.95, 0.86, 0.42, 1.0))
+        elseif own_deg then
+            gui.set_text(self.hud_cavitation, "ACOUSTICS: HULL VIBRATION")
+            gui.set_color(self.hud_cavitation, vmath.vector4(1.0, 0.70, 0.30, 1.0))
         else
-            gui.set_text(self.hud_cavitation, "ACOUSTICS: QUIET")
+            gui.set_text(self.hud_cavitation, "ACOUSTICS: NAT CIRC (QUIET)")
             gui.set_color(self.hud_cavitation, vmath.vector4(0.45, 0.85, 0.65, 1.0))
         end
     end
@@ -2376,9 +3105,41 @@ function on_input(self, action_id, action)
         self.dragging_torp_pad = false
         return false
     end
+    if fire_control_hud.on_input(self.fc_hud, action_id, action) then
+        return true
+    end
+    local function try_engage_match_speed()
+        local cid = _G.focused_contact_id
+        local tc = cid and _G.tma_contacts and _G.tma_contacts[cid] or nil
+        if not tc or not tc.active then
+            self.rule_alert_text = "NO FOCUSED TARGET TO MATCH SPEED"
+            self.rule_alert_ttl = 3.0
+            return
+        end
+        if tc.speed_known then
+            local kts = tc.blade_rate_kts or ((tc.est_speed_fps or 0.0) / 1.68781)
+            local rounded_kts = math.max(0, math.min(27, math.floor(kts + 0.5)))
+            self.match_speed_contact_id = cid
+            self.match_speed_last_kts = rounded_kts
+            _G.throttle = rounded_kts / 20.0
+            sync_throttle_handle(self, true, true)
+        else
+            self.rule_alert_text = "TARGET SPEED UNKNOWN (NEED BLADE RATE / SOL)"
+            self.rule_alert_ttl = 3.0
+        end
+    end
+    if action_id == hash("match_speed") and action.pressed and (_G.focus_kind == "sub" or _G.focus_kind == nil) then
+        try_engage_match_speed()
+        return true
+    end
     if action_id == hash("toggle_torp_ping") and action.pressed then
-        _G.torp_ping_enabled = not (_G.torp_ping_enabled == true)
-        gui.set_color(self.torp_ping_label, _G.torp_ping_enabled and vmath.vector4(0.30, 1.0, 0.45, 1.0) or vmath.vector4(1.0, 0.32, 0.28, 1.0))
+        local tid = _G.selected_fc_torp_id or _G.active_torpedo
+        local rec = tid and _G.torpedo_telemetry and _G.torpedo_telemetry[tid]
+        local fc = rec and rec.fc
+        if tid and fc and fc.wire_intact then
+            local nxt = (fc.sonar_mode == "active") and "passive" or "active"
+            msg.post("/game_controller", "torpedo_command", { torp_id = tid, cmd = "set_sonar", value = nxt })
+        end
         return true
     end
     if action_id == hash("touch") then
@@ -2436,18 +3197,33 @@ function on_input(self, action_id, action)
             if self.test_fire_btns then
                 for t = 1, #self.test_fire_btns do
                     if gui.pick_node(self.test_fire_btns[t], action.x, action.y) then
-                        msg.post("/game_controller", "fire_player_torpedo", { target = _G.focused_contact_id or "enemy_sub", tube = t })
+                        if _G.level_rules and _G.level_rules.allow_player_torpedoes == false then
+                            self.rule_alert_text = "TORPEDOES DISABLED FOR THIS SCENARIO"
+                            self.rule_alert_ttl = 3.0
+                            return true
+                        end
+                        if self.torp_tubes and self.torp_tubes[t] then
+                            self.torp_tubes[t].wire_attached = true
+                        end
+                        msg.post("/game_controller", "fire_player_torpedo", { target = _G.focused_contact_id, tube = t })
                         return true
                     end
                 end
             end
-            if self.torp_tubes and _G.focused_contact_id and (self.torp_global_cd or 0.0) <= 0.0 and (_G.player_torpedo_ammo or 0) > 0 then
+            if self.torp_tubes then
                 for i = 1, #self.torp_tubes do
                     local tb = self.torp_tubes[i]
-                    if tb.reload <= 0.0 and gui.pick_node(tb.box, action.x, action.y) then
-                        tb.reload = 180.0 -- 3 minute reload per launched tube
-                        self.torp_global_cd = 28.0 -- 28s between launches
-                        msg.post("/game_controller", "fire_player_torpedo", { target = _G.focused_contact_id, tube = i })
+                    if gui.pick_node(tb.box, action.x, action.y) then
+                        if _G.level_rules and _G.level_rules.allow_player_torpedoes == false then
+                            self.rule_alert_text = "TORPEDOES DISABLED FOR THIS SCENARIO"
+                            self.rule_alert_ttl = 3.0
+                            return true
+                        end
+                        if (self.torp_global_cd or 0.0) <= 0.0 and (_G.player_torpedo_ammo or 0) > 0 and (not tb.wire_attached) and tb.reload <= 0.0 then
+                            tb.wire_attached = true -- tube shutter stays open until wire is cut/broken, then 3-min reload begins!
+                            self.torp_global_cd = 28.0 -- 28s between launches
+                            msg.post("/game_controller", "fire_player_torpedo", { target = _G.focused_contact_id, tube = i })
+                        end
                         return true
                     end
                 end
@@ -2477,8 +3253,13 @@ function on_input(self, action_id, action)
                 end
             end
             if gui.pick_node(self.torp_ping_btn, action.x, action.y) and (_G.focus_kind == "torpedo") then
-                _G.torp_ping_enabled = not (_G.torp_ping_enabled == true)
-                gui.set_color(self.torp_ping_label, _G.torp_ping_enabled and vmath.vector4(0.30, 1.0, 0.45, 1.0) or vmath.vector4(1.0, 0.32, 0.28, 1.0))
+                local tid = _G.active_torpedo
+                local rec = tid and _G.torpedo_telemetry and _G.torpedo_telemetry[tid]
+                local fc = rec and rec.fc
+                if tid and fc and fc.wire_intact then
+                    local nxt = (fc.sonar_mode == "active") and "passive" or "active"
+                    msg.post("/game_controller", "torpedo_command", { torp_id = tid, cmd = "set_sonar", value = nxt })
+                end
                 return true
             elseif gui.pick_node(self.btn, action.x, action.y) then
                 flash_label(self, self.label)
@@ -2507,11 +3288,33 @@ function on_input(self, action_id, action)
                 self.dragging_torp_pad = true
                 update_torp_pad(self, action.x, action.y)
                 return true
+            elseif (_G.focus_kind == "sub" or _G.focus_kind == nil) and self.match_spd_btn and gui.pick_node(self.match_spd_btn, action.x, action.y) then
+                try_engage_match_speed()
+                return true
+            elseif (_G.focus_kind == "sub" or _G.focus_kind == nil) and self.rpm_track and (gui.pick_node(self.rpm_handle, action.x, action.y) or gui.pick_node(self.rpm_track, action.x, action.y)) then
+                self.dragging_rpm = true
+                self.match_speed_contact_id = nil
+                self.match_speed_last_kts = nil
+                local handle_pos = gui.get_position(self.rpm_handle)
+                self.rpm_drag_last_y = action.y
+                self.rpm_drag_handle_y = handle_pos.y
+                return true
             elseif gui.pick_node(self.handle, action.x, action.y) or gui.pick_node(self.track, action.x, action.y) then
                 self.dragging_throttle = true
+                self.match_speed_contact_id = nil
+                self.match_speed_last_kts = nil
                 local track_pos = gui.get_position(self.track)
                 local handle_pos = gui.get_position(self.handle)
                 self.drag_offset = handle_pos.y - (action.y - track_pos.y)
+                self.throttle_drag_last_y = action.y
+                self.throttle_drag_handle_y = handle_pos.y
+                return true
+            elseif (_G.focus_kind == "sub" or _G.focus_kind == nil) and self.depth_mode_btn and gui.pick_node(self.depth_mode_btn, action.x, action.y) then
+                if (_G.depth_control_scheme or "ordered_preference") == "ordered_preference" then
+                    _G.depth_control_scheme = "pitch_precedence"
+                else
+                    _G.depth_control_scheme = "ordered_preference"
+                end
                 return true
             elseif (_G.focus_kind == "sub" or _G.focus_kind == nil) and (gui.pick_node(self.pitch_handle, action.x, action.y) or gui.pick_node(self.pitch_track, action.x, action.y)) then
                 self.dragging_pitch = true
@@ -2524,6 +3327,8 @@ function on_input(self, action_id, action)
                 local track_pos = gui.get_position(self.depth_track)
                 local handle_pos = gui.get_position(self.depth_handle)
                 self.drag_offset = handle_pos.y - (action.y - track_pos.y)
+                self.depth_drag_last_y = action.y
+                self.depth_drag_handle_y = handle_pos.y
                 return true
             elseif gui.pick_node(self.rudder_handle, action.x, action.y) or gui.pick_node(self.rudder_track, action.x, action.y) then
                 self.dragging_rudder = true
@@ -2543,7 +3348,55 @@ function on_input(self, action_id, action)
                 self.timer_running = true
                 gui.set_text(self.timer_toggle_label, "STOP")
                 return true
+            elseif ((_G.focus_kind or "sub") == "sub") and gui.pick_node(self.sonar_mode_btn, action.x, action.y) then
+                msg.post("/submarine", "set_active_sonar", { toggle_mode = true })
+                return true
+            elseif ((_G.focus_kind or "sub") == "sub") and self.dir_panel and gui.is_enabled(self.dir_panel) and gui.pick_node(self.az_left_btn, action.x, action.y) then
+                msg.post("/submarine", "set_active_sonar", { az_delta = -15.0 })
+                return true
+            elseif ((_G.focus_kind or "sub") == "sub") and self.dir_panel and gui.is_enabled(self.dir_panel) and gui.pick_node(self.az_right_btn, action.x, action.y) then
+                msg.post("/submarine", "set_active_sonar", { az_delta = 15.0 })
+                return true
+            elseif ((_G.focus_kind or "sub") == "sub") and self.dir_panel and gui.is_enabled(self.dir_panel) and gui.pick_node(self.az_lbl_btn, action.x, action.y) then
+                msg.post("/submarine", "set_active_sonar", { az_deg = 0.0 })
+                return true
+            elseif ((_G.focus_kind or "sub") == "sub") and self.dir_panel and gui.is_enabled(self.dir_panel) and gui.pick_node(self.el_down_btn, action.x, action.y) then
+                msg.post("/submarine", "set_active_sonar", { el_delta = -10.0 })
+                return true
+            elseif ((_G.focus_kind or "sub") == "sub") and self.dir_panel and gui.is_enabled(self.dir_panel) and gui.pick_node(self.el_up_btn, action.x, action.y) then
+                msg.post("/submarine", "set_active_sonar", { el_delta = 10.0 })
+                return true
+            elseif ((_G.focus_kind or "sub") == "sub") and self.dir_panel and gui.is_enabled(self.dir_panel) and gui.pick_node(self.el_lbl_btn, action.x, action.y) then
+                msg.post("/submarine", "set_active_sonar", { el_deg = 0.0 })
+                return true
+            elseif ((_G.focus_kind or "sub") == "sub") and self.dir_panel and gui.is_enabled(self.dir_panel) and gui.pick_node(self.slew_btn, action.x, action.y) then
+                msg.post("/submarine", "set_active_sonar", { toggle_auto_slew = true })
+                return true
+            elseif ((_G.focus_kind or "sub") == "sub") and self.dir_panel and gui.is_enabled(self.dir_panel) and gui.pick_node(self.cone_btn, action.x, action.y) then
+                msg.post("/submarine", "set_active_sonar", { toggle_preview = true })
+                return true
+            elseif ((_G.focus_kind or "sub") == "sub") and self.dir_panel and gui.is_enabled(self.dir_panel) and gui.pick_node(self.dir_rst_btn, action.x, action.y) then
+                flash_label(self, self.dir_rst_lbl)
+                msg.post("/submarine", "set_active_sonar", { reset_frustum = true })
+                return true
+            elseif ((_G.focus_kind or "sub") == "sub") and self.dir_panel and gui.is_enabled(self.dir_panel) and gui.pick_node(self.hfov_btn, action.x, action.y) then
+                local as = _G.player_active_sonar or {}
+                local nxt = next_fov_preset(HFOV_PRESETS, as.hfov_deg or 30.0, as.hfov_min_deg or 3.0, as.hfov_max_deg or 120.0)
+                msg.post("/submarine", "set_active_sonar", { hfov_deg = nxt })
+                return true
+            elseif ((_G.focus_kind or "sub") == "sub") and self.dir_panel and gui.is_enabled(self.dir_panel) and gui.pick_node(self.vfov_btn, action.x, action.y) then
+                local as = _G.player_active_sonar or {}
+                local nxt = next_fov_preset(VFOV_PRESETS, as.vfov_deg or 25.0, as.vfov_min_deg or 15.0, as.vfov_max_deg or 45.0)
+                msg.post("/submarine", "set_active_sonar", { vfov_deg = nxt })
+                return true
+            elseif ((_G.focus_kind or "sub") == "sub") and self.dir_panel and gui.is_enabled(self.dir_panel) and gui.pick_node(self.dir_panel, action.x, action.y) then
+                return true
             elseif ((_G.focus_kind or "sub") == "sub") and gui.pick_node(self.sub_auto_ping_btn, action.x, action.y) then
+                if _G.level_rules and _G.level_rules.allow_player_ping == false then
+                    self.rule_alert_text = "PING DISABLED FOR THIS SCENARIO"
+                    self.rule_alert_ttl = 3.0
+                    return true
+                end
                 self.sub_ping_rate_idx = (self.sub_ping_rate_idx % #SUB_PING_RATES) + 1
                 self.sub_auto_ping_accum = 0.0
                 local r = SUB_PING_RATES[self.sub_ping_rate_idx]
@@ -2554,6 +3407,11 @@ function on_input(self, action_id, action)
                 end
                 return true
             elseif ((_G.focus_kind or "sub") == "sub") and gui.pick_node(self.ping_btn, action.x, action.y) then
+                if _G.level_rules and _G.level_rules.allow_player_ping == false then
+                    self.rule_alert_text = "PING DISABLED FOR THIS SCENARIO"
+                    self.rule_alert_ttl = 3.0
+                    return true
+                end
                 flash_label(self, self.ping_label)
                 fire_sub_ping(self)
                 return true
@@ -2561,6 +3419,11 @@ function on_input(self, action_id, action)
                 for slot = 1, #self.decoy_tubes do
                     local tube = self.decoy_tubes[slot]
                     if gui.pick_node(tube.box, action.x, action.y) then
+                        if _G.level_rules and _G.level_rules.allow_player_decoys == false then
+                            self.rule_alert_text = "DECOYS DISABLED FOR THIS SCENARIO"
+                            self.rule_alert_ttl = 3.0
+                            return true
+                        end
                         if not tube.used then
                             tube.used = true
                             gui.set_color(tube.box, vmath.vector4(0.04, 0.09, 0.14, 0.45))
@@ -2592,15 +3455,42 @@ function on_input(self, action_id, action)
                 return true
             elseif self.dragging_throttle then
                 self.dragging_throttle = false
+                if self.pending_bell_val ~= nil then
+                    _G.throttle = self.pending_bell_val
+                    self.pending_bell_val = nil
+                    sync_rpm_handle(self)
+                end
+                return true
+            elseif self.dragging_rpm then
+                self.dragging_rpm = false
+                if self.pending_rpm_val ~= nil then
+                    _G.throttle = self.pending_rpm_val
+                    self.pending_rpm_val = nil
+                    sync_throttle_handle(self, true, false)
+                end
                 return true
             elseif self.dragging_pitch then
                 self.dragging_pitch = false
+                if self.pending_ordered_pitch_deg ~= nil then
+                    _G.ordered_pitch_deg = self.pending_ordered_pitch_deg
+                    _G.pitch_manual_seq = (_G.pitch_manual_seq or 0) + 1
+                    self.pending_ordered_pitch_deg = nil
+                end
                 return true
             elseif self.dragging_depth then
                 self.dragging_depth = false
+                if self.pending_target_depth_ft ~= nil then
+                    _G.target_depth_ft = self.pending_target_depth_ft
+                    _G.depth_manual_seq = (_G.depth_manual_seq or 0) + 1
+                    self.pending_target_depth_ft = nil
+                end
                 return true
             elseif self.dragging_rudder then
                 self.dragging_rudder = false
+                if self.pending_rudder_order ~= nil then
+                    _G.rudder_order = self.pending_rudder_order
+                    self.pending_rudder_order = nil
+                end
                 return true
             end
         elseif self.dragging_torp_pad then
@@ -2608,26 +3498,45 @@ function on_input(self, action_id, action)
             return true
         elseif self.dragging_throttle then
             local track_pos = gui.get_position(self.track)
-            update_throttle(self, (action.y - track_pos.y) + (self.drag_offset or 0.0))
+            update_throttle(self, (action.y - track_pos.y) + (self.drag_offset or 0.0), false)
+            return true
+        elseif self.dragging_rpm then
+            local dy = action.y - (self.rpm_drag_last_y or action.y)
+            self.rpm_drag_last_y = action.y
+            local fine_held = (_G.fine_tune == true)
+            local mult = fine_held and 0.15 or 1.0
+            self.rpm_drag_handle_y = math.max(-TRACK_HALF_H, math.min(TRACK_HALF_H, (self.rpm_drag_handle_y or 0.0) + dy * mult))
+            update_rpm_from_y(self, self.rpm_drag_handle_y, false)
             return true
         elseif self.dragging_pitch then
             local track_pos = gui.get_position(self.depth_track)
-            update_pitch_from_y(self, (action.y - track_pos.y) + (self.drag_offset or 0.0))
+            update_pitch_from_y(self, (action.y - track_pos.y) + (self.drag_offset or 0.0), false)
             return true
         elseif self.dragging_depth then
-            local track_pos = gui.get_position(self.depth_track)
-            update_depth_from_y(self, (action.y - track_pos.y) + (self.drag_offset or 0.0))
+            local dy = action.y - (self.depth_drag_last_y or action.y)
+            self.depth_drag_last_y = action.y
+            local fine_held = (_G.fine_tune == true)
+            local mult = fine_held and 0.12 or 1.0
+            self.depth_drag_handle_y = math.max(-TRACK_HALF_H, math.min(TRACK_HALF_H, (self.depth_drag_handle_y or 0.0) + dy * mult))
+            update_depth_from_y(self, self.depth_drag_handle_y, false)
             return true
         elseif self.dragging_rudder then
             local track_pos = gui.get_position(self.rudder_track)
-            update_rudder_from_x(self, (action.x - track_pos.x) + (self.drag_offset or 0.0))
+            update_rudder_from_x(self, (action.x - track_pos.x) + (self.drag_offset or 0.0), false)
             return true
         end
     end
 end
 
 function on_message(self, message_id, message, sender)
-    if message_id == hash("reset_level_ui") then
+    if message_id == hash("tube_wire_released") and message then
+        local idx = message.tube
+        if idx and self.torp_tubes and self.torp_tubes[idx] then
+            self.torp_tubes[idx].wire_attached = false
+            self.torp_tubes[idx].reload = 180.0 -- outer door closed: begin 3-minute tube reload
+        end
+        fire_control_hud.notify_wire_event(self.fc_hud, idx, message.status, message.reason)
+    elseif message_id == hash("reset_level_ui") then
         self.timer_elapsed = 0.0
         self.timer_dist_nm = 0.0
         self.timer_running = true
@@ -2637,8 +3546,10 @@ function on_message(self, message_id, message, sender)
         if self.torp_tubes then
             for i = 1, #self.torp_tubes do
                 self.torp_tubes[i].reload = 0.0
+                self.torp_tubes[i].wire_attached = false
             end
         end
+        fire_control_hud.reset(self.fc_hud)
         if self.decoy_tubes then
             for i = 1, #self.decoy_tubes do
                 self.decoy_tubes[i].used = false
@@ -2653,6 +3564,10 @@ function on_message(self, message_id, message, sender)
             end
             pcall(gui.set_texture_data, "sonar_waterfall_tex", self.wf_tex_w, self.wf_tex_h, "rgba", table.concat(self.wf_rows), true)
         end
+        self.match_speed_contact_id = nil
+        self.match_speed_last_kts = nil
+        local start_norm = (5 - 1) / (#ORDERS - 1)
+        update_throttle(self, start_norm * TRACK_HALF_H * 2.0 - TRACK_HALF_H)
         sync_depth_handle(self)
         sync_pitch_handle(self)
         sync_rudder_handle(self)
@@ -2664,4 +3579,5 @@ function final(self)
         pcall(gui.delete_texture, "sonar_waterfall_tex")
         self.wf_tex_ready = false
     end
+    fire_control_hud.final(self.fc_hud)
 end

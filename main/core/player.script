@@ -14,7 +14,14 @@ go.property("turn_rate", 0.35)
 
 local BASE_ROT = vmath.quat_rotation_y(math.pi)
 
+local function tanh_fn(x)
+    local cx = math.max(-10.0, math.min(10.0, x))
+    local e2 = math.exp(2.0 * cx)
+    return (e2 - 1.0) / (e2 + 1.0)
+end
+
 function init(self)
+    _G.depth_control_scheme = _G.depth_control_scheme or "ordered_preference"
     _G.throttle = _G.throttle or 0.67
     _G.current_throttle = _G.throttle
     _G.depth_ft = _G.depth_ft or 400.0
@@ -26,17 +33,25 @@ function init(self)
     _G.cavitation = 0.0
     _G.depth_light = 1.0
     _G.rudder_order = _G.rudder_order or 0.0
+    _G.rudder_angle_norm = _G.rudder_angle_norm or 0.0
 
     local pos = go.get_position()
     pos.z = self.start_z
     go.set_position(pos)
     self.triggered = false
     self.pitch = 0.0
+    self.pitch_vel = 0.0
     self.yaw = 0.0
     self.plane_angle = 0.0
     self.rudder_angle = 0.0
+    self.rudder_vel = 0.0
     self.auto_leveling = false
+    self.manual_pitch_override = false
+    self.ord_pref_manual_pitch = false
+    self.depth_locked_by_user = false
+    self.pre_level_pitch_deg = nil
     self.last_pitch_seq = _G.pitch_manual_seq
+    self.last_depth_seq = _G.depth_manual_seq or 0
     self.grounded = false
     self.hit_cooldown = 0.0
     self.creak_timer = 0.0
@@ -82,7 +97,11 @@ function update(self, dt)
     current = current + (target - current) * t
     _G.current_throttle = current
 
-    -- Ordered depth does NOT automatically change pitch; pitch slider / W-S controls pitch angle
+    -- Depth & Pitch Control Schemes:
+    --   1. "pitch_precedence": manual pitch always overrides ordered depth; auto-levels when pitching toward locked ordered depth.
+    --   2. "ordered_preference": ordered depth drives smooth tanh pitch curve; manual pitch is clamped to ordered-depth side
+    --      (free [-25..+25] only when ordered depth == current depth).
+    local scheme = _G.depth_control_scheme or "ordered_preference"
     local target_depth_ft = math.max(0.0, _G.target_depth_ft or 400.0)
     _G.target_depth_ft = target_depth_ft
     local prev_depth_ft = _G.depth_ft or 400.0
@@ -95,43 +114,160 @@ function update(self, dt)
         _G.pitch_manual_seq = (_G.pitch_manual_seq or 0) + 1
     end
 
-    -- Any manual pitch change immediately cancels automatic level-off easing
-    if (_G.pitch_manual_seq or 0) ~= self.last_pitch_seq then
-        self.last_pitch_seq = _G.pitch_manual_seq or 0
-        self.auto_leveling = false
-    end
-
     local depth_err = target_depth_ft - prev_depth_ft -- > 0 means ordered depth is deeper
     local ordered_rad = math.rad(math.max(-25.0, math.min(25.0, _G.ordered_pitch_deg or 0.0)))
     local forward_fps = self.speed * current
     local vz_depth = -forward_fps * math.sin(self.pitch) -- > 0 = diving deeper, < 0 = rising
 
-    -- Auto-level ONLY if currently moving toward ordered depth and entering the smooth capture window
     local moving_toward = (depth_err * vz_depth > 0.0) or (depth_err * (-forward_fps * math.sin(ordered_rad)) > 0.0)
-    local capture_ft = math.max(18.0, math.abs(vz_depth) * 3.8)
-    if not self.auto_leveling and moving_toward and math.abs(depth_err) <= capture_ft and math.abs(ordered_rad) > 0.005 then
-        self.auto_leveling = true
-    end
+    local capture_ft = math.max(14.0, math.abs(vz_depth) * 2.4)
+    local depth_changed = ((_G.depth_manual_seq or 0) ~= self.last_depth_seq)
+    local pitch_changed = ((_G.pitch_manual_seq or 0) ~= self.last_pitch_seq)
+    if depth_changed then self.last_depth_seq = _G.depth_manual_seq or 0 end
+    if pitch_changed then self.last_pitch_seq = _G.pitch_manual_seq or 0 end
 
     local desired_pitch
-    if self.auto_leveling then
-        if math.abs(depth_err) < 0.35 and math.abs(self.pitch) < 0.008 then
-            desired_pitch = 0.0
-            _G.ordered_pitch_deg = 0.0
+    if scheme == "ordered_preference" then
+        local dir_sign = (forward_fps >= 0.0) and 1.0 or -1.0
+        if depth_changed then
+            self.ord_pref_manual_pitch = false
+            self.depth_locked_by_user = true
+            self.manual_pitch_override = false
+        end
+        if math.abs(depth_err) <= 1.0 and (not self.depth_locked_by_user or pitch_changed) then
+            -- Ordered depth matches current depth: player is free to pitch anywhere in [-25, +25]
+            if pitch_changed and math.abs(ordered_rad) > 0.005 then
+                self.ord_pref_manual_pitch = true
+                self.depth_locked_by_user = false
+            elseif math.abs(ordered_rad) <= 0.005 then
+                self.ord_pref_manual_pitch = false
+            end
             self.auto_leveling = false
+            desired_pitch = self.ord_pref_manual_pitch and ordered_rad or 0.0
+            if not self.ord_pref_manual_pitch then
+                _G.ordered_pitch_deg = 0.0
+            end
         else
-            -- Smooth proportional pitch easing that finishes cleanly at ordered depth
-            local needed_sin = math.max(-0.42, math.min(0.42, -depth_err / math.max(25.0, math.abs(forward_fps) * 2.4)))
-            local dir_sign = (forward_fps >= 0.0) and 1.0 or -1.0
-            desired_pitch = math.asin(needed_sin * dir_sign)
-            _G.ordered_pitch_deg = math.deg(desired_pitch)
+            -- Ordered depth deviates from current depth: ordered depth has precedence via crisp tanh curve
+            local abs_err = math.abs(depth_err)
+            local auto_mag_deg = 22.0 * tanh_fn(abs_err / 95.0)
+            if abs_err > 1.5 and auto_mag_deg < 2.2 then
+                auto_mag_deg = 2.2
+            end
+            local auto_deg = ((depth_err > 0.0) and -auto_mag_deg or auto_mag_deg) * dir_sign
+            if pitch_changed then
+                self.ord_pref_manual_pitch = true
+            end
+            -- Clamp manual pitch so player can never pitch opposite to ordered depth
+            local p_deg = _G.ordered_pitch_deg or 0.0
+            if depth_err > 1.0 then
+                p_deg = math.max(-25.0, math.min(0.0, p_deg))
+            elseif depth_err < -1.0 then
+                p_deg = math.max(0.0, math.min(25.0, p_deg))
+            end
+            _G.ordered_pitch_deg = p_deg
+
+            if abs_err < 0.75 and math.abs(self.pitch) < 0.045 then
+                desired_pitch = 0.0
+                _G.ordered_pitch_deg = 0.0
+                self.auto_leveling = false
+                self.ord_pref_manual_pitch = false
+                self.depth_locked_by_user = false
+            elseif self.ord_pref_manual_pitch then
+                -- Honor player's clamped manual pitch, smoothly easing down if approaching ordered depth
+                local eff_deg = p_deg
+                if abs_err <= capture_ft and math.abs(auto_deg) < math.abs(p_deg) then
+                    eff_deg = auto_deg
+                    _G.ordered_pitch_deg = eff_deg
+                    self.auto_leveling = true
+                else
+                    self.auto_leveling = false
+                end
+                desired_pitch = math.rad(eff_deg)
+            else
+                self.auto_leveling = true
+                -- Smoothly slew ordered pitch toward tanh target (crisp response, no abrupt snap)
+                local cur_ord = _G.ordered_pitch_deg or math.deg(self.pitch or 0.0)
+                local max_slew = 16.0 * dt
+                local diff_deg = auto_deg - cur_ord
+                local next_ord = cur_ord + math.max(-max_slew, math.min(max_slew, diff_deg * math.min(1.0, 3.5 * dt)))
+                _G.ordered_pitch_deg = next_ord
+                desired_pitch = math.rad(next_ord)
+            end
         end
     else
-        desired_pitch = ordered_rad
+        -- Explicit Ordered Depth change locks target_depth_ft so manual pitch won't overwrite it
+        if depth_changed then
+            self.depth_locked_by_user = true
+            self.manual_pitch_override = false
+        end
+
+        -- Any manual pitch change immediately cancels automatic level-off easing;
+        -- if already within capture window of ordered depth, hold manual override so it doesn't snap right back to 0
+        if pitch_changed then
+            self.auto_leveling = false
+            self.pre_level_pitch_deg = nil
+            if math.abs(ordered_rad) > 0.005 and math.abs(depth_err) <= capture_ft then
+                self.manual_pitch_override = true
+                self.depth_locked_by_user = false
+            else
+                self.manual_pitch_override = false
+            end
+        elseif math.abs(ordered_rad) <= 0.005 or math.abs(depth_err) > capture_ft then
+            self.manual_pitch_override = false
+        end
+
+        if (not self.auto_leveling) and (not self.manual_pitch_override) and moving_toward and math.abs(depth_err) > 1.0 and math.abs(depth_err) <= capture_ft and math.abs(ordered_rad) > 0.005 then
+            self.auto_leveling = true
+            self.pre_level_pitch_deg = _G.ordered_pitch_deg or 0.0
+        end
+
+        if self.auto_leveling then
+            local pre_rad = self.pre_level_pitch_deg and math.rad(self.pre_level_pitch_deg) or 0.0
+            local extended_same_dir = (self.pre_level_pitch_deg ~= nil)
+                and (math.abs(depth_err) > capture_ft)
+                and (depth_err * (-forward_fps * math.sin(pre_rad)) > 0.0)
+            if extended_same_dir then
+                -- Player extended ordered depth further before auto-ease finished: resume pre-ease pitch angle
+                self.auto_leveling = false
+                _G.ordered_pitch_deg = self.pre_level_pitch_deg
+                ordered_rad = math.rad(math.max(-25.0, math.min(25.0, _G.ordered_pitch_deg)))
+                desired_pitch = ordered_rad
+                self.pre_level_pitch_deg = nil
+            elseif (not moving_toward) or math.abs(depth_err) > capture_ft then
+                -- Player moved ordered depth to the opposite side mid-ease: cancel auto-level without auto-flipping pitch
+                self.auto_leveling = false
+                self.pre_level_pitch_deg = nil
+                desired_pitch = ordered_rad
+            elseif math.abs(depth_err) < 0.75 and math.abs(self.pitch) < 0.045 then
+                desired_pitch = 0.0
+                _G.ordered_pitch_deg = 0.0
+                self.auto_leveling = false
+                self.depth_locked_by_user = false
+                self.pre_level_pitch_deg = nil
+            else
+                -- Crisp proportional pitch easing that finishes cleanly at ordered depth
+                local needed_sin = math.max(-0.42, math.min(0.42, -depth_err / math.max(16.0, math.abs(forward_fps) * 1.45)))
+                local dir_sign = (forward_fps >= 0.0) and 1.0 or -1.0
+                desired_pitch = math.asin(needed_sin * dir_sign)
+                _G.ordered_pitch_deg = math.deg(desired_pitch)
+            end
+        else
+            desired_pitch = ordered_rad
+        end
     end
 
-    -- Ease submarine hull smoothly to the desired pitch angle
-    self.pitch = self.pitch + (desired_pitch - self.pitch) * math.min(1.0, 0.85 * dt)
+    -- Critically-damped 2nd-order hull pitch inertia scaled by water flow over dive planes:
+    -- near-zero plane authority at All Stop (restores level), heavy at Ahead 1/3, crisp at Ahead 2/3, fast at Full/Flank
+    local abs_thr = math.abs(current)
+    local flow_k = math.max(0.22, math.min(1.40, 0.22 + (abs_thr / 0.67) * 0.78))
+    local eff_desired_pitch = (abs_thr < specs.all_stop_threshold) and 0.0 or desired_pitch
+    local omega = 1.85 * flow_k
+    local pitch_err = eff_desired_pitch - self.pitch
+    local pitch_acc = (omega * omega) * pitch_err - (2.0 * omega) * (self.pitch_vel or 0.0)
+    self.pitch_vel = (self.pitch_vel or 0.0) + pitch_acc * dt
+    self.pitch = math.max(-0.45, math.min(0.45, self.pitch + self.pitch_vel * dt))
+    _G.pitch_deg = math.deg(self.pitch)
 
     -- True 3D kinematics: depth changes from forward/backward motion & pitch angle,
     -- OR via noisy ballast tank buoyancy when at an ALL STOP bell.
@@ -150,6 +286,13 @@ function update(self, dt)
     local depth_ft = math.max(0.0, prev_depth_ft + actual_vz_depth * dt)
     if (self.auto_leveling or ballast_active) and math.abs(target_depth_ft - depth_ft) < 0.25 then
         depth_ft = target_depth_ft
+    elseif scheme == "ordered_preference" then
+        if self.ord_pref_manual_pitch and (not self.depth_locked_by_user) and math.abs(actual_vz_depth) > 0.05 then
+            _G.target_depth_ft = depth_ft
+        end
+    elseif (not self.auto_leveling) and (not ballast_active) and (not self.depth_locked_by_user) and math.abs(ordered_rad) > 0.005 and (self.manual_pitch_override or not moving_toward) and math.abs(actual_vz_depth) > 0.05 then
+        -- Active manual pitch overriding or moving away from ordered depth: sync ordered depth to follow current depth
+        _G.target_depth_ft = depth_ft
     end
     _G.depth_ft = depth_ft
     _G.depth_m = depth_ft / 3.28084
@@ -191,14 +334,29 @@ function update(self, dt)
         msg.post("/splash_fx", "splash", { pos = vmath.vector3(sub_p.x, 0.0, sub_p.z), size = 12.0, speed = eff_spd, kind = "entry" })
     end
 
-    -- Rudder deflection & yaw steering (turning scales with forward speed through water)
+    -- Rudder deflection & yaw steering with critically-damped 2nd-order hydraulic easing
     local target_rudder = (is_sub and (_G.rudder_order or 0.0) or 0.0) * 0.45
-    self.rudder_angle = self.rudder_angle + (target_rudder - self.rudder_angle) * math.min(1.0, 4.0 * dt)
+    local omega_r = 2.6 -- rad/s natural frequency (~1.5s smooth settle, no overshoot)
+    local r_acc = (omega_r * omega_r) * (target_rudder - self.rudder_angle) - (2.0 * omega_r) * (self.rudder_vel or 0.0)
+    self.rudder_vel = (self.rudder_vel or 0.0) + r_acc * dt
+    self.rudder_angle = math.max(-0.45, math.min(0.45, self.rudder_angle + self.rudder_vel * dt))
+    _G.rudder_angle_norm = self.rudder_angle / 0.45
     go.set_rotation(vmath.quat_rotation_y(-self.rudder_angle), "/rudder_top")
     go.set_rotation(vmath.quat_rotation_y(-self.rudder_angle), "/rudder_bottom")
 
     local prev_yaw = self.yaw
-    self.yaw = self.yaw + self.rudder_angle * self.turn_rate * current * dt
+    -- Gentle speed-dependent turn efficiency: tightest turn radius at moderate speed (~7-13 kts),
+    -- slightly reduced authority at creep speed and slightly wider radius from drift at flank speed.
+    local abs_cur = math.abs(current)
+    local turn_eff = 1.0
+    if abs_cur < 0.35 then
+        turn_eff = 0.85 + 0.57 * abs_cur
+    elseif abs_cur > 0.65 then
+        turn_eff = math.max(0.78, 1.05 - 0.38 * (abs_cur - 0.65))
+    else
+        turn_eff = 1.05
+    end
+    self.yaw = self.yaw + self.rudder_angle * self.turn_rate * turn_eff * current * dt
     local yaw_quat = vmath.quat_rotation_y(self.yaw)
     go.set_rotation(yaw_quat * BASE_ROT * vmath.quat_rotation_x(self.pitch))
     -- Convert yaw (radians) to compass bearing [0..360) and live turn rate (deg/s)
@@ -219,7 +377,7 @@ function update(self, dt)
     local spin = _G.current_spin or current
     local slip = math.abs(spin - current) * 0.30
     local effective_rpm = math.abs(spin) + slip
-    local cav_onset = 0.42 * math.sqrt(pressure_atm)
+    local cav_onset = (specs.cav_onset_factor or 0.42) * math.sqrt(pressure_atm)
     _G.cav_onset = cav_onset
     _G.cavitation = math.max(0.0, math.min(1.0, (effective_rpm - cav_onset) / 0.50))
     if _G.ballast_active then
@@ -278,7 +436,7 @@ function update(self, dt)
         end
     end
 
-    -- Ownship acoustic transients (maneuver-vs-stealth tradeoff: rushing turns/dives exposes you!)
+    -- Ownship operational & maneuvering acoustic cues (maneuver-vs-stealth tradeoff)
     if self.transient_timer > 0.0 then
         self.transient_timer = math.max(0.0, self.transient_timer - dt)
         if self.transient_timer <= 0.0 then
@@ -293,11 +451,12 @@ function update(self, dt)
             active_trans = "CAV"
         elseif _G.ballast_active then
             active_trans = "BALLAST"
-        elseif math.abs(current) > 0.70 or (math.abs(self.pitch) > 0.20 and math.abs(current) > 0.50) then
-            active_trans = "FLOW"
-        elseif math.abs(self.rudder_angle) > 0.22 and math.abs(current) > 0.45 then
-            -- Hard turn above ~9 kts produces a detectable rudder knuckle; slow gentle turns stay silent
+        elseif math.abs(self.rudder_angle) > 0.22 and math.abs(current) > 0.70 then
+            -- Sharp turn above Ahead 2/3 (~14 kts) produces a detectable rudder knuckle; gentle turns stay quiet
             active_trans = "KNUCKLE"
+        elseif math.abs(self.pitch) > 0.20 and math.abs(current) > 0.68 then
+            -- Steep depth change above Ahead 2/3 creates distinct trim / hydrodynamic noise
+            active_trans = "TRIM"
         elseif _G.towed_array_state == "deploying" or _G.towed_array_state == "retracting" then
             active_trans = "WINCH"
         end
@@ -323,15 +482,22 @@ function on_message(self, message_id, message, sender)
         local z = (message and message.z) or self.start_z
         self.yaw = -math.rad(hdg)
         self.pitch = 0.0
+        self.pitch_vel = 0.0
         self.plane_angle = 0.0
         self.rudder_angle = 0.0
+    self.rudder_vel = 0.0
         self.auto_leveling = false
+        self.manual_pitch_override = false
+        self.ord_pref_manual_pitch = false
+        self.depth_locked_by_user = false
+        self.pre_level_pitch_deg = nil
         self.grounded = false
         self.hit_cooldown = 0.0
         self.creak_timer = 0.0
         self.transient_timer = 0.0
         self.transient_kind = nil
         self.triggered = false
+        _G.depth_control_scheme = (message and message.depth_control_scheme) or "ordered_preference"
         _G.throttle = thr
         _G.current_throttle = thr
         _G.depth_ft = math.abs(y)

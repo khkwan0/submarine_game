@@ -21,8 +21,22 @@ local M = {
     ballast_noise = 0.45,
     all_stop_threshold = 0.03,
 
-    -- Acoustics / Cavitation
-    cav_onset_factor = 0.42,
+    -- Acoustics / Cavitation & 3-Pillar Radiated Noise Profile
+    cav_onset_factor = 0.48, -- Shrouded pump-jet delays tip-vortex cavitation vs open screw
+    acoustics = {
+        propulsion = "nuclear",             -- "nuclear" | "diesel_electric"
+        -- Pillar 1: Operational Necessity (Forced Noise)
+        flow_onset_kts = 14.5,              -- hull flow noise rises above Ahead 2/3 (~14.5 kts)
+        flow_noise_gain = 0.052,            -- broadband flow noise per kt above onset
+        reactor_pump_onset_kts = 14.0,      -- natural circulation quiet up through Ahead 2/3 (<= 14 kts); main coolant pumps spin up above
+        reactor_pump_level = 0.22,          -- low-frequency coolant pump hum (broadband + narrowband)
+        snorkel_noise_level = 1.20,         -- diesel-electric snorkeling (unused on SSN)
+        -- Pillar 2: Mechanical Degradation (worn bearing / loose tile / shaft rattle)
+        degradation_level = 0.0,            -- 0..1 baseline; hull damage automatically increases this
+        -- Pillar 3: Narrowband Tonals (LOFARgram "Fingerprint": generators, AC, aux machinery)
+        narrowband_level = 0.13,            -- very quiet US machinery tonals
+        narrowband_freq_hz = 60.0,          -- 60 Hz shipboard electrical/machinery tonal line
+    },
 
     -- Sonar suite (upgradeable)
     sonar = {
@@ -42,6 +56,7 @@ local M = {
         proximity_min_floor = 0.55,
         -- Passive waterfall, focus beam, baffles & TMA leg development
         waterfall_min_snr = 0.18,
+        narrowband_min_snr = 0.26,
         focus_min_snr = 0.30,
         focus_beam_gain = 1.55,
         focus_passive_cap = 0.24,
@@ -50,8 +65,15 @@ local M = {
         solution_threshold = 0.65,
         class_reveal_threshold = 0.65,
         leg_turn_deg = 25.0,
-        leg_hold_sec = 4.0,
+        leg_hold_sec = 4.0,                 -- Steady-course hold time per TMA leg (tuneable)
+        leg_max_turn_rate_dps = 0.8,        -- Max ownship turn rate (deg/s) considered steady (rudder near amidships)
         leg_gain = 0.24,
+        doppler_hdg_deg = 20.0,             -- Target heading change that disrupts current leg
+        doppler_spd_kts = 4.0,              -- Target speed change that disrupts current leg
+        doppler_notice_sec = 3.5,           -- HUD alert duration on Doppler shift
+        blade_rate_min_snr = 0.75,          -- Min broadband SNR (after Leg 1) to read propeller blade rate
+        blade_rate_min_kts = 5.0,           -- Min target speed to count blade rate
+        blade_rate_hold_mult = 0.65,        -- Leg hold-time multiplier when blade rate is known
         baffle_half_angle_deg = 25.0,
     },
 
@@ -66,6 +88,27 @@ local M = {
         passive_snr_gain = 1.25,       -- extra passive SNR gain when deployed & streaming straight
         turn_degrade_dps = 1.5,        -- cable curves above this turn rate, temporarily degrading gain
         winch_transient = "WINCH",     -- acoustic transient emitted while deploying/retracting
+    },
+
+    -- Active Bow Sonar Array (AN/BQQ-10 Large Aperture Bow spherical/conformal array)
+    -- Supports both 360° omnidirectional transmit and steerable camera-frustum directional beam
+    -- with simultaneous multi-beam digital receive frustums.
+    active_sonar = {
+        omni_enabled = true,
+        directional_enabled = true,
+        bow_dome_local = vmath.vector3(0.0, 0.0, -78.0), -- nose sonar dome in local model coords
+        omni_range_ft = 24000.0,                         -- 8,000 yd omni detection range
+        directional_base_range_ft = 30000.0,             -- 10,000 yd at 30°×25°, scales up to ~16k yd at 3°×15°
+        hfov_min_deg = 3.0,                              -- telephoto zoom
+        hfov_max_deg = 120.0,                            -- ultra-wide transmit pulse
+        hfov_default_deg = 30.0,
+        vfov_min_deg = 15.0,
+        vfov_max_deg = 45.0,
+        vfov_default_deg = 25.0,
+        max_swivel_az_deg = 135.0,                       -- ±135° horizontal swivel from bow
+        max_swivel_el_deg = 45.0,                        -- ±45° vertical swivel from bow
+        digital_receive_beams = 48,                      -- simultaneous digital receive frustums
+        sidelobe_range_ratio = 0.22,                     -- weak off-beam counter-detection ratio
     },
 
     -- Weapons & Torpedo Room

@@ -1,10 +1,11 @@
 local world_object = require("main.core.world_object")
 
 go.property("spin_speed", 4.0)
-go.property("spool_rate", 1.8)
+go.property("spool_omega", 1.65)
 
 function init(self)
-    self.current_spin = _G.throttle or 1.0
+    self.current_spin = _G.throttle or 0.67
+    self.spin_vel = 0.0
     _G.current_spin = self.current_spin
 end
 
@@ -12,13 +13,16 @@ function update(self, dt)
     if _G.paused then return end
     if world_object.is_destroyed("submarine") then
         self.current_spin = 0.0
+        self.spin_vel = 0.0
         _G.current_spin = 0.0
         return
     end
-    local target = _G.throttle or 1.0
-    -- Rotor spools up/down faster than the hull accelerates, but still smoothly eased
-    local t = 1.0 - math.exp(-self.spool_rate * dt)
-    self.current_spin = self.current_spin + (target - self.current_spin) * t
+    local target = _G.throttle or 0.0
+    -- Critically-damped 2nd-order shaft spool inertia (smooth ease-in and ease-out of RPM)
+    local w = self.spool_omega or 1.65
+    local acc = (w * w) * (target - self.current_spin) - (2.0 * w) * (self.spin_vel or 0.0)
+    self.spin_vel = (self.spin_vel or 0.0) + acc * dt
+    self.current_spin = math.max(-1.1, math.min(1.45, self.current_spin + self.spin_vel * dt))
     _G.current_spin = self.current_spin
 
     local rot = go.get_rotation()
