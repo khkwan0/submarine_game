@@ -1,7 +1,7 @@
 local registry = require("main.core.registry")
 local world_object = require("main.core.world_object")
 
-go.property("prop_offset_z", -184.0)
+go.property("prop_offset_z", -136.0)
 go.property("rotor_radius", 10.0)
 go.property("min_length", 20.0)
 go.property("max_length", 82.0)
@@ -11,7 +11,7 @@ local PARAMS_VEC = vmath.vector4(0, 0, 1, 0)
 local MAX_DIST_SQ = 950.0 * 950.0
 
 local CLASS_PROP_OFFSETS = {
-    virginia = -184.0,
+    virginia = -136.0,
     yasen = -138.0,
 }
 

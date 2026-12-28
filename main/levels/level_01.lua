@@ -8,7 +8,7 @@ local level = {
         allow_enemy_towed_array = false, -- Keep rear baffles (±28°) wide open for baffle-approach training
         allow_player_ping = false,       -- Disable active ping for passive-tracking tutorial
         allow_player_torpedoes = false,  -- Disable torpedoes for passive-tracking tutorial
-        allow_player_decoys = false,     -- Disable decoys for passive-tracking tutorial
+        allow_player_decoys = true,      -- Enabled for testing decoy tubes
         enable_proximity_bonus = false,
         enemy_first_transient_sec = { min = 9999.0, max = 9999.0 },
         enemy_transient_interval = { min = 9999.0, max = 9999.0 },

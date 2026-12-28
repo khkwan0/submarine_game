@@ -342,7 +342,6 @@ function update(self, dt)
     self.rudder_angle = math.max(-0.45, math.min(0.45, self.rudder_angle + self.rudder_vel * dt))
     _G.rudder_angle_norm = self.rudder_angle / 0.45
     go.set_rotation(vmath.quat_rotation_y(-self.rudder_angle), "/rudder_top")
-    go.set_rotation(vmath.quat_rotation_y(-self.rudder_angle), "/rudder_bottom")
 
     local prev_yaw = self.yaw
     -- Gentle speed-dependent turn efficiency: tightest turn radius at moderate speed (~7-13 kts),

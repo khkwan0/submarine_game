@@ -1,6 +1,6 @@
 local world_object = require("main.core.world_object")
 
-go.property("spin_speed", 4.0)
+go.property("spin_speed", -4.0)
 go.property("spool_omega", 1.65)
 
 function init(self)

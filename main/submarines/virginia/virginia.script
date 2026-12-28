@@ -27,11 +27,14 @@ local PART_MODELS = {
     "/bow_plane#model",
     "/stern_planes#model",
     "/rudder_top#model",
-    "/rudder_bottom#model",
     "/shutter_port_upper#model",
     "/shutter_port_lower#model",
     "/shutter_stbd_upper#model",
     "/shutter_stbd_lower#model",
+    "/decoy_lid_p1#model", "/decoy_lid_p2#model", "/decoy_lid_p3#model", "/decoy_lid_p4#model",
+    "/decoy_lid_p5#model", "/decoy_lid_p6#model", "/decoy_lid_p7#model",
+    "/decoy_lid_s1#model", "/decoy_lid_s2#model", "/decoy_lid_s3#model", "/decoy_lid_s4#model",
+    "/decoy_lid_s5#model", "/decoy_lid_s6#model", "/decoy_lid_s7#model",
 }
 
 local DECAL_MODELS = {
@@ -44,6 +47,11 @@ for i, t in ipairs(specs.tubes or {}) do
     SHUTTERS[i] = { url = "/shutter_" .. t.id, dir = t.dir, muzzle = t.muzzle, yaw_offset = t.yaw_offset, is_open = false, wire_attached = false }
 end
 local SHUTTER_OPEN_DEG = specs.shutter_open_deg or 28.0
+local SHUTTER_INWARD_X = 0.25
+
+local function shutter_inward_x(shutter)
+    return (string.find(shutter.url, "port", 1, true) and 1.0 or -1.0) * SHUTTER_INWARD_X
+end
 
 local function compute_tube_launch(shutter)
     local sub_pos = go.get_world_position("/submarine")
@@ -55,12 +63,16 @@ local function compute_tube_launch(shutter)
     return spawn_pos, launch_yaw
 end
 
-local function close_shutter(shutter)
+local function close_shutter(shutter, delay)
     if not shutter then return end
     shutter.wire_attached = false
     go.cancel_animations(shutter.url, "euler.z")
-    go.animate(shutter.url, "euler.z", go.PLAYBACK_ONCE_FORWARD, 0.0, go.EASING_INOUTCUBIC, 0.65, 0.15, function()
-        shutter.is_open = false
+    go.cancel_animations(shutter.url, "position.x")
+    msg.post(shutter.url .. "#model", "enable")
+    go.animate(shutter.url, "euler.z", go.PLAYBACK_ONCE_FORWARD, 0.0, go.EASING_INOUTCUBIC, 0.65, delay or 0.15, function()
+        go.animate(shutter.url, "position.x", go.PLAYBACK_ONCE_FORWARD, 0.0, go.EASING_INOUTCUBIC, 0.22, 0.0, function()
+            shutter.is_open = false
+        end)
     end)
 end
 
@@ -72,18 +84,21 @@ local function open_and_fire(shutter, keep_open_for_wire, on_open)
         return
     end
     local target = shutter.dir * SHUTTER_OPEN_DEG
+    local inward_x = shutter_inward_x(shutter)
     go.cancel_animations(shutter.url, "euler.z")
-    go.animate(shutter.url, "euler.z", go.PLAYBACK_ONCE_FORWARD, target, go.EASING_OUTCUBIC, 0.45, 0.0, function()
-        shutter.is_open = true
-        if keep_open_for_wire then
-            shutter.wire_attached = true
-        end
-        if on_open then on_open() end
-        if not shutter.wire_attached then
-            go.animate(shutter.url, "euler.z", go.PLAYBACK_ONCE_FORWARD, 0.0, go.EASING_INOUTCUBIC, 0.65, 1.8, function()
-                shutter.is_open = false
-            end)
-        end
+    go.cancel_animations(shutter.url, "position.x")
+    go.animate(shutter.url, "position.x", go.PLAYBACK_ONCE_FORWARD, inward_x, go.EASING_OUTCUBIC, 0.18, 0.0, function()
+        go.animate(shutter.url, "euler.z", go.PLAYBACK_ONCE_FORWARD, target, go.EASING_OUTCUBIC, 0.45, 0.0, function()
+            msg.post(shutter.url .. "#model", "disable")
+            shutter.is_open = true
+            if keep_open_for_wire then
+                shutter.wire_attached = true
+            end
+            if on_open then on_open() end
+            if not shutter.wire_attached then
+                close_shutter(shutter, 1.8)
+            end
+        end)
     end)
 end
 
@@ -319,11 +334,11 @@ function on_message(self, message_id, message, sender)
     elseif message_id == hash("test_shutters") then
         local is_open = message and message.open
         for _, shutter in ipairs(SHUTTERS) do
-            go.cancel_animations(shutter.url, "euler.z")
-            shutter.is_open = is_open and true or false
-            if not is_open then shutter.wire_attached = false end
-            local target = is_open and (shutter.dir * SHUTTER_OPEN_DEG) or 0.0
-            go.animate(shutter.url, "euler.z", go.PLAYBACK_ONCE_FORWARD, target, go.EASING_INOUTCUBIC, 0.5)
+            if is_open then
+                open_and_fire(shutter, true)
+            else
+                close_shutter(shutter, 0.0)
+            end
         end
     elseif message_id == hash("open_tube_and_fire") then
         local tube_idx = (message and message.tube) or 1

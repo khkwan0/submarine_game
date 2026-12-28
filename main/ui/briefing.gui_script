@@ -1,0 +1,375 @@
+local intel_text = require("main.ui.intel_text")
+local settings_ui = require("main.ui.settings_ui")
+
+-- Register per-level briefing modules statically so Defold bundles them.
+local LEVEL_BRIEFINGS = {
+	level1 = require("main.levels.level1.briefing"),
+}
+
+local MAP_WIDTH = 1408.0
+local MAP_HEIGHT = 704.0
+
+local function lat_lon_to_map(lat, lon)
+	return vmath.vector3(
+		(lon / 180.0) * (MAP_WIDTH * 0.5),
+		(lat / 90.0) * (MAP_HEIGHT * 0.5),
+		0
+	)
+end
+
+local function normalize_briefing(raw)
+	local theater_pos = raw.theater_pos or lat_lon_to_map(raw.theater_lat or 0, raw.theater_lon or 0)
+	local ao_pos = raw.ao_pos or lat_lon_to_map(raw.ao_lat or 0, raw.ao_lon or 0)
+
+	local contacts = {}
+	for i, c in ipairs(raw.contacts or {}) do
+		local pos = (c.x and c.y) and vmath.vector3(c.x, c.y, 0) or lat_lon_to_map(c.lat or 0, c.lon or 0)
+		contacts[i] = {
+			id = c.id,
+			x = pos.x,
+			y = pos.y,
+			label = c.label or "",
+		}
+	end
+
+	return {
+		title = raw.title or "",
+		classification = raw.classification or "",
+		theater_pos = theater_pos,
+		theater_zoom = raw.theater_zoom or 2.5,
+		ao_pos = ao_pos,
+		ao_zoom = raw.ao_zoom or 6.0,
+		intel_lines = raw.intel_lines or {},
+		contacts = contacts,
+	}
+end
+
+local function safe_get_node(id)
+	local ok, node = pcall(gui.get_node, id)
+	if not ok then
+		print("WARNING [briefing.gui]: Missing GUI node '" .. tostring(id) .. "'")
+		return nil
+	end
+	return node
+end
+
+local function ease_in_out_cubic(t)
+	if t < 0.5 then
+		return 4.0 * t * t * t
+	end
+	local u = -2.0 * t + 2.0
+	return 1.0 - (u * u * u) * 0.5
+end
+
+local function apply_map_camera(self, update_positions)
+	local map_rig = safe_get_node("map_rig")
+	local world_map = safe_get_node("world_map")
+	local z = self.cam_zoom or 1.0
+	local c = self.cam_center or vmath.vector3(0, 0, 0)
+
+	-- Keep map_rig permanently pinned at (0, 0, 0) and pan by offsetting world_map inside it.
+	-- When zooming in place (e.g. Zoom 2), world_map never moves at all — only map_rig.scale grows!
+	if map_rig then
+		gui.set_scale(map_rig, vmath.vector3(z, z, 1))
+		if update_positions then
+			gui.set_position(map_rig, vmath.vector3(0, 0, 0))
+		end
+	end
+
+	if update_positions and world_map then
+		gui.set_position(world_map, vmath.vector3(-c.x, -c.y, 0))
+	end
+
+	-- Position markers directly in screen_center space at fixed 1.0 scale.
+	-- When the camera is already centered on a marker, its position stays locked at (0, 0).
+	local reticle = safe_get_node("ao_reticle")
+	if reticle and self.data and self.data.ao_pos then
+		local p = self.data.ao_pos
+		gui.set_scale(reticle, vmath.vector3(1, 1, 1))
+		gui.set_position(reticle, vmath.vector3((p.x - c.x) * z, (p.y - c.y) * z, 0))
+	end
+
+	local marker = safe_get_node("contact_marker")
+	local contact = self.data and self.data.contacts and self.data.contacts[1]
+	if marker and contact then
+		gui.set_scale(marker, vmath.vector3(1, 1, 1))
+		gui.set_position(marker, vmath.vector3((contact.x - c.x) * z, (contact.y - c.y) * z, 0))
+	end
+end
+
+local function start_zoom(self, target_pos, zoom, duration, on_complete)
+	target_pos = target_pos or vmath.vector3(0, 0, 0)
+	zoom = zoom or 1.0
+
+	local start_center = self.cam_center or vmath.vector3(0, 0, 0)
+	local start_zoom = self.cam_zoom or 1.0
+	local dx = target_pos.x - start_center.x
+	local dy = target_pos.y - start_center.y
+	local is_panning = (math.abs(dx) > 0.001) or (math.abs(dy) > 0.001)
+
+	self.zoom_anim = {
+		start_center = vmath.vector3(start_center.x, start_center.y, 0),
+		end_center = vmath.vector3(target_pos.x, target_pos.y, 0),
+		start_zoom = start_zoom,
+		end_zoom = zoom,
+		is_panning = is_panning,
+		elapsed = 0.0,
+		duration = math.max(0.01, duration or 1.0),
+		on_complete = on_complete,
+	}
+end
+
+local function update_zoom(self, dt)
+	local anim = self.zoom_anim
+	if not anim then return end
+	if _G.paused then return end
+
+	-- Use Defold's vsync-aligned dt directly (clamped only for large hitches) to avoid CPU wall-clock jitter.
+	local step_dt = math.min(dt, 0.05)
+	anim.elapsed = anim.elapsed + step_dt
+	local t = math.min(1.0, anim.elapsed / anim.duration)
+	local e = ease_in_out_cubic(t)
+
+	self.cam_zoom = anim.start_zoom * ((anim.end_zoom / anim.start_zoom) ^ e)
+	if anim.is_panning then
+		self.cam_center = vmath.vector3(
+			anim.start_center.x + (anim.end_center.x - anim.start_center.x) * e,
+			anim.start_center.y + (anim.end_center.y - anim.start_center.y) * e,
+			0
+		)
+	end
+	apply_map_camera(self, anim.is_panning)
+
+	if t >= 1.0 then
+		self.zoom_anim = nil
+		if anim.on_complete then anim.on_complete() end
+	end
+end
+
+local function fit_to_window(self)
+	local gw = gui.get_width()
+	local gh = gui.get_height()
+	local ww = _G.window_w or gw
+	local wh = _G.window_h or gh
+	if ww <= 0 or wh <= 0 or gw <= 0 or gh <= 0 then return end
+	if self.last_win_w == ww and self.last_win_h == wh then return end
+	self.last_win_w = ww
+	self.last_win_h = wh
+
+	local root = self.screen_center
+	if not root then
+		root = safe_get_node("screen_center")
+		self.screen_center = root
+	end
+	if not root then return end
+
+	-- screen_center lives in Defold's GUI layout space (gw x gh), anchored to center.
+	-- Defold's ADJUST_FIT automatically scales it by fit_s = min(ww/gw, wh/gh) to window pixels.
+	-- So the actual visible screen bounds in local units around screen_center are (vis_w x vis_h):
+	local fit_s = math.min(ww / gw, wh / gh)
+	local vis_w = ww / fit_s
+	local vis_h = wh / fit_s
+	local half_w = vis_w * 0.5
+	local half_h = vis_h * 0.5
+
+	gui.set_xanchor(root, gui.ANCHOR_NONE)
+	gui.set_yanchor(root, gui.ANCHOR_NONE)
+	gui.set_adjust_mode(root, gui.ADJUST_FIT)
+	gui.set_position(root, vmath.vector3(gw * 0.5, gh * 0.5, 0))
+	gui.set_scale(root, vmath.vector3(1.0, 1.0, 1.0))
+
+	-- Stretch backdrop and grid so no edge bars ever show on ultrawide or non-16:9 monitors
+	local backdrop = safe_get_node("bg_backdrop")
+	if backdrop then
+		gui.set_size_mode(backdrop, gui.SIZE_MODE_MANUAL)
+		gui.set_size(backdrop, vmath.vector3(vis_w + 16, vis_h + 16, 0))
+	end
+	local grid = safe_get_node("grid_overlay")
+	if grid then
+		gui.set_size_mode(grid, gui.SIZE_MODE_MANUAL)
+		gui.set_size(grid, vmath.vector3(math.max(2048, vis_w + 16), math.max(1024, vis_h + 16), 0))
+	end
+
+	-- Position briefing HUD elements dynamically relative to the actual visible viewport edges
+	local class_node = safe_get_node("classification_banner")
+	if class_node then
+		gui.set_position(class_node, vmath.vector3(0, half_h - 28, 0))
+	end
+
+	local title_node = safe_get_node("mission_title")
+	if title_node then
+		gui.set_pivot(title_node, gui.PIVOT_E)
+		gui.set_position(title_node, vmath.vector3(half_w - 32, half_h - 56, 0))
+	end
+
+	local intel_node = safe_get_node("intel_textbox")
+	if intel_node then
+		local box_w = math.max(360, math.min(680, vis_w - 490))
+		gui.set_size(intel_node, vmath.vector3(box_w, 150, 0))
+		gui.set_position(intel_node, vmath.vector3(-half_w + 32, -half_h + 148, 0))
+	end
+
+	local back_btn = safe_get_node("back_btn")
+	if back_btn then
+		gui.set_size_mode(back_btn, gui.SIZE_MODE_MANUAL)
+		gui.set_size(back_btn, vmath.vector3(200, 44, 0))
+		gui.set_position(back_btn, vmath.vector3(half_w - 344, -half_h + 44, 0))
+	end
+
+	local engage_btn = safe_get_node("engage_btn")
+	if engage_btn then
+		gui.set_size_mode(engage_btn, gui.SIZE_MODE_MANUAL)
+		gui.set_size(engage_btn, vmath.vector3(200, 44, 0))
+		gui.set_position(engage_btn, vmath.vector3(half_w - 126, -half_h + 44, 0))
+	end
+end
+
+function init(self)
+	msg.post(".", "acquire_input_focus")
+	-- Start in fullscreen at the monitor's current native resolution
+	if _G.fullscreen_mode == nil then
+		_G.fullscreen_mode = true
+		if defos and defos.set_fullscreen and (not defos.is_fullscreen or not defos.is_fullscreen()) then
+			defos.set_fullscreen(true)
+		end
+	end
+	fit_to_window(self)
+	self.settings_ui = settings_ui.init()
+
+	local level_key = _G.current_briefing_level or "level1"
+	local raw = LEVEL_BRIEFINGS[level_key] or LEVEL_BRIEFINGS.level1
+	self.data = normalize_briefing(raw)
+
+	sound.play("#briefing1_music")
+
+	local class_node = safe_get_node("classification_banner")
+	local title_node = safe_get_node("mission_title")
+	local intel_node = safe_get_node("intel_textbox")
+	local engage_btn = safe_get_node("engage_btn")
+	local engage_label = safe_get_node("engage_label")
+	local back_btn = safe_get_node("back_btn")
+
+	if class_node then gui.set_text(class_node, self.data.classification) end
+	if title_node then gui.set_text(title_node, self.data.title) end
+	if intel_node then gui.set_text(intel_node, "") end
+	if engage_btn then gui.set_enabled(engage_btn, false) end
+	if back_btn then gui.set_enabled(back_btn, false) end
+
+	self.intel = intel_text.new({
+		pages = self.data.intel_lines,
+		text_node = intel_node,
+		next_btn = engage_btn,
+		next_label = engage_label,
+		back_btn = back_btn,
+		sound_url = "#teletype",
+		char_delay = 0.045,
+		next_text = "NEXT",
+		final_text = "DIVE / ENGAGE",
+	})
+
+	local contact = self.data.contacts[1]
+	local marker = safe_get_node("contact_marker")
+	local reticle = safe_get_node("ao_reticle")
+	local contact_label = safe_get_node("contact_label")
+
+	if reticle then
+		gui.set_color(reticle, vmath.vector4(0.2, 1.0, 0.4, 0.0))
+	end
+
+	if marker and contact then
+		gui.set_enabled(marker, false)
+	end
+
+	self.cam_center = vmath.vector3(0, 0, 0)
+	self.cam_zoom = 1.0
+	apply_map_camera(self, true)
+
+	if contact_label and contact then
+		gui.set_text(contact_label, contact.label)
+	end
+
+	-- 1. Hold on Global Map for 2.2s, then zoom into Theater
+	timer.delay(2.2, false, function()
+		start_zoom(self, self.data.theater_pos, self.data.theater_zoom, 2.8, function()
+
+			-- 2. Reveal AO reticle and zoom into Area of Operations
+			if reticle then
+				gui.set_color(reticle, vmath.vector4(0.2, 1.0, 0.4, 0.9))
+			end
+
+			start_zoom(self, self.data.ao_pos, self.data.ao_zoom, 2.2, function()
+
+				-- 3. Ping enemy contact and type mission intel
+				if marker then
+					gui.set_enabled(marker, true)
+				end
+				sound.play("#sonar_ping")
+
+				self.intel:start(1)
+			end)
+		end)
+	end)
+end
+
+function update(self, dt)
+	fit_to_window(self)
+	update_zoom(self, dt)
+	if self.settings_ui then
+		settings_ui.update(self.settings_ui)
+	end
+end
+
+function on_input(self, action_id, action)
+	if self.settings_ui and settings_ui.on_input(self.settings_ui, action_id, action) then
+		return
+	end
+	if not self.intel then return end
+
+	if action_id == hash("pause") and action.pressed then
+		self.intel:skip_to_last()
+		return
+	end
+
+	if action_id == hash("touch") and action.pressed and self.intel.active then
+		local btn = safe_get_node("engage_btn")
+		local back_btn = safe_get_node("back_btn")
+
+		if back_btn and self.intel.page_index > 1 and gui.pick_node(back_btn, action.x, action.y) then
+			self.intel:prev_page()
+			return
+		end
+
+		if btn and gui.pick_node(btn, action.x, action.y) then
+			if self.intel:has_next() then
+				self.intel:next_page()
+				return
+			end
+
+			if not self.intel.ready_for_final then return end
+			self.intel:cancel()
+
+			local fade_duration = 1.0
+			local step = 0.05
+			local elapsed = 0.0
+			timer.delay(step, true, function(_, handle)
+				elapsed = elapsed + step
+				local gain = math.max(0.0, 1.0 - (elapsed / fade_duration))
+				sound.set_gain("#briefing1_music", gain)
+				if elapsed >= fade_duration then
+					timer.cancel(handle)
+					sound.stop("#briefing1_music")
+					msg.post("#main_proxy", "load")
+				end
+			end)
+		end
+	end
+end
+
+function on_message(self, message_id, message, sender)
+	if message_id == hash("proxy_loaded") then
+		msg.post(sender, "init")
+		msg.post(sender, "enable")
+		msg.post("main:/ui#gui", "enable")
+		msg.post("#briefing", "disable")
+	end
+end

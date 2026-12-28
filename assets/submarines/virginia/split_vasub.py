@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+"""Split assets/submarines/virginia/vasub23.glb into Defold per-part GLBs and print tube muzzles."""
+import struct, json, os
+
+DIR = os.path.dirname(os.path.abspath(__file__))
+SRC = os.path.join(DIR, "vasub23.glb")
+
+with open(SRC, "rb") as f:
+    magic, ver, length = struct.unpack("<III", f.read(12))
+    jlen, jtype = struct.unpack("<II", f.read(8))
+    g = json.loads(f.read(jlen))
+    blen, btype = struct.unpack("<II", f.read(8))
+    bin_data = f.read(blen)
+
+def q_to_mat(q):
+    x, y, z, w = q
+    return [
+        [1-2*(y*y+z*z), 2*(x*y-z*w), 2*(x*z+y*w), 0],
+        [2*(x*y+z*w), 1-2*(x*x+z*z), 2*(y*z-x*w), 0],
+        [2*(x*z-y*w), 2*(y*z+x*w), 1-2*(x*x+y*y), 0],
+        [0, 0, 0, 1]
+    ]
+def mat_mul(a, b):
+    return [[sum(a[i][k]*b[k][j] for k in range(4)) for j in range(4)] for i in range(4)]
+def node_mat(n):
+    t, r, s = n.get("translation", [0,0,0]), n.get("rotation", [0,0,0,1]), n.get("scale", [1,1,1])
+    T = [[1,0,0,t[0]],[0,1,0,t[1]],[0,0,1,t[2]],[0,0,0,1]]
+    S = [[s[0],0,0,0],[0,s[1],0,0],[0,0,s[2],0],[0,0,0,1]]
+    return mat_mul(T, mat_mul(q_to_mat(r), S))
+
+parents, by_name = {}, {}
+for i, n in enumerate(g["nodes"]):
+    by_name[n["name"]] = i
+    for c in n.get("children", []):
+        parents[c] = i
+
+def world_mat(i):
+    m = node_mat(g["nodes"][i])
+    p = parents.get(i)
+    while p is not None:
+        m = mat_mul(node_mat(g["nodes"][p]), m)
+        p = parents.get(p)
+    return m
+def apply_pt(m, v):
+    x, y, z = v
+    return (m[0][0]*x+m[0][1]*y+m[0][2]*z+m[0][3], m[1][0]*x+m[1][1]*y+m[1][2]*z+m[1][3], m[2][0]*x+m[2][1]*y+m[2][2]*z+m[2][3])
+def apply_vec(m, v):
+    x, y, z = v
+    nx, ny, nz = m[0][0]*x+m[0][1]*y+m[0][2]*z, m[1][0]*x+m[1][1]*y+m[1][2]*z, m[2][0]*x+m[2][1]*y+m[2][2]*z
+    l = (nx*nx + ny*ny + nz*nz) ** 0.5
+    return (nx/l, ny/l, nz/l) if l > 1e-8 else (0.0, 1.0, 0.0)
+def read_accessor(idx):
+    acc = g["accessors"][idx]
+    bv = g["bufferViews"][acc["bufferView"]]
+    off = bv.get("byteOffset", 0) + acc.get("byteOffset", 0)
+    ncomp = {"SCALAR":1, "VEC2":2, "VEC3":3, "VEC4":4}[acc["type"]]
+    fmt = {5120:"b", 5121:"B", 5122:"h", 5123:"H", 5125:"I", 5126:"f"}[acc["componentType"]]
+    stride = bv.get("byteStride", struct.calcsize(fmt) * ncomp)
+    return [struct.unpack_from("<" + fmt*ncomp, bin_data, off + k*stride) for k in range(acc["count"])]
+
+def write_glb(fname, node_names, offset=(0.0, 0.0, 0.0)):
+    buf, bvs, accs, meshes, nodes = bytearray(), [], [], [], []
+    def add_bv(data, target=None):
+        while len(buf) % 4 != 0:
+            buf.append(0)
+        off = len(buf)
+        buf.extend(data)
+        bv = {"buffer": 0, "byteOffset": off, "byteLength": len(data)}
+        if target:
+            bv["target"] = target
+        bvs.append(bv)
+        return len(bvs) - 1
+    for name in node_names:
+        if name not in by_name:
+            continue
+        ni = by_name[name]
+        n = g["nodes"][ni]
+        if n.get("mesh") is None:
+            continue
+        wm = world_mat(ni)
+        prims = []
+        for prim in g["meshes"][n["mesh"]]["primitives"]:
+            attrs = {}
+            pos = [(p[0]-offset[0], p[1]-offset[1], p[2]-offset[2])
+                   for p in (apply_pt(wm, v) for v in read_accessor(prim["attributes"]["POSITION"]))]
+            bv_i = add_bv(b"".join(struct.pack("<fff", *p) for p in pos), 34962)
+            accs.append({"bufferView": bv_i, "componentType": 5126, "count": len(pos), "type": "VEC3",
+                         "min": [min(p[k] for p in pos) for k in range(3)],
+                         "max": [max(p[k] for p in pos) for k in range(3)]})
+            attrs["POSITION"] = len(accs) - 1
+            if "NORMAL" in prim["attributes"]:
+                nrm = [apply_vec(wm, v) for v in read_accessor(prim["attributes"]["NORMAL"])]
+                bv_i = add_bv(b"".join(struct.pack("<fff", *v) for v in nrm), 34962)
+                accs.append({"bufferView": bv_i, "componentType": 5126, "count": len(nrm), "type": "VEC3"})
+                attrs["NORMAL"] = len(accs) - 1
+            if "TEXCOORD_0" in prim["attributes"]:
+                uv = read_accessor(prim["attributes"]["TEXCOORD_0"])
+                bv_i = add_bv(b"".join(struct.pack("<ff", v[0], v[1]) for v in uv), 34962)
+                accs.append({"bufferView": bv_i, "componentType": 5126, "count": len(uv), "type": "VEC2"})
+                attrs["TEXCOORD_0"] = len(accs) - 1
+            p_out = {"attributes": attrs}
+            if "indices" in prim:
+                ind = read_accessor(prim["indices"])
+                bv_i = add_bv(b"".join(struct.pack("<I", v[0]) for v in ind), 34963)
+                accs.append({"bufferView": bv_i, "componentType": 5125, "count": len(ind), "type": "SCALAR"})
+                p_out["indices"] = len(accs) - 1
+            prims.append(p_out)
+        meshes.append({"name": name, "primitives": prims})
+        nodes.append({"name": name, "mesh": len(meshes) - 1})
+    gltf = {
+        "asset": {"version": "2.0", "generator": "split_vasub.py"},
+        "scene": 0, "scenes": [{"nodes": list(range(len(nodes)))}],
+        "nodes": nodes, "meshes": meshes, "accessors": accs, "bufferViews": bvs,
+        "buffers": [{"byteLength": len(buf)}],
+    }
+    jb = json.dumps(gltf, separators=(",", ":")).encode("utf-8")
+    while len(jb) % 4 != 0:
+        jb += b" "
+    while len(buf) % 4 != 0:
+        buf.append(0)
+    total = 12 + 8 + len(jb) + 8 + len(buf)
+    out_path = os.path.join(DIR, fname)
+    with open(out_path, "wb") as out:
+        out.write(struct.pack("<III", 0x46546C67, 2, total))
+        out.write(struct.pack("<II", len(jb), 0x4E4F534A))
+        out.write(jb)
+        out.write(struct.pack("<II", len(buf), 0x004E4942))
+        out.write(buf)
+    print(f"Wrote {fname} ({total} bytes, {len(nodes)} nodes)")
+
+parts = [
+    ("vasub_body.glb", ["hull", "sail", "shroud", "torpoedo_casing", "torpedo_casing", "decoy_tube_interior",
+                        "torpedo_tube_port_bottom", "torpedo_tube_port_top",
+                        "torpedo_tube_stbd_bottom", "torpedo_tube_stbd_top"], (0,0,0)),
+    ("vasub_bow_plane.glb", ["planes_bow"], (0.0, 0.8019962310791016, -48.42341232299805)),
+    ("vasub_stern_planes.glb", ["planes_stern"], (0.0, 0.0, 57.900150299072266)),
+    ("vasub_rudder_top.glb", ["rudder"], (0.0, 4.640170097351074, 57.380706787109375)),
+    ("vasub_rotor.glb", ["rotor", "blades"], (0.0, 0.0, 0.0)),
+    ("vasub_shutter_port_lower.glb", ["shutter_port_btm", "torpedo_shutter_port_bottom"], (0,0,0)),
+    ("vasub_shutter_port_upper.glb", ["shutter_port_top", "torpedo_shutter_port_top"], (0,0,0)),
+    ("vasub_shutter_stbd_lower.glb", ["shutter_stbd_btm", "torpoedo_shutter_stbd_bottom"], (0,0,0)),
+    ("vasub_shutter_stbd_upper.glb", ["shutter_stbd_top", "torpedo_shutter_stbd_top"], (0,0,0)),
+    ("vasub_decals.glb", ["rescue_bow", "rescue_stern", "hull_number_stbd", "hullnumber_port",
+                          "proj_stbd_mid", "proj_port_mid", "proj_stbd_bow", "proj_port_bow",
+                          "proj_stbd_stern", "proj_port_stern"], (0,0,0)),
+    ("vasub_rudder_decals.glb", ["vaclass_decals", "vaclass_decals.002"], (0.0, 4.640170097351074, 57.380706787109375)),
+]
+lid_map = [
+    ("p1", "decoy_lid"), ("p2", "decoy_lid.001"), ("p3", "decoy_lid.002"),
+    ("p4", "decoy_lid.003"), ("p5", "decoy_lid.004"), ("p6", "decoy_lid.005"), ("p7", "decoy_lid.006"),
+    ("s1", "decoy_lid.007"), ("s2", "decoy_lid.008"), ("s3", "decoy_lid.009"),
+    ("s4", "decoy_lid.010"), ("s5", "decoy_lid.011"), ("s6", "decoy_lid.012"), ("s7", "decoy_lid.013"),
+]
+for key, node_name in lid_map:
+    parts.append((f"vasub_decoy_lid_{key}.glb", [node_name], (0,0,0)))
+
+for fname, names, off in parts:
+    write_glb(fname, names, off)

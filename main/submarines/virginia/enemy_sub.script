@@ -307,7 +307,6 @@ function update(self, dt)
         local target_rudder = rudder_order * 0.45
         self.rudder_angle = self.rudder_angle + (target_rudder - self.rudder_angle) * math.min(1.0, 4.0 * dt)
         go.set_rotation(vmath.quat_rotation_y(-self.rudder_angle), "/enemy_rudder_top")
-        go.set_rotation(vmath.quat_rotation_y(-self.rudder_angle), "/enemy_rudder_bottom")
         self.yaw = self.yaw + self.rudder_angle * self.turn_rate * self.current_throttle * dt
 
         local yaw_quat = vmath.quat_rotation_y(self.yaw)
@@ -493,7 +492,7 @@ function update(self, dt)
     go.set("#model", "cam_pos", self.cp_vec)
     go.set("#model", "depth_light", self.dl_vec)
     go.set("#model", "ping_wave", self.pw_vec)
-    for _, url in ipairs({ "/enemy_rotor#model", "/enemy_bow_plane#model", "/enemy_stern_planes#model", "/enemy_rudder_top#model", "/enemy_rudder_bottom#model", "/enemy_shutter_port_upper#model", "/enemy_shutter_port_lower#model", "/enemy_shutter_stbd_upper#model", "/enemy_shutter_stbd_lower#model" }) do
+    for _, url in ipairs({ "/enemy_rotor#model", "/enemy_bow_plane#model", "/enemy_stern_planes#model", "/enemy_rudder_top#model", "/enemy_shutter_port_upper#model", "/enemy_shutter_port_lower#model", "/enemy_shutter_stbd_upper#model", "/enemy_shutter_stbd_lower#model" }) do
         go.set(url, "time", self.t_vec)
         go.set(url, "cam_pos", self.cp_vec)
         go.set(url, "depth_light", self.dl_vec)

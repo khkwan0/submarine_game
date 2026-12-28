@@ -56,14 +56,22 @@ function update(self)
     local w = render.get_window_width()
     local h = render.get_window_height()
     if w <= 0 or h <= 0 then return end
-    ensure_scene_rt(self, w, h)
+    local scale = tonumber(_G.render_scale) or 1.0
+    if scale < 0.25 then scale = 0.25 elseif scale > 1.0 then scale = 1.0 end
+    local rw = math.max(1, math.floor(w * scale + 0.5))
+    local rh = math.max(1, math.floor(h * scale + 0.5))
+    _G.render_rt_w = rw
+    _G.render_rt_h = rh
+    _G.window_w = w
+    _G.window_h = h
+    ensure_scene_rt(self, rw, rh)
 
     render.set_render_target(self.scene_rt)
     render.set_depth_mask(true)
     render.set_stencil_mask(0xff)
     render.clear({[graphics.BUFFER_TYPE_COLOR0_BIT] = self.clear_color, [graphics.BUFFER_TYPE_DEPTH_BIT] = 1, [graphics.BUFFER_TYPE_STENCIL_BIT] = 0})
 
-    render.set_viewport(0, 0, w, h)
+    render.set_viewport(0, 0, rw, rh)
     render.set_view(self.view)
     render.set_projection(self.proj)
 
@@ -167,6 +175,7 @@ function update(self)
     render.set_view(vmath.matrix4())
     render.set_projection(vmath.matrix4_orthographic(0, w, 0, h, -1, 1))
     render.disable_state(graphics.STATE_DEPTH_TEST)
+    render.disable_state(graphics.STATE_CULL_FACE)
     render.draw(self.gui_pred, self.gui_opts)
 end
 

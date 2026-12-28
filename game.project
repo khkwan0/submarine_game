@@ -1,14 +1,15 @@
 [bootstrap]
-main_collection = /main/main.collectionc
+main_collection = /main/ui/briefing.collectionc
 render = /main/core/underwater.renderc
 
 [script]
 shared_state = 1
 
 [display]
-width = 960
+width = 1138
 height = 640
 high_dpi = 1
+fullscreen = 0
 
 [android]
 input_method = HiddenInputField
@@ -18,10 +19,11 @@ gravity_y = -1000.0
 scale = 0.01
 
 [html5]
-scale_mode = stretch
+scale_mode = fit
 
 [project]
 title = subgame
+dependencies#0 = https://github.com/subsoap/defos/archive/refs/tags/v2.8.7.zip
 
 [model]
 max_count = 8192
@@ -35,4 +37,5 @@ max_component_count = 128
 
 [graphics]
 max_draw_calls = 4096
+texture_profiles = /main/ui/briefing.texture_profiles
 

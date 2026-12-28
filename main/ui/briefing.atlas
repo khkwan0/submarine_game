@@ -1,0 +1,14 @@
+images {
+  image: "/main/ui/images/diamond.png"
+}
+images {
+  image: "/main/ui/images/grid.png"
+}
+images {
+  image: "/main/ui/images/indicator.png"
+}
+images {
+  image: "/main/ui/images/worldmap.png"
+}
+margin: 8
+extrude_borders: 4

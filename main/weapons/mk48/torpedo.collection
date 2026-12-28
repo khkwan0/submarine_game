@@ -2,8 +2,8 @@ name: "torpedo"
 scale_along_z: 0
 embedded_instances {
   id: "torpedo"
-  children: "torpedo_rotor"
   children: "torpedo_cone"
+  children: "torpedo_rotor"
   data: "components {\n"
   "  id: \"model\"\n"
   "  component: \"/main/weapons/mk48/torpedo_body.model\"\n"
@@ -25,17 +25,6 @@ embedded_instances {
   "  component: \"/main/weapons/mk48/torpedo_drive.sound\"\n"
   "}\n"
   ""
-  position {
-    x: 0.0
-    y: 0.0
-    z: 0.0
-  }
-  rotation {
-    x: 0.0
-    y: 0.0
-    z: 0.0
-    w: 1.0
-  }
 }
 embedded_instances {
   id: "torpedo_rotor"
@@ -48,17 +37,6 @@ embedded_instances {
   "  component: \"/main/weapons/mk48/torpedo_rotor.script\"\n"
   "}\n"
   ""
-  position {
-    x: 0.0
-    y: 0.0
-    z: 0.0
-  }
-  rotation {
-    x: 0.0
-    y: 0.0
-    z: 0.0
-    w: 1.0
-  }
 }
 embedded_instances {
   id: "torpedo_cone"
@@ -68,14 +46,6 @@ embedded_instances {
   "}\n"
   ""
   position {
-    x: 0.0
-    y: 0.0
     z: 3.0
-  }
-  rotation {
-    x: 0.0
-    y: 0.0
-    z: 0.0
-    w: 1.0
   }
 }

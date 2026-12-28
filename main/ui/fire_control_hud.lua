@@ -14,13 +14,16 @@ local M = {}
 local PLOT_SCALES_YD = { 2000, 5000, 10000, 20000 }
 local MAP_PX = 384 -- High-DPI 384x384 anti-aliased tactical Geo-Plot texture
 
--- Initial position: near top, cleanly to the left of timer_bg (x:819..953, y:549..627)
--- and to the right of compass/target bar (x:325..635)
-local GEO_INIT_X = 727.0
-local GEO_INIT_Y = 524.0
+-- Initial position offsets from top-right (cleanly to the left of timer_bg)
+local GEO_RIGHT_MARGIN = 233.0
+local GEO_TOP_MARGIN   = 116.0
 local GEO_PANEL_W = 180.0
 local GEO_PANEL_H = 208.0
 local GEO_MAP_SZ  = 166.0
+
+local function geo_init_pos()
+    return vmath.vector3(gui.get_width() - GEO_RIGHT_MARGIN, gui.get_height() - GEO_TOP_MARGIN, 0)
+end
 
 local function clamp(v, lo, hi)
     if v < lo then return lo end
@@ -493,7 +496,7 @@ function M.init()
     gui.set_scale(state.geo_toggle_btn, vmath.vector3(0.58, 0.58, 1.0))
 
     -- Wire event notice toast
-    state.wire_toast = gui.new_text_node(vmath.vector3(480.0, 92.0, 0), "")
+    state.wire_toast = gui.new_text_node(vmath.vector3(gui.get_width() * 0.5, 92.0, 0), "")
     gui.set_font(state.wire_toast, "default")
     gui.set_scale(state.wire_toast, vmath.vector3(0.78, 0.78, 1.0))
     gui.set_color(state.wire_toast, vmath.vector4(1.0, 0.65, 0.22, 1.0))
@@ -564,7 +567,7 @@ function M.init()
     add_fc_btn("cut_wire",     96.0, -58.0, 60.0, 22.0, "CUT WIRE", vmath.vector4(0.45, 0.10, 0.10, 0.95), vmath.vector4(1.0, 0.86, 0.84, 1.0))
 
     -- 3. Top-Down Tactical Plot (Geo-Plot) panel — docked near top, left of timer, draggable!
-    state.geo_panel = gui.new_box_node(vmath.vector3(GEO_INIT_X, GEO_INIT_Y, 0), vmath.vector3(GEO_PANEL_W, GEO_PANEL_H, 0))
+    state.geo_panel = gui.new_box_node(geo_init_pos(), vmath.vector3(GEO_PANEL_W, GEO_PANEL_H, 0))
     gui.set_color(state.geo_panel, vmath.vector4(0.02, 0.07, 0.11, 0.94))
     gui.set_xanchor(state.geo_panel, gui.ANCHOR_RIGHT)
     gui.set_yanchor(state.geo_panel, gui.ANCHOR_TOP)
@@ -1108,8 +1111,8 @@ function M.on_input(state, action_id, action)
         state.drag_last_x = action.x
         state.drag_last_y = action.y
         local pos = gui.get_position(state.geo_panel)
-        pos.x = clamp(pos.x + dx, GEO_PANEL_W * 0.5 + 8.0, 960.0 - GEO_PANEL_W * 0.5 - 8.0)
-        pos.y = clamp(pos.y + dy, GEO_PANEL_H * 0.5 + 8.0, 640.0 - GEO_PANEL_H * 0.5 - 8.0)
+        pos.x = clamp(pos.x + dx, GEO_PANEL_W * 0.5 + 8.0, gui.get_width() - GEO_PANEL_W * 0.5 - 8.0)
+        pos.y = clamp(pos.y + dy, GEO_PANEL_H * 0.5 + 8.0, gui.get_height() - GEO_PANEL_H * 0.5 - 8.0)
         gui.set_position(state.geo_panel, pos)
         return true
     end
@@ -1274,7 +1277,7 @@ function M.reset(state)
     if state.wire_toast then gui.set_enabled(state.wire_toast, false) end
     if state.fc_panel then gui.set_enabled(state.fc_panel, false) end
     if state.geo_panel then
-        gui.set_position(state.geo_panel, vmath.vector3(GEO_INIT_X, GEO_INIT_Y, 0))
+        gui.set_position(state.geo_panel, geo_init_pos())
     end
 end
 

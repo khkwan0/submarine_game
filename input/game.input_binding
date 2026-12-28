@@ -19,6 +19,10 @@ key_trigger {
   action: "pause"
 }
 key_trigger {
+  input: KEY_ESC
+  action: "settings"
+}
+key_trigger {
   input: KEY_TAB
   action: "next_target"
 }

@@ -1,27 +1,76 @@
 local MAX_DECOYS = 14
 
--- 14 one-time-use launch tubes: 1..7 along port_dihedral fin, 8..14 along starboard_dihedral fin (2x scaled sub local space)
--- P1..P3 reuse P4..P6 positions and S1..S3 reuse S4..S6 positions to clear the shroud and propeller
+-- 14 one-time-use launch tubes along the upper hull flanks (2x scaled sub local space, matching vasub23.glb)
+-- 1..7: port (P1..P7), 8..14: starboard (S1..S7)
+local DECOY_Z_LOCAL = { -18.58, -17.78, -16.98, -16.18, -15.38, -14.58, -13.78 }
 local SPAWN_POINTS = {}
 local TUBE_NAMES = {}
+local LID_URLS = {}
+local LID_INWARD_DIRS = {}
 do
-    local z_center = 146.435
-    -- 1..7: port dihedral fin (-3.887, -3.887) -> (-9.177, -9.177)
-    for i = 0, 6 do
-        local eff_i = (i < 3) and (i + 3) or i
-        local t = 0.08 + (eff_i / 6.0) * 0.84
-        local xy = -3.887 + (-9.177 - (-3.887)) * t
-        table.insert(SPAWN_POINTS, vmath.vector3(xy, xy, z_center))
-        table.insert(TUBE_NAMES, string.format("ADC MK4 DECOY P%d", i + 1))
+    -- 1..7: port (-2.42, 2.47, z) * 2.0
+    for i = 1, 7 do
+        table.insert(SPAWN_POINTS, vmath.vector3(-4.84, 4.94, DECOY_Z_LOCAL[i] * 2.0))
+        table.insert(TUBE_NAMES, string.format("ADC MK4 DECOY P%d", i))
+        table.insert(LID_URLS, string.format("/decoy_lid_p%d", i))
+        table.insert(LID_INWARD_DIRS, vmath.vector3(0.25, -0.25, 0.0))
     end
-    -- 8..14: starboard dihedral fin (+3.887, -3.887) -> (+9.177, -9.177)
-    for i = 0, 6 do
-        local eff_i = (i < 3) and (i + 3) or i
-        local t = 0.08 + (eff_i / 6.0) * 0.84
-        local x = 3.887 + (9.177 - 3.887) * t
-        local y = -3.887 + (-9.177 - (-3.887)) * t
-        table.insert(SPAWN_POINTS, vmath.vector3(x, y, z_center))
-        table.insert(TUBE_NAMES, string.format("ADC MK4 DECOY S%d", i + 1))
+    -- 8..14: starboard (+2.42, 2.47, z) * 2.0
+    for i = 1, 7 do
+        table.insert(SPAWN_POINTS, vmath.vector3(4.84, 4.94, DECOY_Z_LOCAL[i] * 2.0))
+        table.insert(TUBE_NAMES, string.format("ADC MK4 DECOY S%d", i))
+        table.insert(LID_URLS, string.format("/decoy_lid_s%d", i))
+        table.insert(LID_INWARD_DIRS, vmath.vector3(-0.25, -0.25, 0.0))
+    end
+end
+
+local function reset_lids()
+    for i = 1, MAX_DECOYS do
+        local url = LID_URLS[i]
+        go.cancel_animations(url, "position")
+        go.set_position(vmath.vector3(0, 0, 0), url)
+        msg.post(url .. "#model", "enable")
+    end
+end
+
+local function spawn_decoy(slot)
+    local sub_pos = go.get_world_position("/submarine")
+    local sub_rot = go.get_world_rotation("/submarine")
+    local local_offset = SPAWN_POINTS[slot]
+    local spawn_pos = sub_pos + vmath.rotate(sub_rot, local_offset)
+
+    -- Orient decoy outward, upward, and forward at 45 degrees
+    local is_port = (slot <= 7)
+    local eject_yaw = is_port and math.rad(45.0) or math.rad(-45.0)
+    local eject_pitch = math.rad(45.0)
+    local launch_rot = sub_rot * vmath.quat_rotation_y(eject_yaw) * vmath.quat_rotation_x(eject_pitch)
+
+    local ids = collectionfactory.create("#factory", spawn_pos, launch_rot)
+    if ids then
+        local decoy_id = ids[hash("/decoy")]
+        if not decoy_id then
+            for _, id in pairs(ids) do
+                decoy_id = id
+                break
+            end
+        end
+        -- Parent briefly to the submarine so it rides along with the sub before shooting out
+        go.set_parent(decoy_id, "/submarine", true)
+        timer.delay(0.05, false, function()
+            pcall(go.set_parent, decoy_id, nil, true)
+            pcall(msg.post, decoy_id, "shoot_decoy", { rot = launch_rot })
+        end)
+        local entry = {
+            id = decoy_id,
+            name = TUBE_NAMES[slot],
+            owner = "sub",
+            remaining_sec = 180.0,
+        }
+        table.insert(_G.active_decoys, entry)
+        _G.active_decoy = decoy_id
+        _G.decoy_positions = _G.decoy_positions or {}
+        _G.decoy_positions[decoy_id] = spawn_pos
+        msg.post("/camera", "focus_decoy", { decoy_id = decoy_id })
     end
 end
 
@@ -39,6 +88,7 @@ function on_message(self, message_id, message, sender)
         _G.decoys_remaining = MAX_DECOYS
         _G.active_decoys = {}
         _G.active_decoy = nil
+        reset_lids()
         return
     end
     if message_id == hash("launch_decoy") then
@@ -57,31 +107,19 @@ function on_message(self, message_id, message, sender)
         self.launched_count = self.launched_count + 1
         _G.decoys_remaining = MAX_DECOYS - self.launched_count
 
-        local sub_pos = go.get_world_position("/submarine")
-        local sub_rot = go.get_world_rotation("/submarine")
-        local local_offset = SPAWN_POINTS[slot]
-        local spawn_pos = sub_pos + vmath.rotate(sub_rot, local_offset)
-
-        local ids = collectionfactory.create("#factory", spawn_pos, sub_rot)
-        if ids then
-            local decoy_id = ids[hash("/decoy")]
-            if not decoy_id then
-                for _, id in pairs(ids) do
-                    decoy_id = id
-                    break
-                end
-            end
-            local entry = {
-                id = decoy_id,
-                name = TUBE_NAMES[slot],
-                owner = "sub",
-                remaining_sec = 180.0,
-            }
-            table.insert(_G.active_decoys, entry)
-            _G.active_decoy = decoy_id
-            _G.decoy_positions = _G.decoy_positions or {}
-            _G.decoy_positions[decoy_id] = spawn_pos
-            msg.post("/camera", "focus_decoy", { decoy_id = decoy_id })
-        end
+        local lid_url = LID_URLS[slot]
+        local inward_pos = LID_INWARD_DIRS[slot]
+        go.cancel_animations(lid_url, "position")
+        -- 1. Slide lid inward into the hull, then hide it
+        go.animate(lid_url, "position", go.PLAYBACK_ONCE_FORWARD, inward_pos, go.EASING_OUTCUBIC, 0.25, 0.0, function()
+            msg.post(lid_url .. "#model", "disable")
+            -- 2. Spawn & eject the decoy from the tube
+            spawn_decoy(slot)
+            -- 3. Close the lid after a longer ejection delay
+            timer.delay(2.2, false, function()
+                msg.post(lid_url .. "#model", "enable")
+                go.animate(lid_url, "position", go.PLAYBACK_ONCE_FORWARD, vmath.vector3(0, 0, 0), go.EASING_INOUTCUBIC, 0.3)
+            end)
+        end)
     end
 end

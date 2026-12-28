@@ -1,0 +1,237 @@
+script: "/main/ui/briefing.gui_script"
+fonts {
+  name: "default"
+  font: "/builtins/fonts/default.font"
+}
+textures {
+  name: "briefing"
+  texture: "/main/ui/briefing.atlas"
+}
+nodes {
+  position {
+    x: 569.0
+    y: 320.0
+  }
+  type: TYPE_BOX
+  id: "screen_center"
+  inherit_alpha: true
+}
+nodes {
+  size {
+    x: 1920.0
+    y: 1080.0
+  }
+  color {
+    x: 0.015686275
+    y: 0.050980393
+    z: 0.07058824
+  }
+  type: TYPE_BOX
+  id: "bg_backdrop"
+  parent: "screen_center"
+  inherit_alpha: true
+  size_mode: SIZE_MODE_AUTO
+}
+nodes {
+  type: TYPE_BOX
+  id: "map_rig"
+  parent: "screen_center"
+  inherit_alpha: true
+}
+nodes {
+  color {
+    x: 0.08235294
+    y: 0.25882354
+    z: 0.32941177
+  }
+  type: TYPE_BOX
+  texture: "briefing/worldmap"
+  id: "world_map"
+  parent: "map_rig"
+  inherit_alpha: true
+  size_mode: SIZE_MODE_AUTO
+}
+nodes {
+  size {
+    x: 128.0
+    y: 128.0
+  }
+  color {
+    x: 0.2
+    z: 0.4
+  }
+  type: TYPE_BOX
+  texture: "briefing/indicator"
+  id: "ao_reticle"
+  parent: "screen_center"
+  inherit_alpha: true
+  alpha: 0.0
+}
+nodes {
+  size {
+    x: 48.0
+    y: 48.0
+  }
+  color {
+    y: 0.2
+    z: 0.2
+  }
+  type: TYPE_BOX
+  texture: "briefing/diamond"
+  id: "contact_marker"
+  parent: "screen_center"
+  inherit_alpha: true
+  enabled: false
+}
+nodes {
+  position {
+    x: 36.0
+  }
+  size {
+    x: 200.0
+    y: 100.0
+  }
+  type: TYPE_TEXT
+  text: "CONTACT SIERRA-1"
+  font: "default"
+  id: "contact_label"
+  pivot: PIVOT_W
+  parent: "contact_marker"
+  inherit_alpha: true
+}
+nodes {
+  size {
+    x: 2048.0
+    y: 1024.0
+  }
+  type: TYPE_BOX
+  texture: "briefing/grid"
+  id: "grid_overlay"
+  parent: "screen_center"
+  inherit_alpha: true
+  alpha: 0.2
+}
+nodes {
+  type: TYPE_BOX
+  id: "hud_frame"
+  parent: "screen_center"
+  inherit_alpha: true
+}
+nodes {
+  position {
+    y: 259.0
+  }
+  size {
+    x: 200.0
+    y: 100.0
+  }
+  type: TYPE_TEXT
+  text: "TOP SECRET // SUBLANT"
+  font: "default"
+  id: "classification_banner"
+  parent: "hud_frame"
+  inherit_alpha: true
+}
+nodes {
+  position {
+    x: 309.0
+    y: 235.0
+  }
+  size {
+    x: 200.0
+    y: 100.0
+  }
+  type: TYPE_TEXT
+  text: "OPERATION SILENT TRIDENT"
+  font: "default"
+  id: "mission_title"
+  pivot: PIVOT_W
+  parent: "hud_frame"
+  inherit_alpha: true
+}
+nodes {
+  position {
+    x: -474.0
+    y: -164.0
+  }
+  size {
+    x: 800.0
+    y: 150.0
+  }
+  type: TYPE_TEXT
+  text: "-text-"
+  font: "default"
+  id: "intel_textbox"
+  pivot: PIVOT_NW
+  line_break: true
+  parent: "hud_frame"
+  inherit_alpha: true
+}
+nodes {
+  position {
+    x: 185.0
+    y: -256.0
+  }
+  size {
+    x: 240.0
+    y: 50.0
+  }
+  color {
+    x: 0.05490196
+    y: 0.23137255
+    z: 0.2627451
+  }
+  type: TYPE_BOX
+  id: "back_btn"
+  parent: "hud_frame"
+  inherit_alpha: true
+  size_mode: SIZE_MODE_AUTO
+  enabled: false
+}
+nodes {
+  size {
+    x: 200.0
+    y: 100.0
+  }
+  type: TYPE_TEXT
+  text: "BACK"
+  font: "default"
+  id: "back_label"
+  parent: "back_btn"
+  inherit_alpha: true
+}
+nodes {
+  position {
+    x: 445.0
+    y: -256.0
+  }
+  size {
+    x: 240.0
+    y: 50.0
+  }
+  color {
+    x: 0.05490196
+    y: 0.23137255
+    z: 0.2627451
+  }
+  type: TYPE_BOX
+  id: "engage_btn"
+  parent: "hud_frame"
+  inherit_alpha: true
+  size_mode: SIZE_MODE_AUTO
+  enabled: false
+}
+nodes {
+  size {
+    x: 200.0
+    y: 100.0
+  }
+  type: TYPE_TEXT
+  text: "DIVE / ENGAGE"
+  font: "default"
+  id: "engage_label"
+  parent: "engage_btn"
+  inherit_alpha: true
+}
+material: "/main/ui/briefing_gui.material"
+adjust_reference: ADJUST_REFERENCE_PARENT

@@ -1,7 +1,7 @@
 local quality = require("main.core.quality")
 
 go.property("lifetime", 180.0)
-go.property("swim_speed", 2.5)
+go.property("swim_speed", 12.0)
 go.property("launch_delay", 1.0)
 go.property("rotate_duration", 3.0)
 go.property("bob_amp", 0.6)
@@ -9,9 +9,12 @@ go.property("bob_freq", 1.4)
 
 function init(self)
     self.age = 0.0
+    self.shot = false
+    self.shot_age = 0.0
     self.launch_rot = go.get_rotation()
-    -- Target rotation: pitch +90 deg so the decoy nose points straight up toward the surface
-    self.vertical_rot = self.launch_rot * vmath.quat_rotation_x(math.pi * 0.5)
+    self.inherit_vel = vmath.vector3(0.0, 0.0, 0.0)
+    -- Target rotation: strictly straight up in world space (nose -Z -> +Y)
+    self.vertical_rot = vmath.quat_rotation_x(math.pi * 0.5)
     self.hover_pos = nil
 
     self.t_vec = vmath.vector4(0, 0, 0, 0)
@@ -21,6 +24,23 @@ function init(self)
 
     _G.decoy_positions = _G.decoy_positions or {}
     _G.decoy_positions[go.get_id()] = go.get_world_position()
+end
+
+function on_message(self, message_id, message, sender)
+    if message_id == hash("shoot_decoy") then
+        self.shot = true
+        self.shot_age = 0.0
+        self.launch_rot = (message and message.rot) or go.get_world_rotation()
+        self.vertical_rot = vmath.quat_rotation_x(math.pi * 0.5)
+        self.hover_pos = nil
+        local ok, sub_rot = pcall(go.get_world_rotation, "/submarine")
+        local spd_fps = (_G.current_spin or _G.throttle or 0.0) * 33.756
+        if ok and sub_rot and math.abs(spd_fps) > 0.01 then
+            self.inherit_vel = vmath.rotate(sub_rot, vmath.vector3(0.0, 0.0, -1.0)) * spd_fps
+        else
+            self.inherit_vel = vmath.vector3(0.0, 0.0, 0.0)
+        end
+    end
 end
 
 local function cleanup_decoy_globals(my_id)
@@ -49,27 +69,33 @@ function update(self, dt)
         return
     end
 
-    if self.age < self.launch_delay then
-        -- Phase 1: swim clear of the port dihedral fin
+    if not self.shot then
+        -- Riding along with the submarine while parented in the tube
+    elseif self.shot_age < self.launch_delay then
+        self.shot_age = self.shot_age + dt
+        -- Phase 1: shoot clear along the angled tube axis while carrying forward momentum from the sub
         local fwd = vmath.rotate(self.launch_rot, vmath.vector3(0.0, 0.0, -1.0))
-        go.set_position(go.get_position() + fwd * (self.swim_speed * dt))
-    elseif self.age < self.launch_delay + self.rotate_duration then
-        -- Phase 2: 3-second smooth rotation to point straight up toward the surface
-        local raw_t = (self.age - self.launch_delay) / self.rotate_duration
-        -- Smoothstep ease-in-out
+        local drag = math.max(0.0, 1.0 - (self.shot_age / self.launch_delay) * 0.35)
+        go.set_position(go.get_position() + (fwd * self.swim_speed + self.inherit_vel * drag) * dt)
+    elseif self.shot_age < self.launch_delay + self.rotate_duration then
+        self.shot_age = self.shot_age + dt
+        -- Phase 2: slow down and smoothly ease into vertical
+        local raw_t = (self.shot_age - self.launch_delay) / self.rotate_duration
         local ease = raw_t * raw_t * (3.0 - 2.0 * raw_t)
         go.set_rotation(vmath.slerp(ease, self.launch_rot, self.vertical_rot))
 
         local speed = self.swim_speed * (1.0 - ease)
         local fwd = vmath.rotate(self.launch_rot, vmath.vector3(0.0, 0.0, -1.0))
-        go.set_position(go.get_position() + fwd * (speed * dt))
+        local inherit_fade = 0.65 * (1.0 - ease)
+        go.set_position(go.get_position() + (fwd * speed + self.inherit_vel * inherit_fade) * dt)
     else
+        self.shot_age = self.shot_age + dt
         -- Phase 3: vertical and bobbing gently in place
         if not self.hover_pos then
             self.hover_pos = go.get_position()
             go.set_rotation(self.vertical_rot)
         end
-        local bob_t = self.age - (self.launch_delay + self.rotate_duration)
+        local bob_t = self.shot_age - (self.launch_delay + self.rotate_duration)
         local p = vmath.vector3(self.hover_pos.x, self.hover_pos.y + math.sin(bob_t * self.bob_freq) * self.bob_amp, self.hover_pos.z)
         go.set_position(p)
     end

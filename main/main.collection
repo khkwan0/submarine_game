@@ -21,14 +21,27 @@ embedded_instances {
   children: "bow_plane"
   children: "mast"
   children: "rotor"
-  children: "rudder_bottom"
   children: "rudder_top"
+  children: "shutter_port_lower"
+  children: "shutter_port_upper"
+  children: "shutter_stbd_lower"
+  children: "shutter_stbd_upper"
   children: "stern_planes"
   children: "sub_decals"
-  children: "shutter_port_upper"
-  children: "shutter_port_lower"
-  children: "shutter_stbd_upper"
-  children: "shutter_stbd_lower"
+  children: "decoy_lid_p1"
+  children: "decoy_lid_p2"
+  children: "decoy_lid_p3"
+  children: "decoy_lid_p4"
+  children: "decoy_lid_p5"
+  children: "decoy_lid_p6"
+  children: "decoy_lid_p7"
+  children: "decoy_lid_s1"
+  children: "decoy_lid_s2"
+  children: "decoy_lid_s3"
+  children: "decoy_lid_s4"
+  children: "decoy_lid_s5"
+  children: "decoy_lid_s6"
+  children: "decoy_lid_s7"
   data: "components {\n"
   "  id: \"model\"\n"
   "  component: \"/main/submarines/virginia/submarine.model\"\n"
@@ -119,8 +132,8 @@ embedded_instances {
   "}\n"
   ""
   position {
-    y: 1.0391
-    z: -54.2658
+    y: 0.802
+    z: -48.4234
   }
 }
 embedded_instances {
@@ -131,8 +144,7 @@ embedded_instances {
   "}\n"
   ""
   position {
-    y: 1.0392
-    z: 73.4056
+    z: 57.9002
   }
 }
 embedded_instances {
@@ -144,8 +156,8 @@ embedded_instances {
   "}\n"
   ""
   position {
-    y: 5.9626
-    z: 73.1363
+    y: 4.6402
+    z: 57.3807
   }
 }
 embedded_instances {
@@ -155,18 +167,6 @@ embedded_instances {
   "  component: \"/main/submarines/virginia/rudder_decals.model\"\n"
   "}\n"
   ""
-}
-embedded_instances {
-  id: "rudder_bottom"
-  data: "components {\n"
-  "  id: \"model\"\n"
-  "  component: \"/main/submarines/virginia/rudder_bottom.model\"\n"
-  "}\n"
-  ""
-  position {
-    y: -4.6185
-    z: 73.2173
-  }
 }
 embedded_instances {
   id: "sub_decals"
@@ -371,6 +371,118 @@ embedded_instances {
   ""
 }
 embedded_instances {
+  id: "decoy_lid_p1"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/submarines/virginia/decoy_lid_p1.model\"\n"
+  "}\n"
+  ""
+}
+embedded_instances {
+  id: "decoy_lid_p2"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/submarines/virginia/decoy_lid_p2.model\"\n"
+  "}\n"
+  ""
+}
+embedded_instances {
+  id: "decoy_lid_p3"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/submarines/virginia/decoy_lid_p3.model\"\n"
+  "}\n"
+  ""
+}
+embedded_instances {
+  id: "decoy_lid_p4"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/submarines/virginia/decoy_lid_p4.model\"\n"
+  "}\n"
+  ""
+}
+embedded_instances {
+  id: "decoy_lid_p5"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/submarines/virginia/decoy_lid_p5.model\"\n"
+  "}\n"
+  ""
+}
+embedded_instances {
+  id: "decoy_lid_p6"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/submarines/virginia/decoy_lid_p6.model\"\n"
+  "}\n"
+  ""
+}
+embedded_instances {
+  id: "decoy_lid_p7"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/submarines/virginia/decoy_lid_p7.model\"\n"
+  "}\n"
+  ""
+}
+embedded_instances {
+  id: "decoy_lid_s1"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/submarines/virginia/decoy_lid_s1.model\"\n"
+  "}\n"
+  ""
+}
+embedded_instances {
+  id: "decoy_lid_s2"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/submarines/virginia/decoy_lid_s2.model\"\n"
+  "}\n"
+  ""
+}
+embedded_instances {
+  id: "decoy_lid_s3"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/submarines/virginia/decoy_lid_s3.model\"\n"
+  "}\n"
+  ""
+}
+embedded_instances {
+  id: "decoy_lid_s4"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/submarines/virginia/decoy_lid_s4.model\"\n"
+  "}\n"
+  ""
+}
+embedded_instances {
+  id: "decoy_lid_s5"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/submarines/virginia/decoy_lid_s5.model\"\n"
+  "}\n"
+  ""
+}
+embedded_instances {
+  id: "decoy_lid_s6"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/submarines/virginia/decoy_lid_s6.model\"\n"
+  "}\n"
+  ""
+}
+embedded_instances {
+  id: "decoy_lid_s7"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/submarines/virginia/decoy_lid_s7.model\"\n"
+  "}\n"
+  ""
+}
+embedded_instances {
   id: "ford"
   data: "components {\n"
   "  id: \"model\"\n"
@@ -378,19 +490,6 @@ embedded_instances {
   "}\n"
   ""
   position {
-    x: 0.0
-    y: 0.0
     z: -220.0
-  }
-  rotation {
-    x: 0.0
-    y: 0.0
-    z: 0.0
-    w: 1.0
-  }
-  scale3 {
-    x: 1.0
-    y: 1.0
-    z: 1.0
   }
 }

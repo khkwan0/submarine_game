@@ -1,0 +1,6 @@
+mesh: "/assets/submarines/virginia/vasub_decoy_lid_p1.glb"
+name: "decoy_lid_p1"
+materials {
+  name: "default"
+  material: "/main/submarines/virginia/submarine.material"
+}

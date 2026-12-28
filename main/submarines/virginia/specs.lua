@@ -120,10 +120,10 @@ local M = {
 
     -- Torpedo tubes (local Defold Y-up coords before world scale)
     tubes = {
-        { id = "port_upper", dir = -1.0, muzzle = vmath.vector3(-5.092, -0.884, -48.777), yaw_offset = math.rad( 15.0) },
-        { id = "stbd_upper", dir =  1.0, muzzle = vmath.vector3( 5.092, -0.884, -48.777), yaw_offset = math.rad(-15.0) },
-        { id = "port_lower", dir =  1.0, muzzle = vmath.vector3(-4.128, -3.020, -48.777), yaw_offset = math.rad( 15.0) },
-        { id = "stbd_lower", dir = -1.0, muzzle = vmath.vector3( 4.199, -3.020, -48.777), yaw_offset = math.rad(-15.0) },
+        { id = "port_upper", dir = -1.0, muzzle = vmath.vector3(-3.980, -1.215, -62.728), yaw_offset = math.rad( 15.0) },
+        { id = "stbd_upper", dir =  1.0, muzzle = vmath.vector3( 3.980, -1.215, -62.728), yaw_offset = math.rad(-15.0) },
+        { id = "port_lower", dir =  1.0, muzzle = vmath.vector3(-3.341, -2.575, -61.616), yaw_offset = math.rad( 15.0) },
+        { id = "stbd_lower", dir = -1.0, muzzle = vmath.vector3( 3.341, -2.575, -61.616), yaw_offset = math.rad(-15.0) },
     },
 }
 
