@@ -73,8 +73,10 @@ local function set_status(state, text, is_warn)
     gui.set_color(state.status_lbl, is_warn and COL_WARN or COL_MUTED)
 end
 
+local IS_HTML5 = sys.get_sys_info().system_name == "HTML5"
+
 local function has_defos()
-    return type(defos) == "table" and (defos.set_fullscreen ~= nil or defos.set_view_size ~= nil)
+    return (not IS_HTML5) and type(defos) == "table" and (defos.set_fullscreen ~= nil or defos.set_view_size ~= nil)
 end
 
 local function is_currently_fullscreen()

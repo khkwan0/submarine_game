@@ -226,10 +226,11 @@ end
 
 function init(self)
 	msg.post(".", "acquire_input_focus")
-	-- Start in fullscreen at the monitor's current native resolution
+	-- Start in fullscreen at the monitor's current native resolution (skip on HTML5: requires user gesture and defos.is_fullscreen uses legacy GLFW)
 	if _G.fullscreen_mode == nil then
-		_G.fullscreen_mode = true
-		if defos and defos.set_fullscreen and (not defos.is_fullscreen or not defos.is_fullscreen()) then
+		local is_html5 = sys.get_sys_info().system_name == "HTML5"
+		_G.fullscreen_mode = not is_html5
+		if not is_html5 and defos and defos.set_fullscreen and (not defos.is_fullscreen or not defos.is_fullscreen()) then
 			defos.set_fullscreen(true)
 		end
 	end
@@ -240,7 +241,11 @@ function init(self)
 	local raw = LEVEL_BRIEFINGS[level_key] or LEVEL_BRIEFINGS.level1
 	self.data = normalize_briefing(raw)
 
-	sound.play("#briefing1_music")
+	self.is_html5 = sys.get_sys_info().system_name == "HTML5"
+	self.music_unlocked = not self.is_html5
+	if not self.is_html5 then
+		sound.play("#briefing1_music")
+	end
 
 	local class_node = safe_get_node("classification_banner")
 	local title_node = safe_get_node("mission_title")
@@ -320,6 +325,11 @@ function update(self, dt)
 end
 
 function on_input(self, action_id, action)
+	if not self.music_unlocked and action and action.pressed then
+		self.music_unlocked = true
+		sound.stop("#briefing1_music")
+		sound.play("#briefing1_music")
+	end
 	if self.settings_ui and settings_ui.on_input(self.settings_ui, action_id, action) then
 		return
 	end
