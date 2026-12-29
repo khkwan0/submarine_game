@@ -485,6 +485,7 @@ function M.init()
         drag_last_x = 0.0,
         drag_last_y = 0.0,
         geo_collapsed = false,
+        pip_collapsed = false,
     }
 
     -- Wire event notice toast
@@ -578,16 +579,12 @@ function M.init()
     gui.set_parent(state.geo_title, state.geo_header_bar)
 
     state.geo_scale_btn, state.geo_scale_lbl = make_btn(
-        state.geo_header_bar, 12.0, 0.0, 56.0, 16.0, "RNG 5k", 0.44,
+        state.geo_header_bar, 34.0, 0.0, 56.0, 16.0, "RNG 5k", 0.44,
         vmath.vector4(0.07, 0.25, 0.36, 0.96), vmath.vector4(0.88, 0.96, 1.0, 1.0)
     )
     state.geo_collapse_btn, state.geo_collapse_lbl = make_btn(
-        state.geo_header_bar, 53.0, 0.0, 20.0, 16.0, "_", 0.48,
+        state.geo_header_bar, 75.0, 0.0, 20.0, 16.0, "_", 0.48,
         vmath.vector4(0.10, 0.26, 0.38, 0.96), vmath.vector4(0.88, 0.96, 1.0, 1.0)
-    )
-    state.geo_close_btn, state.geo_close_lbl = make_btn(
-        state.geo_header_bar, 75.0, 0.0, 20.0, 16.0, "X", 0.46,
-        vmath.vector4(0.36, 0.12, 0.12, 0.96), vmath.vector4(1.0, 0.85, 0.85, 1.0)
     )
 
     -- High-DPI 384x384 anti-aliased RGBA map canvas
@@ -635,6 +632,61 @@ function M.init()
         gui.set_enabled(lbl, false)
         state.geo_blip_labels[i] = lbl
     end
+
+    -- Target Picture-in-Picture (PiP) panel docked directly under the Geo-Plot
+    -- Shown automatically when within 1,500 yd (4,500 ft) of a target or base waypoint
+    local pip_w, pip_h = GEO_PANEL_W, 108.0
+    state.pip_panel = gui.new_box_node(vmath.vector3(0.0, -GEO_PANEL_H * 0.5 - pip_h * 0.5 - 6.0, 0), vmath.vector3(pip_w, pip_h, 0))
+    gui.set_color(state.pip_panel, vmath.vector4(0.02, 0.07, 0.11, 0.94))
+    gui.set_parent(state.pip_panel, state.geo_panel)
+    gui.set_enabled(state.pip_panel, false)
+
+    local pip_hdr = gui.new_box_node(vmath.vector3(0.0, pip_h * 0.5 - 9.0, 0), vmath.vector3(pip_w, 18.0, 0))
+    gui.set_color(pip_hdr, vmath.vector4(0.05, 0.18, 0.22, 0.96))
+    gui.set_parent(pip_hdr, state.pip_panel)
+
+    state.pip_title = gui.new_text_node(vmath.vector3(-10.0, 0.0, 0), "TARGET PIP [FULL SOL]")
+    gui.set_font(state.pip_title, "default")
+    gui.set_scale(state.pip_title, vmath.vector3(0.42, 0.42, 1.0))
+    gui.set_color(state.pip_title, vmath.vector4(0.50, 0.96, 1.0, 0.98))
+    gui.set_parent(state.pip_title, pip_hdr)
+
+    state.pip_toggle_btn, state.pip_toggle_lbl = make_btn(
+        pip_hdr, pip_w * 0.5 - 12.0, 0.0, 18.0, 14.0, "_", 0.44,
+        vmath.vector4(0.08, 0.28, 0.34, 0.95), vmath.vector4(0.75, 0.96, 1.0, 1.0)
+    )
+
+    state.pip_view = gui.new_box_node(vmath.vector3(0.0, -1.0, 0), vmath.vector3(GEO_MAP_SZ, 66.0, 0))
+    gui.set_color(state.pip_view, vmath.vector4(0.01, 0.05, 0.07, 0.98))
+    gui.set_parent(state.pip_view, state.pip_panel)
+
+    -- Crosshair reticle inside PiP view
+    local ch_h = gui.new_box_node(vmath.vector3(0.0, 0.0, 0), vmath.vector3(GEO_MAP_SZ - 12.0, 1.0, 0))
+    gui.set_color(ch_h, vmath.vector4(0.20, 0.55, 0.45, 0.35))
+    gui.set_parent(ch_h, state.pip_view)
+    local ch_v = gui.new_box_node(vmath.vector3(0.0, 0.0, 0), vmath.vector3(1.0, 54.0, 0))
+    gui.set_color(ch_v, vmath.vector4(0.20, 0.55, 0.45, 0.35))
+    gui.set_parent(ch_v, state.pip_view)
+
+    -- Target silhouette block (hull + sail/tower) scaled by proximity
+    state.pip_hull = gui.new_box_node(vmath.vector3(0.0, -2.0, 0), vmath.vector3(34.0, 8.0, 0))
+    gui.set_color(state.pip_hull, vmath.vector4(0.32, 0.96, 0.56, 0.92))
+    gui.set_parent(state.pip_hull, state.pip_view)
+    state.pip_sail = gui.new_box_node(vmath.vector3(-2.0, 6.0, 0), vmath.vector3(8.0, 7.0, 0))
+    gui.set_color(state.pip_sail, vmath.vector4(0.32, 0.96, 0.56, 0.92))
+    gui.set_parent(state.pip_sail, state.pip_hull)
+
+    local pip_ftr = gui.new_box_node(vmath.vector3(0.0, -pip_h * 0.5 + 8.5, 0), vmath.vector3(pip_w, 17.0, 0))
+    gui.set_color(pip_ftr, vmath.vector4(0.03, 0.10, 0.16, 0.92))
+    gui.set_parent(pip_ftr, state.pip_panel)
+    state.pip_hdr = pip_hdr
+    state.pip_ftr = pip_ftr
+
+    state.pip_lbl = gui.new_text_node(vmath.vector3(0.0, 0.0, 0), "")
+    gui.set_font(state.pip_lbl, "default")
+    gui.set_scale(state.pip_lbl, vmath.vector3(0.38, 0.38, 1.0))
+    gui.set_color(state.pip_lbl, vmath.vector4(0.62, 0.98, 0.72, 0.98))
+    gui.set_parent(state.pip_lbl, pip_ftr)
 
     return state
 end
@@ -889,6 +941,24 @@ local function render_geo_plot(state)
         end
     end
 
+    -- Base / RTB waypoint marker (e.g. HMNB Clyde)
+    local bw = _G.base_waypoint
+    if bw and bw.x ~= nil and bw.z ~= nil then
+        local cx, cy = c.size * 0.5, c.size * 0.5
+        local bx, by = world_to_plot(c, bw.x, bw.z, sub_x, sub_z, max_ft)
+        local dx, dy = bx - cx, by - cy
+        local dist_px = math.sqrt(dx * dx + dy * dy)
+        local max_r = c.size * 0.5 - 12.0
+        local mx, my = bx, by
+        if dist_px > max_r and dist_px > 0.001 then
+            mx = cx + (dx / dist_px) * max_r
+            my = cy + (dy / dist_px) * max_r
+        end
+        draw_line_aa(c, cx, cy, mx, my, 72, 245, 118, 0.36, 1.2, true)
+        draw_circle_aa(c, mx, my, 8.0, 72, 245, 118, 0.96, 1.6, false)
+        draw_dot_aa(c, mx, my, 3.2, 72, 245, 118, 1.0)
+    end
+
     pcall(gui.set_texture_data, "geo_plot_tex", MAP_PX, MAP_PX, "rgba", flush_canvas(c), false)
 end
 
@@ -1070,6 +1140,68 @@ function M.update(state, dt)
             render_geo_plot(state)
         end
     end
+
+    -- Target Picture-in-Picture (PiP) under Geo-Plot when player has a full TMA solution
+    if state.pip_panel then
+        local pip_show = false
+        if is_sub and state.geo_open then
+            local sx = _G.sub_x or 0.0
+            local sz = _G.sub_z or 0.0
+            local tma_c = _G.tma_contacts or {}
+            local focused_id = _G.focused_contact_id
+
+            local function is_full_solution(tc)
+                return tc ~= nil and (tc.stage == "solution" or (tc.confidence or 0.0) >= 0.65)
+            end
+
+            local best_id, best_tc, best_dist = nil, nil, math.huge
+            if focused_id and is_full_solution(tma_c[focused_id]) then
+                local obj = registry.get(focused_id)
+                if obj and not obj.destroyed and obj.x ~= nil and obj.z ~= nil then
+                    local dx, dz = obj.x - sx, obj.z - sz
+                    best_id, best_tc, best_dist = focused_id, tma_c[focused_id], math.sqrt(dx * dx + dz * dz)
+                end
+            end
+
+            if not best_id then
+                for id, tc in pairs(tma_c) do
+                    if id ~= "submarine" and is_full_solution(tc) then
+                        local obj = registry.get(id)
+                        if obj and not obj.destroyed and obj.x ~= nil and obj.z ~= nil then
+                            local dx, dz = obj.x - sx, obj.z - sz
+                            local d = math.sqrt(dx * dx + dz * dz)
+                            if d < best_dist then
+                                best_id, best_tc, best_dist = id, tc, d
+                            end
+                        end
+                    end
+                end
+            end
+
+            if best_id and best_tc then
+                local obj = registry.get(best_id)
+                pip_show = true
+                local best_name = string.upper(tostring(best_tc.hull_name or obj.class or obj.name or best_id))
+                local yd = math.floor(best_dist / 3.0 + 0.5)
+                local east_ft = sx - obj.x
+                local north_ft = obj.z - sz
+                local brg = math.floor((math.deg(math.atan2(east_ft, north_ft)) + 360.0) % 360.0 + 0.5) % 360
+                local own_hdg = (_G.heading_deg or 0.0) % 360.0
+                local rel = ((brg - own_hdg + 540.0) % 360.0) - 180.0
+                local ox = clamp((rel / 90.0) * 52.0, -52.0, 52.0)
+                local sc = clamp(1.0 + (1.0 - math.min(best_dist, 9000.0) / 9000.0) * 1.2, 0.75, 2.2)
+                gui.set_position(state.pip_hull, vmath.vector3(ox, -2.0, 0))
+                gui.set_scale(state.pip_hull, vmath.vector3(sc, sc, 1.0))
+                local col = vmath.vector4(0.32, 0.96, 0.56, 0.95)
+                gui.set_color(state.pip_hull, col)
+                gui.set_color(state.pip_sail, col)
+                gui.set_text(state.pip_title, "TARGET PIP [FULL SOL]")
+                gui.set_color(state.pip_lbl, col)
+                gui.set_text(state.pip_lbl, string.format("%s | %dyd | BRG %03d", best_name, yd, brg))
+            end
+        end
+        gui.set_enabled(state.pip_panel, pip_show)
+    end
 end
 
 local function send_cmd(torp_id, cmd, extra)
@@ -1114,12 +1246,31 @@ function M.on_input(state, action_id, action)
     end
 
     -- Geo-Plot interactions (buttons, drag-to-reposition, click-to-steer waypoint)
-    if state.geo_open and gui.is_enabled(state.geo_panel) then
-        if gui.pick_node(state.geo_close_btn, action.x, action.y) then
-            state.geo_open = false
-            state.dragging_geo = false
+    if state.pip_panel and gui.is_enabled(state.pip_panel) and state.pip_toggle_btn then
+        if gui.pick_node(state.pip_toggle_btn, action.x, action.y) then
+            state.pip_collapsed = not state.pip_collapsed
+            local pip_w, pip_h = GEO_PANEL_W, 108.0
+            if state.pip_collapsed then
+                gui.set_size(state.pip_panel, vmath.vector3(pip_w, 18.0, 0))
+                gui.set_position(state.pip_panel, vmath.vector3(0.0, -GEO_PANEL_H * 0.5 - 9.0 - 6.0, 0))
+                gui.set_position(state.pip_hdr, vmath.vector3(0.0, 0.0, 0))
+                gui.set_enabled(state.pip_view, false)
+                gui.set_enabled(state.pip_ftr, false)
+                gui.set_text(state.pip_toggle_lbl, "+")
+            else
+                gui.set_size(state.pip_panel, vmath.vector3(pip_w, pip_h, 0))
+                gui.set_position(state.pip_panel, vmath.vector3(0.0, -GEO_PANEL_H * 0.5 - pip_h * 0.5 - 6.0, 0))
+                gui.set_position(state.pip_hdr, vmath.vector3(0.0, pip_h * 0.5 - 9.0, 0))
+                gui.set_enabled(state.pip_view, true)
+                gui.set_enabled(state.pip_ftr, true)
+                gui.set_text(state.pip_toggle_lbl, "_")
+            end
             return true
-        elseif gui.pick_node(state.geo_collapse_btn, action.x, action.y) then
+        end
+    end
+
+    if state.geo_open and gui.is_enabled(state.geo_panel) then
+        if gui.pick_node(state.geo_collapse_btn, action.x, action.y) then
             state.geo_collapsed = not state.geo_collapsed
             local p = gui.get_position(state.geo_panel)
             if state.geo_collapsed then
@@ -1282,6 +1433,7 @@ function M.reset(state)
     state.wire_notice_ttl = 0.0
     if state.wire_toast then gui.set_enabled(state.wire_toast, false) end
     if state.fc_panel then gui.set_enabled(state.fc_panel, false) end
+    if state.pip_panel then gui.set_enabled(state.pip_panel, false) end
     if state.geo_panel then
         gui.set_position(state.geo_panel, geo_init_pos())
     end

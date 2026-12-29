@@ -289,10 +289,25 @@ local level = {
             end,
             on_trigger = function(ctx)
                 ctx.state.tut_step = 12
+                ctx.state.rtb_wait = 0.0
                 if ctx and ctx.set_objective then
                     ctx.set_objective("enter_baffles", "complete")
                 end
                 _G.level_notice = "TUTORIAL COMPLETE! Hull signature identified from inside the Yasen's rear baffles."
+            end,
+        },
+        {
+            id = "rtb_hmnb_clyde",
+            condition = function(ctx)
+                if ctx.state.tut_step ~= 12 then return false end
+                ctx.state.rtb_wait = (ctx.state.rtb_wait or 0.0) + (ctx.dt or 0.016)
+                return ctx.state.rtb_wait >= 5.0
+            end,
+            on_trigger = function(ctx)
+                ctx.state.tut_step = 13
+                _G.base_waypoint = { name = "HMNB CLYDE", x = 0.0, z = 18000.0 }
+                _G.level_notice_color = vmath.vector4(0.28, 0.96, 0.45, 1.0)
+                _G.level_notice = "ORDERS: Head back to HMNB Clyde. Follow the green base marker on your HUD & Geo-Plot."
             end,
         },
     },

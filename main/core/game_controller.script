@@ -338,17 +338,20 @@ local function step_player_passive_sonar(self, player, dt)
                     local tgt_acoustics = tspecs and tspecs.acoustics or nil
                     snr, across_layer, in_baffles = tma.step_passive_contact(temp_c, observer, obj, sonar_specs, layer_ft, is_focused, dt, towed_specs, tgt_acoustics)
 
-                    -- Check if player is behind target's rear baffles and within 1,000 yd (3,000 ft)
-                    local true_dx = (obj.x or 0.0) - observer.x
-                    local true_dy = (obj.y or -400.0) - observer.y
-                    local true_dz = (obj.z or 0.0) - observer.z
-                    local true_dist_ft = math.sqrt(true_dx * true_dx + true_dy * true_dy + true_dz * true_dz)
-                    local baffle_id_ft = (_G.level_rules and _G.level_rules.baffle_id_range_ft) or 3000.0
-                    if obj.kind == "SUB" and true_dist_ft <= baffle_id_ft then
+                    -- Check if player is behind target's rear baffles (and within baffle ID range for auto-ID)
+                    local in_target_baffles = false
+                    if obj.kind == "SUB" then
                         local target_baf_deg = tma.effective_baffle_half_angle(obj, tspecs and tspecs.sonar, tspecs and tspecs.towed_array)
                         local brg_from_target = (-math.deg(math.atan2(observer.x - (obj.x or 0.0), observer.z - (obj.z or 0.0)))) % 360.0
                         local _, behind_target_baffles = tma.baffle_factor(obj.heading_deg or 0.0, brg_from_target, target_baf_deg)
-                        if behind_target_baffles then
+                        in_target_baffles = (behind_target_baffles == true)
+
+                        local true_dx = (obj.x or 0.0) - observer.x
+                        local true_dy = (obj.y or -400.0) - observer.y
+                        local true_dz = (obj.z or 0.0) - observer.z
+                        local true_dist_ft = math.sqrt(true_dx * true_dx + true_dy * true_dy + true_dz * true_dz)
+                        local baffle_id_ft = (_G.level_rules and _G.level_rules.baffle_id_range_ft) or 3000.0
+                        if in_target_baffles and true_dist_ft <= baffle_id_ft then
                             temp_c.active = true
                             temp_c.target_confidence = 1.0
                             temp_c.confidence = 1.0
@@ -357,6 +360,7 @@ local function step_player_passive_sonar(self, player, dt)
                             tma.refresh_known_fields(temp_c, sonar_specs)
                         end
                     end
+                    temp_c.in_target_baffles = in_target_baffles
 
                     temp_c.label = format_contact_label(oid, obj, temp_c.confidence, class_reveal_t, temp_c.signature_identified, self.used_sub_names)
                 end
@@ -385,6 +389,7 @@ local function step_player_passive_sonar(self, player, dt)
                             color_kind = temp_c.color_kind,
                             across_layer = across_layer,
                             in_baffles = in_baffles,
+                            in_target_baffles = temp_c.in_target_baffles == true,
                             focused = is_focused,
                             holding_track = temp_c.holding_track,
                             transient = temp_c.last_transient,
@@ -969,6 +974,8 @@ function on_message(self, message_id, message, sender)
         _G.decoy_positions = {}
         _G.player_torpedo_ammo = 24
         _G.level_notice = nil
+        _G.level_notice_color = nil
+        _G.base_waypoint = nil
         _G.enemy_posture = nil
         local mod = self.current_level_mod or LEVEL_MAP[self.initial_level] or "main.levels.level_01"
         load_level(self, mod)

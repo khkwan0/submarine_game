@@ -1433,6 +1433,17 @@ function init(self)
     gui.set_color(self.level_notice_label, vmath.vector4(0.95, 0.92, 0.42, 1.0))
     gui.set_parent(self.level_notice_label, gui.get_node("compass_bg"))
 
+    self.base_hud_box = gui.new_box_node(vmath.vector3(0, -142.0, 0), vmath.vector3(250.0, 26.0, 0))
+    gui.set_color(self.base_hud_box, vmath.vector4(0.04, 0.22, 0.10, 0.90))
+    gui.set_parent(self.base_hud_box, gui.get_node("compass_bg"))
+    gui.set_enabled(self.base_hud_box, false)
+
+    self.base_hud_lbl = gui.new_text_node(vmath.vector3(0, 0, 0), "")
+    gui.set_font(self.base_hud_lbl, "default")
+    gui.set_scale(self.base_hud_lbl, vmath.vector3(0.68, 0.68, 1.0))
+    gui.set_color(self.base_hud_lbl, vmath.vector4(0.28, 0.96, 0.45, 1.0))
+    gui.set_parent(self.base_hud_lbl, self.base_hud_box)
+
     self.detected_warn_label = gui.new_text_node(vmath.vector3(0, -250.0, 0), "")
     gui.set_font(self.detected_warn_label, "default")
     gui.set_scale(self.detected_warn_label, vmath.vector3(1.15, 1.15, 1.0))
@@ -2879,22 +2890,23 @@ function update(self, dt)
             local legs = focused_tr.leg_count or 0
             local need_t = (snap and snap.leg_turn_deg) or 25.0
             local blade_tag = focused_tr.blade_rate_kts and string.format(" | BLADE ~%dkt", math.floor(focused_tr.blade_rate_kts + 0.5)) or ""
+            local tgt_baf_tag = focused_tr.in_target_baffles and " | IN TGT BAFFLES" or ""
             if (focused_tr.doppler_notice_ttl or 0.0) > 0.0 then
-                gui.set_text(self.passive_label, string.format("TRK %s | DOPPLER SHIFT - TGT MANEUVERED (LEG %d/3) | %s",
-                    focused_tr.label, math.min(3, legs), layer_tag))
+                gui.set_text(self.passive_label, string.format("TRK %s | DOPPLER SHIFT - TGT MANEUVERED (LEG %d/3)%s | %s",
+                    focused_tr.label, math.min(3, legs), tgt_baf_tag, layer_tag))
                 gui.set_color(self.passive_label, vmath.vector4(1.0, 0.45, 0.25, 0.98))
             elseif (focused_tr.leg_notice_ttl or 0.0) > 0.0 then
                 local lg = math.floor((focused_tr.last_leg_gain or 0.24) * 100.0 + 0.5)
-                gui.set_text(self.passive_label, string.format("TRK %s | TMA LEG %d/3 LOCKED (+%d%%) -> %d%% | %s",
-                    focused_tr.label, math.min(3, legs), lg, pct, layer_tag))
+                gui.set_text(self.passive_label, string.format("TRK %s | TMA LEG %d/3 LOCKED (+%d%%) -> %d%%%s | %s",
+                    focused_tr.label, math.min(3, legs), lg, pct, tgt_baf_tag, layer_tag))
                 gui.set_color(self.passive_label, vmath.vector4(0.32, 1.0, 0.58, 0.98))
             elseif focused_tr.in_baffles then
-                gui.set_text(self.passive_label, string.format("TRK %s | BRG %03d [%d%%] - IN BAFFLES (CLEAR ASTERN)",
-                    focused_tr.label, brg, pct))
+                gui.set_text(self.passive_label, string.format("TRK %s | BRG %03d [%d%%] - IN BAFFLES (CLEAR ASTERN)%s",
+                    focused_tr.label, brg, pct, tgt_baf_tag))
                 gui.set_color(self.passive_label, vmath.vector4(1.0, 0.55, 0.30, 0.96))
             elseif focused_tr.across_layer and (focused_tr.snr or 0.0) < 0.35 then
-                gui.set_text(self.passive_label, string.format("TRK %s | BRG %03d [%d%%] - ACROSS LAYER (%s)",
-                    focused_tr.label, brg, pct, layer_tag))
+                gui.set_text(self.passive_label, string.format("TRK %s | BRG %03d [%d%%] - ACROSS LAYER%s (%s)",
+                    focused_tr.label, brg, pct, tgt_baf_tag, layer_tag))
                 gui.set_color(self.passive_label, vmath.vector4(0.30, 0.92, 1.0, 0.96))
             elseif focused_tr.range_estimated and not focused_tr.range_known then
                 local est_yd = math.floor((focused_tr.range_ft or 0.0) / 3.0 + 0.5)
@@ -2906,15 +2918,15 @@ function update(self, dt)
                 else
                     cue = ((focused_tr.leg_turn_deg or 0.0) >= need_t) and "HOLD STEADY" or string.format("TURN %d+ FOR LEG %d", math.floor(need_t + 0.5), math.min(3, legs + 1))
                 end
-                gui.set_text(self.passive_label, string.format("TRK %s | INTERCEPT BRG %03d | %s (%d%%)%s - %s | %s",
-                    focused_tr.label, brg, rng_tag, pct, blade_tag, cue, layer_tag))
+                gui.set_text(self.passive_label, string.format("TRK %s | INTERCEPT BRG %03d | %s (%d%%)%s%s - %s | %s",
+                    focused_tr.label, brg, rng_tag, pct, blade_tag, tgt_baf_tag, cue, layer_tag))
                 gui.set_color(self.passive_label, vmath.vector4(1.0, 0.42, 0.34, 0.98))
             elseif focused_tr.stage == "solution" then
                 local yd = math.floor((focused_tr.range_ft or 0.0) / 3.0 + 0.5)
                 if focused_tr.course_known and focused_tr.speed_known and focused_tr.est_hdg_deg ~= nil and focused_tr.est_spd_kts ~= nil then
-                    gui.set_text(self.passive_label, string.format("TRK %s | SOL %d%% ~%dyd %dkt HDG %03d | %s",
+                    gui.set_text(self.passive_label, string.format("TRK %s | SOL %d%% ~%dyd %dkt HDG %03d%s | %s",
                         focused_tr.label, pct, yd, math.floor(focused_tr.est_spd_kts + 0.5),
-                        math.floor(focused_tr.est_hdg_deg + 0.5) % 360, layer_tag))
+                        math.floor(focused_tr.est_hdg_deg + 0.5) % 360, tgt_baf_tag, layer_tag))
                     gui.set_color(self.passive_label, vmath.vector4(0.36, 1.0, 0.62, 0.98))
                 else
                     local cue
@@ -2925,16 +2937,16 @@ function update(self, dt)
                     else
                         cue = "TRACKING"
                     end
-                    gui.set_text(self.passive_label, string.format("TRK %s | PING BRG %03d ~%dyd (%d%%)%s - %s | %s",
-                        focused_tr.label, brg, yd, pct, blade_tag, cue, layer_tag))
+                    gui.set_text(self.passive_label, string.format("TRK %s | PING BRG %03d ~%dyd (%d%%)%s%s - %s | %s",
+                        focused_tr.label, brg, yd, pct, blade_tag, tgt_baf_tag, cue, layer_tag))
                     gui.set_color(self.passive_label, (focused_tr.color_kind == "active")
                         and vmath.vector4(1.0, 0.42, 0.34, 0.98)
                         or  vmath.vector4(0.36, 1.0, 0.62, 0.98))
                 end
             elseif focused_tr.stage == "bubble" then
                 local cue = ((focused_tr.leg_turn_deg or 0.0) >= need_t) and "HOLD STEADY" or string.format("TURN %d+ FOR LEG 3", math.floor(need_t + 0.5))
-                gui.set_text(self.passive_label, string.format("TRK %s | BRG %03d | LEG %d/3 (%d%%)%s - %s | %s",
-                    focused_tr.label, brg, math.min(3, legs), pct, blade_tag, cue, layer_tag))
+                gui.set_text(self.passive_label, string.format("TRK %s | BRG %03d | LEG %d/3 (%d%%)%s%s - %s | %s",
+                    focused_tr.label, brg, math.min(3, legs), pct, blade_tag, tgt_baf_tag, cue, layer_tag))
                 gui.set_color(self.passive_label, vmath.vector4(1.0, 0.86, 0.34, 0.98))
             else
                 local cue
@@ -2943,8 +2955,8 @@ function update(self, dt)
                 else
                     cue = ((focused_tr.leg_turn_deg or 0.0) >= need_t) and "HOLD STEADY" or string.format("TURN %d+ FOR LEG %d", math.floor(need_t + 0.5), math.min(3, legs + 1))
                 end
-                gui.set_text(self.passive_label, string.format("TRK %s | BRG %03d ONLY [LEG %d/3]%s - %s | %s",
-                    focused_tr.label, brg, math.min(3, legs), blade_tag, cue, layer_tag))
+                gui.set_text(self.passive_label, string.format("TRK %s | BRG %03d ONLY [LEG %d/3]%s%s - %s | %s",
+                    focused_tr.label, brg, math.min(3, legs), blade_tag, tgt_baf_tag, cue, layer_tag))
                 gui.set_color(self.passive_label, vmath.vector4(0.32, 0.94, 1.0, 0.98))
             end
         elseif active_tr then
@@ -3288,6 +3300,30 @@ function update(self, dt)
         end
     else
         gui.set_text(self.level_notice_label, "")
+    end
+
+    -- Base / RTB waypoint HUD bearing indicator (orients player back to HMNB Clyde)
+    local bw = _G.base_waypoint
+    if is_sub and bw and bw.x ~= nil and bw.z ~= nil and self.base_hud_box then
+        local sx = _G.sub_x or 0.0
+        local sz = _G.sub_z or 0.0
+        local east_ft = sx - bw.x
+        local north_ft = bw.z - sz
+        local dist_yd = math.floor(math.sqrt(east_ft * east_ft + north_ft * north_ft) / 3.0 + 0.5)
+        local brg = (math.deg(math.atan2(east_ft, north_ft)) + 360.0) % 360.0
+        local own_hdg = (_G.heading_deg or 0.0) % 360.0
+        local rel = ((brg - own_hdg + 540.0) % 360.0) - 180.0
+        local arrow = "ON COURSE"
+        if rel < -6.0 then
+            arrow = string.format("<-- L %d", math.floor(math.abs(rel) + 0.5))
+        elseif rel > 6.0 then
+            arrow = string.format("R %d -->", math.floor(math.abs(rel) + 0.5))
+        end
+        gui.set_text(self.base_hud_lbl, string.format("%s | BRG %03d | %dyd | %s",
+            tostring(bw.name or "BASE"), math.floor(brg + 0.5) % 360, dist_yd, arrow))
+        gui.set_enabled(self.base_hud_box, true)
+    elseif self.base_hud_box then
+        gui.set_enabled(self.base_hud_box, false)
     end
 
     local max_enemy_trk = 0.0
