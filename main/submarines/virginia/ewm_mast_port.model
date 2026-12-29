@@ -1,0 +1,6 @@
+mesh: "/assets/submarines/virginia/vasub_ewm_mast_port.glb"
+name: "ewm_mast_port"
+materials {
+  name: "default"
+  material: "/main/submarines/virginia/submarine.material"
+}

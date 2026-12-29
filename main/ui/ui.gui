@@ -4,69 +4,185 @@ fonts {
   font: "/builtins/fonts/default.font"
 }
 nodes {
-  position {
-    x: 92.0
-    y: 44.0
-    z: 0.0
-    w: 1.0
-  }
-  scale {
-    x: 1.0
-    y: 1.0
-    z: 1.0
-    w: 1.0
-  }
-  size {
-    x: 136.0
-    y: 44.0
-    z: 0.0
-    w: 1.0
-  }
-  color {
-    x: 0.08
-    y: 0.25
-    z: 0.38
-    w: 0.9
-  }
+  position { x: 56.0 y: 136.0 z: 0.0 w: 1.0 }
+  scale { x: 1.0 y: 1.0 z: 1.0 w: 1.0 }
+  size { x: 64.0 y: 30.0 z: 0.0 w: 1.0 }
+  color { x: 0.08 y: 0.25 z: 0.38 w: 0.9 }
   type: TYPE_BOX
   blend_mode: BLEND_MODE_ALPHA
-  id: "mast_btn"
+  id: "mast_btn_radar"
   xanchor: XANCHOR_LEFT
   yanchor: YANCHOR_BOTTOM
   inherit_alpha: true
   alpha: 0.9
 }
 nodes {
-  position {
-    x: 0.0
-    y: 0.0
-    z: 0.0
-    w: 1.0
-  }
-  scale {
-    x: 1.0
-    y: 1.0
-    z: 1.0
-    w: 1.0
-  }
-  size {
-    x: 132.0
-    y: 44.0
-    z: 0.0
-    w: 1.0
-  }
-  color {
-    x: 0.85
-    y: 0.95
-    z: 1.0
-    w: 1.0
-  }
+  position { x: 0.0 y: 0.0 z: 0.0 w: 1.0 }
+  scale { x: 0.8 y: 0.8 z: 1.0 w: 1.0 }
+  size { x: 80.0 y: 34.0 z: 0.0 w: 1.0 }
+  color { x: 0.85 y: 0.95 z: 1.0 w: 1.0 }
   type: TYPE_TEXT
   blend_mode: BLEND_MODE_ALPHA
-  text: "RAISE MAST"
+  text: "RADAR"
   font: "default"
-  id: "mast_label"
-  parent: "mast_btn"
+  id: "mast_lbl_radar"
+  parent: "mast_btn_radar"
+  inherit_alpha: true
+}
+nodes {
+  position { x: 124.0 y: 136.0 z: 0.0 w: 1.0 }
+  scale { x: 1.0 y: 1.0 z: 1.0 w: 1.0 }
+  size { x: 64.0 y: 30.0 z: 0.0 w: 1.0 }
+  color { x: 0.08 y: 0.25 z: 0.38 w: 0.9 }
+  type: TYPE_BOX
+  blend_mode: BLEND_MODE_ALPHA
+  id: "mast_btn_photonics"
+  xanchor: XANCHOR_LEFT
+  yanchor: YANCHOR_BOTTOM
+  inherit_alpha: true
+  alpha: 0.9
+}
+nodes {
+  position { x: 0.0 y: 0.0 z: 0.0 w: 1.0 }
+  scale { x: 0.8 y: 0.8 z: 1.0 w: 1.0 }
+  size { x: 80.0 y: 34.0 z: 0.0 w: 1.0 }
+  color { x: 0.85 y: 0.95 z: 1.0 w: 1.0 }
+  type: TYPE_TEXT
+  blend_mode: BLEND_MODE_ALPHA
+  text: "PHOTO"
+  font: "default"
+  id: "mast_lbl_photonics"
+  parent: "mast_btn_photonics"
+  inherit_alpha: true
+}
+nodes {
+  position { x: 56.0 y: 170.0 z: 0.0 w: 1.0 }
+  scale { x: 1.0 y: 1.0 z: 1.0 w: 1.0 }
+  size { x: 64.0 y: 30.0 z: 0.0 w: 1.0 }
+  color { x: 0.08 y: 0.25 z: 0.38 w: 0.9 }
+  type: TYPE_BOX
+  blend_mode: BLEND_MODE_ALPHA
+  id: "mast_btn_radio_port"
+  xanchor: XANCHOR_LEFT
+  yanchor: YANCHOR_BOTTOM
+  inherit_alpha: true
+  alpha: 0.9
+}
+nodes {
+  position { x: 0.0 y: 0.0 z: 0.0 w: 1.0 }
+  scale { x: 0.8 y: 0.8 z: 1.0 w: 1.0 }
+  size { x: 80.0 y: 34.0 z: 0.0 w: 1.0 }
+  color { x: 0.85 y: 0.95 z: 1.0 w: 1.0 }
+  type: TYPE_TEXT
+  blend_mode: BLEND_MODE_ALPHA
+  text: "TAC P"
+  font: "default"
+  id: "mast_lbl_radio_port"
+  parent: "mast_btn_radio_port"
+  inherit_alpha: true
+}
+nodes {
+  position { x: 124.0 y: 170.0 z: 0.0 w: 1.0 }
+  scale { x: 1.0 y: 1.0 z: 1.0 w: 1.0 }
+  size { x: 64.0 y: 30.0 z: 0.0 w: 1.0 }
+  color { x: 0.08 y: 0.25 z: 0.38 w: 0.9 }
+  type: TYPE_BOX
+  blend_mode: BLEND_MODE_ALPHA
+  id: "mast_btn_radio_stbd"
+  xanchor: XANCHOR_LEFT
+  yanchor: YANCHOR_BOTTOM
+  inherit_alpha: true
+  alpha: 0.9
+}
+nodes {
+  position { x: 0.0 y: 0.0 z: 0.0 w: 1.0 }
+  scale { x: 0.8 y: 0.8 z: 1.0 w: 1.0 }
+  size { x: 80.0 y: 34.0 z: 0.0 w: 1.0 }
+  color { x: 0.85 y: 0.95 z: 1.0 w: 1.0 }
+  type: TYPE_TEXT
+  blend_mode: BLEND_MODE_ALPHA
+  text: "TAC S"
+  font: "default"
+  id: "mast_lbl_radio_stbd"
+  parent: "mast_btn_radio_stbd"
+  inherit_alpha: true
+}
+nodes {
+  position { x: 56.0 y: 204.0 z: 0.0 w: 1.0 }
+  scale { x: 1.0 y: 1.0 z: 1.0 w: 1.0 }
+  size { x: 64.0 y: 30.0 z: 0.0 w: 1.0 }
+  color { x: 0.08 y: 0.25 z: 0.38 w: 0.9 }
+  type: TYPE_BOX
+  blend_mode: BLEND_MODE_ALPHA
+  id: "mast_btn_ewm_port"
+  xanchor: XANCHOR_LEFT
+  yanchor: YANCHOR_BOTTOM
+  inherit_alpha: true
+  alpha: 0.9
+}
+nodes {
+  position { x: 0.0 y: 0.0 z: 0.0 w: 1.0 }
+  scale { x: 0.8 y: 0.8 z: 1.0 w: 1.0 }
+  size { x: 80.0 y: 34.0 z: 0.0 w: 1.0 }
+  color { x: 0.85 y: 0.95 z: 1.0 w: 1.0 }
+  type: TYPE_TEXT
+  blend_mode: BLEND_MODE_ALPHA
+  text: "EWM P"
+  font: "default"
+  id: "mast_lbl_ewm_port"
+  parent: "mast_btn_ewm_port"
+  inherit_alpha: true
+}
+nodes {
+  position { x: 124.0 y: 204.0 z: 0.0 w: 1.0 }
+  scale { x: 1.0 y: 1.0 z: 1.0 w: 1.0 }
+  size { x: 64.0 y: 30.0 z: 0.0 w: 1.0 }
+  color { x: 0.08 y: 0.25 z: 0.38 w: 0.9 }
+  type: TYPE_BOX
+  blend_mode: BLEND_MODE_ALPHA
+  id: "mast_btn_ewm_stbd"
+  xanchor: XANCHOR_LEFT
+  yanchor: YANCHOR_BOTTOM
+  inherit_alpha: true
+  alpha: 0.9
+}
+nodes {
+  position { x: 0.0 y: 0.0 z: 0.0 w: 1.0 }
+  scale { x: 0.8 y: 0.8 z: 1.0 w: 1.0 }
+  size { x: 80.0 y: 34.0 z: 0.0 w: 1.0 }
+  color { x: 0.85 y: 0.95 z: 1.0 w: 1.0 }
+  type: TYPE_TEXT
+  blend_mode: BLEND_MODE_ALPHA
+  text: "EWM S"
+  font: "default"
+  id: "mast_lbl_ewm_stbd"
+  parent: "mast_btn_ewm_stbd"
+  inherit_alpha: true
+}
+nodes {
+  position { x: 90.0 y: 238.0 z: 0.0 w: 1.0 }
+  scale { x: 1.0 y: 1.0 z: 1.0 w: 1.0 }
+  size { x: 132.0 y: 30.0 z: 0.0 w: 1.0 }
+  color { x: 0.08 y: 0.25 z: 0.38 w: 0.9 }
+  type: TYPE_BOX
+  blend_mode: BLEND_MODE_ALPHA
+  id: "mast_btn_diesel"
+  xanchor: XANCHOR_LEFT
+  yanchor: YANCHOR_BOTTOM
+  inherit_alpha: true
+  alpha: 0.9
+}
+nodes {
+  position { x: 0.0 y: 0.0 z: 0.0 w: 1.0 }
+  scale { x: 0.8 y: 0.8 z: 1.0 w: 1.0 }
+  size { x: 150.0 y: 34.0 z: 0.0 w: 1.0 }
+  color { x: 0.85 y: 0.95 z: 1.0 w: 1.0 }
+  type: TYPE_TEXT
+  blend_mode: BLEND_MODE_ALPHA
+  text: "DIESEL"
+  font: "default"
+  id: "mast_lbl_diesel"
+  parent: "mast_btn_diesel"
   inherit_alpha: true
 }
 nodes {

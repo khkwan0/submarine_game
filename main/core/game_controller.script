@@ -777,7 +777,7 @@ function on_message(self, message_id, message, sender)
             delivered = {},
         }
     elseif message_id == hash("fire_player_torpedo") then
-        if _G.level_rules and _G.level_rules.allow_player_torpedoes == false then
+        if not (message and message.is_test) and _G.level_rules and _G.level_rules.allow_player_torpedoes == false then
             return
         end
         local player = registry.get("submarine")

@@ -1,0 +1,10 @@
+mesh: "/assets/weapons/tomahawk/tomahawk_casing_port.glb"
+name: "tomahawk_casing_port"
+materials {
+  name: "default"
+  material: "/main/weapons/tomahawk/tomahawk.material"
+  textures {
+    sampler: "tex0"
+    texture: "/assets/weapons/tomahawk/tomahawk_palette.png"
+  }
+}

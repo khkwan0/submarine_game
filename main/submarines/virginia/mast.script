@@ -1,31 +1,345 @@
-go.property("tucked_y", -4.2)
-go.property("raised_y", 0.0)
-go.property("anim_duration", 1.2)
+-- Controls all Virginia-class sail mast lids and deployable/telescoping masts.
+-- Lids slide downward inside the sail and hide; masts start hidden until deployed.
 
-function init(self)
-    self.raised = false
-    -- Mast starts tucked inside the sail; disable rendering until raised
-    _G.mast_visible = false
-    msg.post("#model", "disable")
+local MAST_DEFS = {
+    radar = {
+        lid = "/radar_lid",
+        lid_drop = -0.35,
+        segments = {
+            { url = "/radar_mast", raised_y = 2.4, duration = 1.0, delay = 0.0 },
+        },
+        extra_models = { "/radar_head#model" },
+        spin_url = "/radar_head",
+        spin_period = 2.0,
+    },
+    photonics = {
+        lid = "/photonics_lid",
+        lid_drop = -0.55,
+        segments = {
+            { url = "/photonics_mast", raised_y = 4.2, duration = 1.4, delay = 0.0 },
+        },
+    },
+    radio_port = {
+        lid = "/radio_lid_port",
+        lid_drop = -0.55,
+        segments = {
+            { url = "/radio_outer_port", raised_y = 3.2, duration = 1.1, delay = 0.0 },
+            { url = "/radio_inner_port", raised_y = 6.4, duration = 1.3, delay = 0.35 },
+        },
+    },
+    radio_stbd = {
+        lid = "/radio_lid_stbd",
+        lid_drop = -0.55,
+        segments = {
+            { url = "/radio_outer_stbd", raised_y = 3.2, duration = 1.1, delay = 0.0 },
+            { url = "/radio_inner_stbd", raised_y = 6.4, duration = 1.3, delay = 0.35 },
+        },
+    },
+    ewm_stbd = {
+        lid = "/ewm_lid_stbd",
+        lid_drop = -0.55,
+        segments = {
+            { url = "/ewm_mast_stbd", raised_y = 3.6, duration = 1.2, delay = 0.0 },
+        },
+    },
+    ewm_port = {
+        lid = "/ewm_lid_port",
+        lid_drop = -0.55,
+        segments = {
+            { url = "/ewm_mast_port", raised_y = 3.6, duration = 1.2, delay = 0.0 },
+        },
+    },
+    diesel = {
+        lid = "/diesel_lid",
+        lid_drop = -0.55,
+        segments = {
+            { url = "/diesel_mast", raised_y = 3.4, duration = 1.2, delay = 0.0 },
+        },
+    },
+}
+
+local MAST_ORDER = {
+    "radar", "photonics", "radio_port", "radio_stbd", "ewm_stbd", "ewm_port", "diesel",
+}
+
+local LID_DURATION = 0.45
+local MAX_DEPTH_FT = 65.0
+local DEFAULT_MAX_SPEED_KTS = 12.0
+local AUTO_RETRACT_GRACE_SEC = 2.0
+local KTS_PER_SPIN = 33.756
+
+local MAST_LIMITS = {
+    radar      = { max_depth_ft = MAX_DEPTH_FT, max_speed_kts = 12.0 },
+    photonics  = { max_depth_ft = MAX_DEPTH_FT, max_speed_kts = 12.0 },
+    radio_port = { max_depth_ft = MAX_DEPTH_FT, max_speed_kts = 10.0 },
+    radio_stbd = { max_depth_ft = MAX_DEPTH_FT, max_speed_kts = 10.0 },
+    ewm_port   = { max_depth_ft = MAX_DEPTH_FT, max_speed_kts = 12.0 },
+    ewm_stbd   = { max_depth_ft = MAX_DEPTH_FT, max_speed_kts = 12.0 },
+    diesel     = { max_depth_ft = MAX_DEPTH_FT, max_speed_kts = 10.0 },
+}
+
+local function check_mast_limits(id)
+    local lim = MAST_LIMITS[id] or { max_depth_ft = MAX_DEPTH_FT, max_speed_kts = DEFAULT_MAX_SPEED_KTS }
+    local depth_ft = _G.depth_ft or 0.0
+    local speed_kts = math.abs(_G.current_spin or 0.0) * KTS_PER_SPIN
+    if depth_ft > lim.max_depth_ft then
+        return false, string.format("TOO DEEP (>%d FT)", lim.max_depth_ft)
+    end
+    if speed_kts > lim.max_speed_kts then
+        return false, string.format("TOO FAST (>%d KTS)", lim.max_speed_kts)
+    end
+    return true, nil
 end
 
-local function on_lowered(self)
-    if not self.raised then
-        _G.mast_visible = false
-        msg.post("#model", "disable")
+local function update_any_visible(self)
+    local any = false
+    for _, id in ipairs(MAST_ORDER) do
+        if self.masts[id] then
+            any = true
+            break
+        end
+    end
+    _G.mast_visible = any
+end
+
+local function set_lid(self, id, open)
+    local def = MAST_DEFS[id]
+    if not def then return end
+    if self.lids[id] == open then return end
+    self.lids[id] = open
+    go.cancel_animations(def.lid, "position.y")
+    local lid_model = def.lid .. "#model"
+    if open then
+        go.animate(def.lid, "position.y", go.PLAYBACK_ONCE_FORWARD, def.lid_drop, go.EASING_INOUTQUAD, LID_DURATION, 0, function()
+            if self.lids[id] then
+                msg.post(lid_model, "disable")
+            end
+        end)
+    else
+        msg.post(lid_model, "enable")
+        go.animate(def.lid, "position.y", go.PLAYBACK_ONCE_FORWARD, 0.0, go.EASING_INOUTQUAD, LID_DURATION)
+    end
+end
+
+local function set_mast(self, id, deploy, auto_close_lid)
+    local def = MAST_DEFS[id]
+    if not def then return end
+    if self.masts[id] == deploy then return end
+    self.masts[id] = deploy
+    _G.mast_state.masts[id] = deploy
+    update_any_visible(self)
+
+    if deploy then
+        local lid_delay = 0.0
+        if not self.lids[id] then
+            set_lid(self, id, true)
+            lid_delay = LID_DURATION
+        end
+        for _, seg in ipairs(def.segments) do
+            local model_url = seg.url .. "#model"
+            go.cancel_animations(seg.url, "position.y")
+            msg.post(model_url, "enable")
+            go.animate(seg.url, "position.y", go.PLAYBACK_ONCE_FORWARD, seg.raised_y, go.EASING_INOUTQUAD, seg.duration, lid_delay + seg.delay)
+        end
+        if def.extra_models then
+            for _, murl in ipairs(def.extra_models) do
+                msg.post(murl, "enable")
+            end
+        end
+        if def.spin_url then
+            local max_deploy_end = lid_delay
+            for _, seg in ipairs(def.segments) do
+                local t = lid_delay + seg.delay + seg.duration
+                if t > max_deploy_end then max_deploy_end = t end
+            end
+            go.cancel_animations(def.spin_url, "euler.y")
+            timer.delay(max_deploy_end, false, function()
+                if self.masts[id] then
+                    go.set(def.spin_url, "euler.y", 0)
+                    go.animate(def.spin_url, "euler.y", go.PLAYBACK_LOOP_FORWARD, 360, go.EASING_LINEAR, def.spin_period or 2.0)
+                end
+            end)
+        end
+    else
+        local function start_retract()
+            if self.masts[id] then return end
+            local max_end = 0.0
+            for i = #def.segments, 1, -1 do
+                local seg = def.segments[i]
+                local model_url = seg.url .. "#model"
+                local retract_delay = (#def.segments - i) * 0.2
+                local end_t = retract_delay + seg.duration
+                if end_t > max_end then max_end = end_t end
+                go.cancel_animations(seg.url, "position.y")
+                go.animate(seg.url, "position.y", go.PLAYBACK_ONCE_FORWARD, 0.0, go.EASING_INOUTQUAD, seg.duration, retract_delay, function()
+                    if not self.masts[id] then
+                        msg.post(model_url, "disable")
+                        if def.extra_models then
+                            for _, murl in ipairs(def.extra_models) do
+                                msg.post(murl, "disable")
+                            end
+                        end
+                    end
+                end)
+            end
+            if auto_close_lid then
+                timer.delay(max_end, false, function()
+                    if not self.masts[id] then
+                        set_lid(self, id, false)
+                    end
+                end)
+            end
+        end
+
+        if def.spin_url then
+            go.cancel_animations(def.spin_url, "euler.y")
+            local cur = go.get(def.spin_url, "euler.y") % 360.0
+            if cur < 0.0 then cur = cur + 360.0 end
+            local target = (cur > 180.0) and 360.0 or 0.0
+            local diff = math.abs(target - cur)
+            local align_dur = math.max(0.08, (diff / 360.0) * (def.spin_period or 2.0) * 0.5)
+            go.set(def.spin_url, "euler.y", cur)
+            go.animate(def.spin_url, "euler.y", go.PLAYBACK_ONCE_FORWARD, target, go.EASING_OUTQUAD, align_dur, 0.0, function()
+                if not self.masts[id] then
+                    go.set(def.spin_url, "euler.y", 0.0)
+                    start_retract()
+                end
+            end)
+        else
+            start_retract()
+        end
+    end
+end
+
+local function sync_global_lids(self)
+    local any_open = false
+    for _, id in ipairs(MAST_ORDER) do
+        if self.lids[id] then
+            any_open = true
+            break
+        end
+    end
+    _G.mast_state.lids_open = any_open
+end
+
+function init(self)
+    self.lids = {}
+    self.masts = {}
+    self.exceed_timer = {}
+    _G.mast_visible = false
+    _G.mast_state = {
+        lids_open = false,
+        masts = {},
+        allowed = {},
+        blocked_reason = nil,
+        blocked_timer = 0.0,
+    }
+    for _, id in ipairs(MAST_ORDER) do
+        local def = MAST_DEFS[id]
+        self.lids[id] = false
+        self.masts[id] = false
+        self.exceed_timer[id] = 0.0
+        _G.mast_state.masts[id] = false
+        _G.mast_state.allowed[id] = check_mast_limits(id)
+        go.set_position(vmath.vector3(0, 0, 0), def.lid)
+        msg.post(def.lid .. "#model", "enable")
+        for _, seg in ipairs(def.segments) do
+            go.set_position(vmath.vector3(0, 0, 0), seg.url)
+            msg.post(seg.url .. "#model", "disable")
+        end
+        if def.extra_models then
+            for _, murl in ipairs(def.extra_models) do
+                msg.post(murl, "disable")
+            end
+        end
+    end
+end
+
+function update(self, dt)
+    local ms = _G.mast_state
+    if not ms then return end
+    if ms.blocked_timer and ms.blocked_timer > 0.0 then
+        ms.blocked_timer = ms.blocked_timer - dt
+        if ms.blocked_timer <= 0.0 then
+            ms.blocked_timer = 0.0
+            ms.blocked_reason = nil
+        end
+    end
+    for _, id in ipairs(MAST_ORDER) do
+        local ok, reason = check_mast_limits(id)
+        ms.allowed[id] = ok
+        if self.masts[id] then
+            if not ok then
+                self.exceed_timer[id] = (self.exceed_timer[id] or 0.0) + dt
+                if self.exceed_timer[id] >= AUTO_RETRACT_GRACE_SEC then
+                    self.exceed_timer[id] = 0.0
+                    set_mast(self, id, false, true)
+                    sync_global_lids(self)
+                    ms.blocked_reason = "AUTO-RETRACT: " .. tostring(reason)
+                    ms.blocked_timer = 2.5
+                end
+            else
+                self.exceed_timer[id] = 0.0
+            end
+        else
+            self.exceed_timer[id] = 0.0
+        end
     end
 end
 
 function on_message(self, message_id, message, sender)
-    if message_id == hash("toggle_mast") then
-        self.raised = not self.raised
-        go.cancel_animations(".", "position.y")
-        if self.raised then
-            _G.mast_visible = true
-            msg.post("#model", "enable")
-            go.animate(".", "position.y", go.PLAYBACK_ONCE_FORWARD, self.raised_y, go.EASING_INOUTQUAD, self.anim_duration)
-        else
-            go.animate(".", "position.y", go.PLAYBACK_ONCE_FORWARD, self.tucked_y, go.EASING_INOUTQUAD, self.anim_duration, 0, on_lowered)
+    if message_id == hash("toggle_lids") then
+        local target_open = not _G.mast_state.lids_open
+        for _, id in ipairs(MAST_ORDER) do
+            if target_open or not self.masts[id] then
+                set_lid(self, id, target_open)
+            end
         end
+        sync_global_lids(self)
+    elseif message_id == hash("toggle_mast") then
+        local any_up = _G.mast_visible
+        local target = not any_up
+        for _, id in ipairs(MAST_ORDER) do
+            set_mast(self, id, target, not target)
+        end
+        sync_global_lids(self)
+    elseif message_id == hash("toggle_mast_id") and message and message.id then
+        local id = message.id
+        if id == "all" then
+            local target = not _G.mast_visible
+            for _, mid in ipairs(MAST_ORDER) do
+                if not target or check_mast_limits(mid) then
+                    set_mast(self, mid, target, not target)
+                end
+            end
+        elseif MAST_DEFS[id] then
+            local deploy = not self.masts[id]
+            if deploy then
+                local ok, reason = check_mast_limits(id)
+                if not ok then
+                    _G.mast_state.blocked_reason = reason
+                    _G.mast_state.blocked_timer = 2.5
+                    return
+                end
+            end
+            set_mast(self, id, deploy, not deploy)
+        end
+        sync_global_lids(self)
+    elseif message_id == hash("deploy_masts") then
+        for _, id in ipairs(MAST_ORDER) do
+            local ok, reason = check_mast_limits(id)
+            if ok then
+                set_mast(self, id, true, false)
+            else
+                _G.mast_state.blocked_reason = reason
+                _G.mast_state.blocked_timer = 2.5
+            end
+        end
+        sync_global_lids(self)
+    elseif message_id == hash("retract_masts") then
+        for _, id in ipairs(MAST_ORDER) do
+            set_mast(self, id, false, true)
+        end
+        sync_global_lids(self)
     end
 end

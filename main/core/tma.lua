@@ -20,7 +20,7 @@ local TRANSIENT_NOISE_SPIKE = {
     HATCH   = 0.50,
     BALLAST = 0.55,
     KNUCKLE = 0.65,
-    LAUNCH  = 0.85,
+    LAUNCH  = 1.25,
     SNORKEL = 1.15,
     PING    = 1.20,
 }
@@ -128,7 +128,19 @@ function M.target_acoustic_breakdown(target, target_acoustics)
     local flow_onset = a.flow_onset_kts or DEFAULT_ACOUSTICS.flow_onset_kts
     local flow_gain = a.flow_noise_gain or DEFAULT_ACOUSTICS.flow_noise_gain
     local flow_noise = math.max(0.0, spd - flow_onset) * flow_gain
-    local flow_active = (spd >= flow_onset + 1.5)
+    -- Open VLS/VPM silo lids break streamlining and create speed-scaled cavity flow noise
+    local open_silos = (target and target.open_silos) or 0
+    if open_silos == 0 and target and (target.id == "player" or target.is_player) then
+        if _G.fwd_tube_lid_open then open_silos = open_silos + 1 end
+        if _G.big_tube_mid_lid_open then open_silos = open_silos + 1 end
+        for i = 3, 6 do
+            if _G["silo_" .. tostring(i) .. "_open"] then open_silos = open_silos + 1 end
+        end
+    end
+    if open_silos > 0 and spd > 2.0 then
+        flow_noise = flow_noise + open_silos * (spd - 2.0) * 0.045
+    end
+    local flow_active = (spd >= flow_onset + 1.5) or (open_silos > 0 and spd > 4.0)
 
     local prop = a.propulsion or DEFAULT_ACOUSTICS.propulsion
     local pump_onset = a.reactor_pump_onset_kts or DEFAULT_ACOUSTICS.reactor_pump_onset_kts

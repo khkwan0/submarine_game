@@ -1,0 +1,10 @@
+mesh: "/assets/weapons/tomahawk/tomahawk_wing_stbd.glb"
+name: "tomahawk_wing_stbd"
+materials {
+  name: "default"
+  material: "/main/weapons/tomahawk/tomahawk.material"
+  textures {
+    sampler: "tex0"
+    texture: "/assets/weapons/tomahawk/tomahawk_palette.png"
+  }
+}

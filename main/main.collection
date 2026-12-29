@@ -33,7 +33,29 @@ embedded_instances {
   children: "decoy_lid_s5"
   children: "decoy_lid_s6"
   children: "decoy_lid_s7"
+  children: "diesel_lid"
+  children: "diesel_mast"
+  children: "ewm_lid_port"
+  children: "ewm_lid_stbd"
+  children: "ewm_mast_port"
+  children: "ewm_mast_stbd"
+  children: "fwd_big_tube_lid"
+  children: "big_tube_fwd_mid_lid"
+  children: "silo_3_lid"
+  children: "silo_4_lid"
+  children: "silo_5_lid"
+  children: "silo_6_lid"
   children: "mast"
+  children: "photonics_lid"
+  children: "photonics_mast"
+  children: "radar_lid"
+  children: "radar_mast"
+  children: "radio_inner_port"
+  children: "radio_inner_stbd"
+  children: "radio_lid_port"
+  children: "radio_lid_stbd"
+  children: "radio_outer_port"
+  children: "radio_outer_stbd"
   children: "rotor"
   children: "rudder_top"
   children: "shutter_port_lower"
@@ -53,6 +75,14 @@ embedded_instances {
   "components {\n"
   "  id: \"virginia\"\n"
   "  component: \"/main/submarines/virginia/virginia.script\"\n"
+  "}\n"
+  "components {\n"
+  "  id: \"silo_bubble_factory\"\n"
+  "  component: \"/main/fx/bubble.factory\"\n"
+  "}\n"
+  "components {\n"
+  "  id: \"tomahawk_factory\"\n"
+  "  component: \"/main/weapons/tomahawk/tomahawk.collectionfactory\"\n"
   "}\n"
   "components {\n"
   "  id: \"flyby\"\n"
@@ -112,16 +142,227 @@ embedded_instances {
 embedded_instances {
   id: "mast"
   data: "components {\n"
-  "  id: \"model\"\n"
-  "  component: \"/main/submarines/virginia/mast.model\"\n"
-  "}\n"
-  "components {\n"
   "  id: \"script\"\n"
   "  component: \"/main/submarines/virginia/mast.script\"\n"
   "}\n"
   ""
+}
+embedded_instances {
+  id: "radar_mast"
+  children: "radar_head"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/submarines/virginia/radar_mast.model\"\n"
+  "}\n"
+  ""
+}
+embedded_instances {
+  id: "radar_head"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/submarines/virginia/radar_head.model\"\n"
+  "}\n"
+  ""
   position {
-    y: -4.2
+    z: -40.9683151
+  }
+}
+embedded_instances {
+  id: "radar_lid"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/submarines/virginia/radar_lid.model\"\n"
+  "}\n"
+  ""
+}
+embedded_instances {
+  id: "photonics_mast"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/submarines/virginia/photonics_mast.model\"\n"
+  "}\n"
+  ""
+}
+embedded_instances {
+  id: "photonics_lid"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/submarines/virginia/photonics_lid.model\"\n"
+  "}\n"
+  ""
+}
+embedded_instances {
+  id: "radio_outer_port"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/submarines/virginia/radio_outer_port.model\"\n"
+  "}\n"
+  ""
+}
+embedded_instances {
+  id: "radio_inner_port"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/submarines/virginia/radio_inner_port.model\"\n"
+  "}\n"
+  ""
+}
+embedded_instances {
+  id: "radio_lid_port"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/submarines/virginia/radio_lid_port.model\"\n"
+  "}\n"
+  ""
+}
+embedded_instances {
+  id: "radio_outer_stbd"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/submarines/virginia/radio_outer_stbd.model\"\n"
+  "}\n"
+  ""
+}
+embedded_instances {
+  id: "radio_inner_stbd"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/submarines/virginia/radio_inner_stbd.model\"\n"
+  "}\n"
+  ""
+}
+embedded_instances {
+  id: "radio_lid_stbd"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/submarines/virginia/radio_lid_stbd.model\"\n"
+  "}\n"
+  ""
+}
+embedded_instances {
+  id: "ewm_mast_stbd"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/submarines/virginia/ewm_mast_stbd.model\"\n"
+  "}\n"
+  ""
+}
+embedded_instances {
+  id: "ewm_lid_stbd"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/submarines/virginia/ewm_lid_stbd.model\"\n"
+  "}\n"
+  ""
+}
+embedded_instances {
+  id: "ewm_mast_port"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/submarines/virginia/ewm_mast_port.model\"\n"
+  "}\n"
+  ""
+}
+embedded_instances {
+  id: "ewm_lid_port"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/submarines/virginia/ewm_lid_port.model\"\n"
+  "}\n"
+  ""
+}
+embedded_instances {
+  id: "diesel_mast"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/submarines/virginia/diesel_mast.model\"\n"
+  "}\n"
+  ""
+}
+embedded_instances {
+  id: "diesel_lid"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/submarines/virginia/diesel_lid.model\"\n"
+  "}\n"
+  ""
+}
+embedded_instances {
+  id: "fwd_big_tube_lid"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/submarines/virginia/fwd_big_tube_lid.model\"\n"
+  "}\n"
+  ""
+  position {
+    x: -2.4457176
+    y: 3.6394863
+    z: -57.6696
+  }
+}
+embedded_instances {
+  id: "big_tube_fwd_mid_lid"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/submarines/virginia/big_tube_fwd_mid_lid.model\"\n"
+  "}\n"
+  ""
+  position {
+    x: -2.4457173
+    y: 4.0431547
+    z: -48.3614235
+  }
+}
+embedded_instances {
+  id: "silo_3_lid"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/submarines/virginia/silo_3_lid.model\"\n"
+  "}\n"
+  ""
+  position {
+    x: -2.4457173
+    y: 4.6180503
+    z: -21.0779686
+  }
+}
+embedded_instances {
+  id: "silo_4_lid"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/submarines/virginia/silo_4_lid.model\"\n"
+  "}\n"
+  ""
+  position {
+    x: -2.4457173
+    y: 4.6180503
+    z: -21.0779686
+  }
+}
+embedded_instances {
+  id: "silo_5_lid"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/submarines/virginia/silo_5_lid.model\"\n"
+  "}\n"
+  ""
+  position {
+    x: -2.4457173
+    y: 4.6180503
+    z: -21.0779686
+  }
+}
+embedded_instances {
+  id: "silo_6_lid"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/submarines/virginia/silo_6_lid.model\"\n"
+  "}\n"
+  ""
+  position {
+    x: -2.4457173
+    y: 4.6180503
+    z: -21.0779686
   }
 }
 embedded_instances {
@@ -490,6 +731,6 @@ embedded_instances {
   "}\n"
   ""
   position {
-    z: -220.0
+    z: -3220.0
   }
 }

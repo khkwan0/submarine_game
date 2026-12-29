@@ -1,0 +1,6 @@
+mesh: "/main/fx/shockwave.glb"
+name: "shockwave"
+materials {
+  name: "default"
+  material: "/main/fx/shockwave.material"
+}

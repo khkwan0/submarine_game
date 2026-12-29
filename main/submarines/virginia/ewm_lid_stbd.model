@@ -1,0 +1,6 @@
+mesh: "/assets/submarines/virginia/vasub_ewm_lid_stbd.glb"
+name: "ewm_lid_stbd"
+materials {
+  name: "default"
+  material: "/main/submarines/virginia/submarine.material"
+}

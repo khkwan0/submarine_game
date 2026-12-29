@@ -1,0 +1,6 @@
+mesh: "/assets/submarines/virginia/vasub_big_tube_lids_002.glb"
+name: "big_tube_lids_002"
+materials {
+  name: "default"
+  material: "/main/submarines/virginia/submarine.material"
+}

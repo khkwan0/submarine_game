@@ -1,0 +1,6 @@
+mesh: "/main/fx/bubble_quad.glb"
+name: "smoke"
+materials {
+  name: "default"
+  material: "/main/fx/smoke.material"
+}

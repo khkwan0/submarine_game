@@ -1,0 +1,6 @@
+mesh: "/assets/submarines/virginia/vasub_silo_5_lid.glb"
+name: "silo_5_lid"
+materials {
+  name: "default"
+  material: "/main/submarines/virginia/submarine.material"
+}

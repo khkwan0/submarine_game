@@ -1,0 +1,519 @@
+-- BGM-109 Tomahawk VLS missile launch & flight sequence:
+-- 1. boost_vertical: shoots upward from VLS silo encased in port/stbd casing with booster
+-- 2. breach_coast:   once breaching sea surface (y >= 0), booster shuts off
+-- 3. booster_drop:   booster detaches and falls away
+-- 4. casing_split:   port and starboard casing halves break apart revealing the Tomahawk
+-- 5. rocket_ignite:  rocket/sustainer ignites, wings rotate out 75 deg, pitches to horizontal flight
+-- 6. cruise:         level horizontal flight
+
+go.property("stowed", false)
+
+local specs = require("main.weapons.tomahawk.specs")
+local world_object = require("main.core.world_object")
+
+local PART_MODELS = {
+    "fuselage#model",
+    "booster#model",
+    "casing_port#model",
+    "casing_stbd#model",
+    "wing_port#model",
+    "wing_stbd#model",
+}
+
+local GRAVITY = 32.174 -- ft/s^2
+
+local function spawn_plume_puff(self, offset_y, scale_val, dur)
+    local p = go.get_world_position(".") + vmath.vector3(
+        (math.random() - 0.5) * 1.4,
+        offset_y or -6.0,
+        (math.random() - 0.5) * 1.4
+    )
+    local bid = factory.create("#bubble_factory", p, nil, nil, scale_val or 0.9)
+    if bid then
+        local target = p + vmath.vector3(
+            (math.random() - 0.5) * 3.5,
+            -2.0 - math.random() * 2.5,
+            (math.random() - 0.5) * 3.5
+        )
+        go.animate(bid, "position", go.PLAYBACK_ONCE_FORWARD, target, go.EASING_OUTQUAD, dur or 1.1)
+        go.animate(bid, "scale", go.PLAYBACK_ONCE_FORWARD, 0.01, go.EASING_INQUAD, dur or 1.1, 0.0, function()
+            go.delete(bid)
+        end)
+    end
+end
+
+local function spawn_plume_puff_at(self, world_pos, scale_val, dur, drift_vel)
+    local p = world_pos + vmath.vector3(
+        (math.random() - 0.5) * 1.2,
+        (math.random() - 0.5) * 1.2,
+        (math.random() - 0.5) * 1.2
+    )
+    local sid = factory.create("#smoke_factory", p, nil, nil, scale_val or 2.0)
+    if sid then
+        local dv = drift_vel or vmath.vector3(
+            (math.random() - 0.5) * 4.5,
+            -1.0 + math.random() * 2.5,
+            (math.random() - 0.5) * 4.5
+        )
+        local target = p + dv
+        local s_end = (scale_val or 2.0) * 1.9
+        local d = dur or 1.8
+        local m_url = msg.url(nil, sid, "model")
+        go.animate(sid, "position", go.PLAYBACK_ONCE_FORWARD, target, go.EASING_OUTQUAD, d)
+        go.animate(m_url, "smoke_color.w", go.PLAYBACK_ONCE_FORWARD, 0.0, go.EASING_INQUAD, d)
+        go.animate(sid, "scale", go.PLAYBACK_ONCE_FORWARD, s_end, go.EASING_OUTQUAD, d, 0.0, function()
+            go.delete(sid)
+        end)
+    end
+end
+
+local function update_exhaust_distort(self, pos, rot, intensity, dt)
+    if intensity <= 0.02 then
+        if self.distort_id and self.distort_enabled then
+            msg.post(self.distort_model_url, "disable")
+            self.distort_enabled = false
+        end
+        return
+    end
+    if not self.distort_id then
+        local did = factory.create("#distort_factory", pos)
+        if not did then return end
+        self.distort_id = did
+        self.distort_model_url = msg.url(nil, did, "model")
+        self.distort_phase = 0.0
+        self.distort_enabled = true
+    elseif not self.distort_enabled then
+        msg.post(self.distort_model_url, "enable")
+        self.distort_enabled = true
+    end
+    self.distort_phase = (self.distort_phase or 0.0) + dt * 11.0
+    local aft_offset = vmath.rotate(rot, vmath.vector3(0.0, 0.0, 4.0))
+    local len = 8.0 + intensity * 14.0
+    local rad = 0.8 + intensity * 0.9
+    go.set_position(pos + aft_offset, self.distort_id)
+    go.set_rotation(rot, self.distort_id)
+    go.set_scale(vmath.vector3(rad, rad, len), self.distort_id)
+    go.set(self.distort_model_url, "distort_params", vmath.vector4(self.distort_phase, intensity * 1.15, 1.0, 0.0))
+end
+
+local function update_shockwave(self, pos, rot, speed, dt)
+    -- Emerges smoothly as the Tomahawk accelerates into high-speed flight
+    local target = math.max(0.0, math.min(1.0, (speed - 85.0) / math.max(1.0, specs.cruise_speed_fps - 85.0)))
+    local ease = 1.0 - math.exp(-3.5 * dt)
+    self.shock_intensity = (self.shock_intensity or 0.0) + (target - (self.shock_intensity or 0.0)) * ease
+    local intensity = self.shock_intensity
+    if intensity <= 0.02 then
+        if self.shock_id and self.shock_enabled then
+            msg.post(self.shock_model_url, "disable")
+            self.shock_enabled = false
+        end
+        return
+    end
+    if not self.shock_id then
+        local sid = factory.create("#shockwave_factory", pos)
+        if not sid then return end
+        self.shock_id = sid
+        self.shock_model_url = msg.url(nil, sid, "model")
+        self.shock_phase = 0.0
+        self.shock_enabled = true
+    elseif not self.shock_enabled then
+        msg.post(self.shock_model_url, "enable")
+        self.shock_enabled = true
+    end
+    self.shock_phase = (self.shock_phase or 0.0) + dt * (1.2 + intensity * 2.4)
+    -- Anchor apex directly at the Tomahawk nose cone tip (fuselage nose is local z = -3.125)
+    local sc = go.get_world_scale(".").z
+    local nose_offset = vmath.rotate(rot, vmath.vector3(0.0, 0.0, -3.125 * sc))
+    local rad = (2.8 + intensity * 2.4) * (sc / 0.55)
+    local len = (9.0 + intensity * 6.0) * (sc / 0.55)
+    go.set_position(pos + nose_offset, self.shock_id)
+    go.set_rotation(rot, self.shock_id)
+    go.set_scale(vmath.vector3(rad, rad, len), self.shock_id)
+    go.set(self.shock_model_url, "shock_params", vmath.vector4(self.shock_phase, intensity, 0.0, 0.0))
+end
+
+local function apply_live_part_uniforms(self)
+    local live = {
+        "fuselage#model",
+        "wing_port#model",
+        "wing_stbd#model",
+    }
+    if self.booster_attached then table.insert(live, "booster#model") end
+    if self.casing_port_attached then table.insert(live, "casing_port#model") end
+    if self.casing_stbd_attached then table.insert(live, "casing_stbd#model") end
+    for _, d in ipairs(self.debris or {}) do
+        if d.model_url then
+            table.insert(live, d.model_url)
+        end
+    end
+    world_object.apply_underwater_uniforms(live)
+end
+
+local function detach_debris(self, child_name, vel, ang_vel)
+    local child_id = go.get_id(child_name)
+    if not child_id then return end
+    local wp = go.get_world_position(child_id)
+    local wr = go.get_world_rotation(child_id)
+    -- go.set_parent is deferred to end of frame; keep_world_transform=true preserves world pos/rot/scale.
+    -- Do NOT call go.set_position(wp, child_id) on this frame while still parented!
+    go.set_parent(child_id, nil, true)
+    table.insert(self.debris, {
+        id = child_id,
+        model_url = msg.url(nil, child_id, "model"),
+        pos = wp,
+        rot = wr,
+        vel = vel,
+        ang_vel = ang_vel,
+        age = 0.0,
+        max_age = 8.0,
+        just_detached = true,
+    })
+end
+
+local function begin_launch(self)
+    self.phase = "boost_vertical"
+    self.phase_t = 0.0
+    self.age = 0.0
+    self.speed = 18.0
+    self.vel = vmath.vector3(0.0, self.speed, 0.0)
+    self.debris = {}
+    self.plume_timer = 0.0
+    self.wings_extended = false
+
+    -- Determine launch heading from current submarine heading (nose is -Z)
+    local sub_rot = go.get_world_rotation("/submarine")
+    local fwd = vmath.rotate(sub_rot, vmath.vector3(0.0, 0.0, -1.0))
+    self.launch_yaw = math.atan2(-fwd.x, -fwd.z)
+    self.cruise_dir = vmath.normalize(vmath.vector3(fwd.x, 0.0, fwd.z))
+
+    -- Stand vertically in the silo: +90 deg pitch tilts local -Z (nose) straight UP (+Y)
+    local q_yaw = vmath.quat_rotation_y(self.launch_yaw)
+    local q_pitch_up = vmath.quat_rotation_x(math.pi * 0.5)
+    go.set_rotation(q_yaw * q_pitch_up, ".")
+
+    self.booster_active = true
+    self.casing_port_attached = true
+    self.casing_stbd_attached = true
+    self.booster_attached = true
+
+    -- Notify camera_track to follow this Tomahawk
+    _G.active_tomahawk = {
+        id = go.get_id(),
+        pos = go.get_world_position("."),
+        phase = self.phase,
+    }
+    if _G.missile_cam_auto_switch ~= false then
+        msg.post("/camera#track", "focus_tomahawk", { id = go.get_id() })
+    end
+end
+
+function init(self)
+    self.debris = {}
+    self.plume_timer = 0.0
+    self.wings_extended = false
+    self.launch_yaw = 0.0
+    self.age = 0.0
+    self.phase_t = 0.0
+    self.speed = 0.0
+    self.vel = vmath.vector3(0.0, 0.0, 0.0)
+    self.booster_active = false
+    self.casing_port_attached = true
+    self.casing_stbd_attached = true
+    self.booster_attached = true
+
+    if self.stowed then
+        self.phase = "stowed"
+        return
+    end
+
+    begin_launch(self)
+end
+
+function on_message(self, message_id, message, sender)
+    if message_id == hash("launch") and self.phase == "stowed" then
+        self.stowed = false
+        local wp = go.get_world_position(".")
+        go.set_parent(".", nil, true)
+        go.set_position(wp, ".")
+        begin_launch(self)
+    end
+end
+
+function update(self, dt)
+    if self.phase == "stowed" then
+        local pos = go.get_world_position(".")
+        if pos.y < 1.0 then
+            world_object.apply_underwater_uniforms(PART_MODELS)
+        end
+        return
+    end
+    if _G.paused then return end
+    self.age = self.age + dt
+    self.phase_t = self.phase_t + dt
+
+    local pos = go.get_world_position(".")
+
+    if self.phase == "boost_vertical" then
+        self.speed = math.min(specs.boost_speed_fps, self.speed + specs.boost_accel_fps2 * dt)
+        self.vel.x = 0.0
+        self.vel.y = self.speed
+        self.vel.z = 0.0
+        pos = pos + self.vel * dt
+        go.set_position(pos, ".")
+
+        self.plume_timer = self.plume_timer + dt
+        if self.plume_timer >= 0.04 then
+            self.plume_timer = 0.0
+            spawn_plume_puff(self, -3.6, 0.75, 1.0)
+        end
+
+        if pos.y >= specs.breach_y then
+            self.phase = "breach_coast"
+            self.phase_t = 0.0
+            print("[TOMAHAWK] Breached surface — booster burning 0.5s before cutoff")
+            -- Surface breach splash burst & expanding ocean ripple ring
+            msg.post("/splash_fx", "splash", {
+                pos = vmath.vector3(pos.x, 0.0, pos.z),
+                size = 3.5,
+                speed = 28.0,
+                kind = "breach",
+            })
+            for i = 1, 8 do
+                spawn_plume_puff(self, -2.0, 1.6, 1.4)
+            end
+        end
+
+    elseif self.phase == "breach_coast" then
+        -- Booster stays powered for 0.5s after surface breach before cutting off and dropping away
+        self.speed = math.min(specs.boost_speed_fps, self.speed + specs.boost_accel_fps2 * dt)
+        self.vel.x = 0.0
+        self.vel.y = self.speed
+        self.vel.z = 0.0
+        pos = pos + self.vel * dt
+        go.set_position(pos, ".")
+
+        self.plume_timer = self.plume_timer + dt
+        if self.plume_timer >= 0.04 then
+            self.plume_timer = 0.0
+            spawn_plume_puff(self, -3.6, 0.75, 0.85)
+        end
+
+        if self.phase_t >= specs.booster_cutoff_delay then
+            self.phase = "booster_drop"
+            self.phase_t = 0.0
+            self.booster_active = false
+            if self.booster_attached then
+                self.booster_attached = false
+                -- Inherits upward momentum with a gentle separation impulse; gravity pulls it down
+                detach_debris(
+                    self, "booster",
+                    vmath.vector3(0.0, self.vel.y - 4.0, 0.0),
+                    vmath.vector3(0.6, 0.15, 0.3)
+                )
+                print("[TOMAHAWK] Booster cutoff & detached")
+            end
+        end
+
+    elseif self.phase == "booster_drop" then
+        self.vel.y = self.vel.y - GRAVITY * dt
+        pos = pos + self.vel * dt
+        go.set_position(pos, ".")
+
+        if self.phase_t >= specs.booster_drop_delay then
+            self.phase = "casing_split"
+            self.phase_t = 0.0
+            local right = vmath.rotate(go.get_world_rotation("."), vmath.vector3(1.0, 0.0, 0.0))
+            if self.casing_port_attached then
+                self.casing_port_attached = false
+                -- Slow, visible split inheriting upward momentum; gravity arcs it down
+                detach_debris(
+                    self, "casing_port",
+                    -right * 3.5 + vmath.vector3(0.0, self.vel.y - 2.0, 0.0),
+                    vmath.vector3(0.15, 0.1, 0.9)
+                )
+            end
+            if self.casing_stbd_attached then
+                self.casing_stbd_attached = false
+                detach_debris(
+                    self, "casing_stbd",
+                    right * 3.5 + vmath.vector3(0.0, self.vel.y - 2.0, 0.0),
+                    vmath.vector3(-0.15, -0.1, -0.9)
+                )
+            end
+            print("[TOMAHAWK] Port & starboard casings separated")
+        end
+
+    elseif self.phase == "casing_split" then
+        self.vel.y = self.vel.y - GRAVITY * dt
+        pos = pos + self.vel * dt
+        go.set_position(pos, ".")
+
+        if self.phase_t >= specs.casing_split_delay then
+            self.phase = "rocket_ignite"
+            self.phase_t = 0.0
+            self.speed = math.max(0.0, self.vel.y)
+            print("[TOMAHAWK] Sustainer rocket ignited — extending wings 75 deg")
+            -- Large ignition smoke plume burst from the engine nozzle
+            local q_cur = go.get_world_rotation(".")
+            local fwd_cur = vmath.rotate(q_cur, vmath.vector3(0.0, 0.0, -1.0))
+            local ign_pos = pos - fwd_cur * 3.4
+            -- Trigger prominent surface water ripples & foam ring at the ignition point
+            msg.post("/splash_fx", "splash", {
+                pos = vmath.vector3(pos.x, 0.0, pos.z),
+                size = 6.0,
+                speed = 32.0,
+                kind = "ripple",
+            })
+            for i = 1, 40 do
+                local spread = vmath.vector3(
+                    (math.random() - 0.5) * 14.0,
+                    (math.random() - 0.5) * 10.0,
+                    (math.random() - 0.5) * 14.0
+                )
+                local drift = -fwd_cur * (6.0 + math.random() * 18.0) + spread
+                local puff_scale = 3.5 + math.random() * 4.5
+                local puff_dur = 2.6 + math.random() * 2.0
+                spawn_plume_puff_at(self, ign_pos, puff_scale, puff_dur, drift)
+            end
+            if not self.wings_extended then
+                self.wings_extended = true
+                local wdeg = specs.wing_extend_deg or 75.0
+                local wdur = specs.wing_extend_dur or 0.55
+                go.animate("wing_port", "euler.y", go.PLAYBACK_ONCE_FORWARD, -wdeg, go.EASING_OUTCUBIC, wdur)
+                go.animate("wing_stbd", "euler.y", go.PLAYBACK_ONCE_FORWARD,  wdeg, go.EASING_OUTCUBIC, wdur)
+            end
+        end
+
+    elseif self.phase == "rocket_ignite" then
+        local total_dur = math.max(1.2, specs.pitch_over_dur)
+        local climb_hold = 0.65
+        local turn_dur = math.max(0.5, total_dur - climb_hold)
+        local t_turn = math.max(0.0, math.min(1.0, (self.phase_t - climb_hold) / turn_dur))
+        -- Quintic smootherstep for ultra-smooth start and finish of the horizontal pitch-over
+        local smooth = t_turn * t_turn * t_turn * (t_turn * (t_turn * 6.0 - 15.0) + 10.0)
+        local pitch_rad = (math.pi * 0.5) * (1.0 - smooth)
+        local q = vmath.quat_rotation_y(self.launch_yaw) * vmath.quat_rotation_x(pitch_rad)
+        go.set_rotation(q, ".")
+
+        -- Smooth thrust spool-up: starts from actual coast velocity (no jump!), dips briefly under gravity, then eases into thrust
+        local ramp_raw = math.min(1.0, self.phase_t / 1.5)
+        local thrust_ramp = ramp_raw * ramp_raw * (3.0 - 2.0 * ramp_raw)
+        local fwd_vec = vmath.rotate(q, vmath.vector3(0.0, 0.0, -1.0))
+
+        local thrust_accel = 58.0 * thrust_ramp
+        -- Blend from ballistic velocity (with gravity dip) smoothly into guided forward flight as thrust & wing lift build
+        self.vel = self.vel + fwd_vec * (thrust_accel * dt)
+        self.vel.y = self.vel.y - GRAVITY * (1.0 - thrust_ramp) * dt
+        -- Align velocity vector smoothly toward nose as wings & aerodynamics bite
+        local cur_spd = math.min(specs.cruise_speed_fps, vmath.length(self.vel))
+        local align_t = math.min(1.0, (0.6 + 3.2 * thrust_ramp) * dt)
+        local target_vel = fwd_vec * cur_spd
+        self.vel = vmath.lerp(align_t, self.vel, target_vel)
+        self.speed = vmath.length(self.vel)
+
+        pos = pos + self.vel * dt
+        go.set_position(pos, ".")
+
+        -- Initial dense smoke trail that eases out into the exhaust distortion area behind the nozzle
+        local smoke_weight = 1.0 - smooth
+        local nozzle_pos = pos - fwd_vec * 3.4
+        self.plume_timer = self.plume_timer + dt
+        local smoke_interval = 0.025 + smooth * 0.09
+        if self.plume_timer >= smoke_interval and smoke_weight > 0.08 then
+            self.plume_timer = 0.0
+            local puff_scale = 0.45 + smoke_weight * 0.95
+            local puff_dur = 0.55 + smoke_weight * 1.15
+            local drift = -fwd_vec * (4.0 + smoke_weight * 5.0) + vmath.vector3(
+                (math.random() - 0.5) * 2.4,
+                (math.random() - 0.5) * 2.0,
+                (math.random() - 0.5) * 2.4
+            )
+            spawn_plume_puff_at(self, nozzle_pos, puff_scale, puff_dur, drift)
+        end
+        update_exhaust_distort(self, pos, q, smooth, dt)
+        update_shockwave(self, pos, q, self.speed, dt)
+
+        if t_turn >= 1.0 then
+            self.phase = "cruise"
+            self.phase_t = 0.0
+            print("[TOMAHAWK] In horizontal flight")
+        end
+
+    elseif self.phase == "cruise" then
+        self.speed = math.min(specs.cruise_speed_fps, self.speed + 48.0 * dt)
+        local q = vmath.quat_rotation_y(self.launch_yaw)
+        go.set_rotation(q, ".")
+        self.vel = self.cruise_dir * self.speed
+        pos = pos + self.vel * dt
+        go.set_position(pos, ".")
+
+        -- Steady exhaust distortion area behind the nozzle + aerodynamic shockwave cone in horizontal flight
+        update_exhaust_distort(self, pos, q, 1.0, dt)
+        update_shockwave(self, pos, q, self.speed, dt)
+    end
+
+    -- Step detached booster & casing halves under gravity
+    for i = #self.debris, 1, -1 do
+        local d = self.debris[i]
+        if d.just_detached then
+            -- Wait one frame for deferred go.set_parent(..., nil, true) to complete
+            d.just_detached = false
+        else
+            d.age = d.age + dt
+            if d.age >= d.max_age then
+                go.delete(d.id)
+                table.remove(self.debris, i)
+            else
+                d.vel.y = d.vel.y - GRAVITY * dt
+                d.pos = d.pos + d.vel * dt
+                go.set_position(d.pos, d.id)
+                local dq = vmath.quat_rotation_x(d.ang_vel.x * dt)
+                    * vmath.quat_rotation_y(d.ang_vel.y * dt)
+                    * vmath.quat_rotation_z(d.ang_vel.z * dt)
+                d.rot = d.rot * dq
+                go.set_rotation(d.rot, d.id)
+            end
+        end
+    end
+
+    -- Apply shared shader uniforms (surface_y, cam_pos, lighting) on all live parts
+    apply_live_part_uniforms(self)
+
+    _G.active_tomahawk = {
+        id = go.get_id(),
+        pos = pos,
+        phase = self.phase,
+        speed_fps = self.speed,
+        speed_kts = self.speed * 0.592484,
+        heading_deg = (-math.deg(self.launch_yaw)) % 360.0,
+    }
+    msg.post("/camera#track", "sync_tomahawk_pos", { id = go.get_id(), pos = pos })
+
+    if self.age >= specs.max_lifetime_sec then
+        for _, d in ipairs(self.debris) do
+            go.delete(d.id)
+        end
+        self.debris = {}
+        if _G.active_tomahawk and _G.active_tomahawk.id == go.get_id() then
+            _G.active_tomahawk = nil
+        end
+        go.delete(".")
+    end
+end
+
+function final(self)
+    if self.distort_id then
+        pcall(go.delete, self.distort_id)
+        self.distort_id = nil
+    end
+    if self.shock_id then
+        pcall(go.delete, self.shock_id)
+        self.shock_id = nil
+    end
+    for _, d in ipairs(self.debris or {}) do
+        pcall(go.delete, d.id)
+    end
+    if _G.active_tomahawk and _G.active_tomahawk.id == go.get_id() then
+        _G.active_tomahawk = nil
+    end
+end

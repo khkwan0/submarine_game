@@ -305,8 +305,15 @@ function init(self)
     msg.post(".", "acquire_input_focus")
     local gui_w = gui.get_width()
     local gui_h = gui.get_height()
-    self.btn = gui.get_node("mast_btn")
-    self.label = gui.get_node("mast_label")
+    self.mast_indiv_btns = {
+        radar      = { btn = gui.get_node("mast_btn_radar"),      lbl = gui.get_node("mast_lbl_radar") },
+        photonics  = { btn = gui.get_node("mast_btn_photonics"),  lbl = gui.get_node("mast_lbl_photonics") },
+        radio_port = { btn = gui.get_node("mast_btn_radio_port"), lbl = gui.get_node("mast_lbl_radio_port") },
+        radio_stbd = { btn = gui.get_node("mast_btn_radio_stbd"), lbl = gui.get_node("mast_lbl_radio_stbd") },
+        ewm_port   = { btn = gui.get_node("mast_btn_ewm_port"),   lbl = gui.get_node("mast_lbl_ewm_port") },
+        ewm_stbd   = { btn = gui.get_node("mast_btn_ewm_stbd"),   lbl = gui.get_node("mast_lbl_ewm_stbd") },
+        diesel     = { btn = gui.get_node("mast_btn_diesel"),     lbl = gui.get_node("mast_lbl_diesel") },
+    }
     self.reset_cam_btn = gui.get_node("reset_cam_btn")
     self.reset_cam_label = gui.get_node("reset_cam_label")
     self.quality_btn = gui.get_node("quality_btn")
@@ -348,6 +355,106 @@ function init(self)
     gui.set_color(self.decoy_tubes_label, vmath.vector4(0.85, 0.95, 1.0, 0.9))
     gui.set_xanchor(self.decoy_tubes_label, gui.ANCHOR_NONE)
     gui.set_yanchor(self.decoy_tubes_label, gui.ANCHOR_BOTTOM)
+
+    if _G.decoy_cam_auto_switch == nil then _G.decoy_cam_auto_switch = true end
+    self.decoy_cam_btn = gui.new_box_node(vmath.vector3(gui_w * 0.5 + 100.0, 62.0, 0), vmath.vector3(72.0, 14.0, 0))
+    gui.set_color(self.decoy_cam_btn, vmath.vector4(0.10, 0.38, 0.18, 0.95))
+    gui.set_xanchor(self.decoy_cam_btn, gui.ANCHOR_NONE)
+    gui.set_yanchor(self.decoy_cam_btn, gui.ANCHOR_BOTTOM)
+    self.decoy_cam_lbl = gui.new_text_node(vmath.vector3(0, 0, 0), "CAM AUTO: ON")
+    gui.set_font(self.decoy_cam_lbl, "default")
+    gui.set_scale(self.decoy_cam_lbl, vmath.vector3(0.36, 0.36, 1.0))
+    gui.set_color(self.decoy_cam_lbl, vmath.vector4(0.84, 1.0, 0.88, 1.0))
+    gui.set_parent(self.decoy_cam_lbl, self.decoy_cam_btn)
+
+    -- Pressable 6-Silo VLS/VPM graphic panel in the top-left space beside depth/pressure readout
+    self.silo_panel = gui.new_box_node(vmath.vector3(280.0, gui_h - 74.0, 0), vmath.vector3(224.0, 96.0, 0))
+    gui.set_color(self.silo_panel, vmath.vector4(0.03, 0.08, 0.12, 0.88))
+    gui.set_xanchor(self.silo_panel, gui.ANCHOR_LEFT)
+    gui.set_yanchor(self.silo_panel, gui.ANCHOR_TOP)
+
+    local silo_hdr = gui.new_text_node(vmath.vector3(0, 38.0, 0), "VLS / SILOS (6)")
+    gui.set_font(silo_hdr, "default")
+    gui.set_scale(silo_hdr, vmath.vector3(0.58, 0.58, 1.0))
+    gui.set_color(silo_hdr, vmath.vector4(0.75, 0.90, 1.0, 0.95))
+    gui.set_parent(silo_hdr, self.silo_panel)
+
+    local silo_specs = {
+        { id = "S1", msg = "toggle_fwd_tube_lid",     state = "fwd_tube_lid_open" },
+        { id = "S2", msg = "toggle_big_tube_mid_lid", state = "big_tube_mid_lid_open" },
+        { id = "S3", msg = "toggle_silo", index = 3,  state = "silo_3_open" },
+        { id = "S4", msg = "toggle_silo", index = 4,  state = "silo_4_open" },
+        { id = "S5", msg = "toggle_silo", index = 5,  state = "silo_5_open" },
+        { id = "S6", msg = "toggle_silo", index = 6,  state = "silo_6_open" },
+    }
+    _G.silo_loaded = _G.silo_loaded or { 6, 6, 7, 7, 7, 7 }
+    _G.silo_missile_type = _G.silo_missile_type or { "TLAM", "TLAM", "TLAM", "TLAM", "TLAM", "TLAM" }
+    _G.silo_cooldown = _G.silo_cooldown or { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 }
+    self.silo_bays = {}
+    for i, sp in ipairs(silo_specs) do
+        local sx = -87.5 + (i - 1) * 35.0
+        local bay = gui.new_box_node(vmath.vector3(sx, 7.0, 0), vmath.vector3(30.0, 44.0, 0))
+        gui.set_color(bay, vmath.vector4(0.06, 0.14, 0.20, 0.95))
+        gui.set_parent(bay, self.silo_panel)
+
+        -- Lid bar across the top of the silo tube
+        local lid = gui.new_box_node(vmath.vector3(0, 19.0, 0), vmath.vector3(26.0, 4.0, 0))
+        gui.set_color(lid, vmath.vector4(0.28, 0.50, 0.65, 1.0))
+        gui.set_parent(lid, bay)
+
+        -- Stylized missile body + warhead tip inside the silo
+        local m_body = gui.new_box_node(vmath.vector3(0, -1.0, 0), vmath.vector3(8.0, 22.0, 0))
+        gui.set_color(m_body, vmath.vector4(0.82, 0.88, 0.92, 0.95))
+        gui.set_parent(m_body, bay)
+
+        local m_tip = gui.new_box_node(vmath.vector3(0, 12.0, 0), vmath.vector3(8.0, 5.0, 0))
+        gui.set_color(m_tip, vmath.vector4(0.95, 0.68, 0.20, 1.0))
+        gui.set_parent(m_tip, bay)
+
+        local lbl = gui.new_text_node(vmath.vector3(0, -16.0, 0), sp.id)
+        gui.set_font(lbl, "default")
+        gui.set_scale(lbl, vmath.vector3(0.55, 0.55, 1.0))
+        gui.set_color(lbl, vmath.vector4(0.85, 0.95, 1.0, 1.0))
+        gui.set_parent(lbl, bay)
+
+        -- Count + missile type readout below each bay
+        local init_cnt = _G.silo_loaded[i] or 0
+        local init_type = _G.silo_missile_type[i] or "TLAM"
+        local count_lbl = gui.new_text_node(vmath.vector3(sx, -21.0, 0), string.format("%d %s", init_cnt, init_type))
+        gui.set_font(count_lbl, "default")
+        gui.set_scale(count_lbl, vmath.vector3(0.36, 0.36, 1.0))
+        gui.set_color(count_lbl, vmath.vector4(0.75, 0.92, 1.0, 0.95))
+        gui.set_parent(count_lbl, self.silo_panel)
+
+        -- Compact FIRE pill directly below each silo count (enabled when hatch is open, loaded & off cooldown)
+        local fire_btn = gui.new_box_node(vmath.vector3(sx, -35.0, 0), vmath.vector3(30.0, 14.0, 0))
+        gui.set_color(fire_btn, vmath.vector4(0.12, 0.16, 0.20, 0.65))
+        gui.set_parent(fire_btn, self.silo_panel)
+
+        local fire_lbl = gui.new_text_node(vmath.vector3(0, 0, 0), "FIRE")
+        gui.set_font(fire_lbl, "default")
+        gui.set_scale(fire_lbl, vmath.vector3(0.42, 0.42, 1.0))
+        gui.set_color(fire_lbl, vmath.vector4(0.50, 0.58, 0.64, 0.60))
+        gui.set_parent(fire_lbl, fire_btn)
+
+        self.silo_bays[i] = {
+            bay = bay, lid = lid, lbl = lbl, count_lbl = count_lbl,
+            m_body = m_body, m_tip = m_tip,
+            fire_btn = fire_btn, fire_lbl = fire_lbl,
+            msg = sp.msg, index = sp.index, silo_num = i, state = sp.state,
+        }
+    end
+    -- Compact auto-camera toggle button at the bottom-right outside corner of the VLS panel
+    if _G.missile_cam_auto_switch == nil then _G.missile_cam_auto_switch = true end
+    self.missile_cam_btn = gui.new_box_node(vmath.vector3(152.0, -41.0, 0), vmath.vector3(72.0, 14.0, 0))
+    gui.set_color(self.missile_cam_btn, vmath.vector4(0.10, 0.38, 0.18, 0.95))
+    gui.set_parent(self.missile_cam_btn, self.silo_panel)
+    self.missile_cam_lbl = gui.new_text_node(vmath.vector3(0, 0, 0), "CAM AUTO: ON")
+    gui.set_font(self.missile_cam_lbl, "default")
+    gui.set_scale(self.missile_cam_lbl, vmath.vector3(0.36, 0.36, 1.0))
+    gui.set_color(self.missile_cam_lbl, vmath.vector4(0.84, 1.0, 0.88, 1.0))
+    gui.set_parent(self.missile_cam_lbl, self.missile_cam_btn)
+
     self.ping_label = gui.get_node("ping_label")
     self.timer_mark_label = gui.get_node("timer_mark_label")
     self.pressed_label = nil
@@ -638,7 +745,7 @@ function init(self)
     -- Scale all HUD elements smaller for a sleek, screen-responsive layout
     local hud_s = vmath.vector3(0.58, 0.58, 1.0)
     for _, node in ipairs({
-        self.btn, self.reset_cam_btn, self.quality_btn, self.follow_btn, self.towed_btn,
+        self.reset_cam_btn, self.quality_btn, self.follow_btn, self.towed_btn,
         self.track, self.depth_track, self.rudder_track,
         self.timer_bg, gui.get_node("compass_bg"), gui.get_node("sonar_bg"),
     }) do
@@ -669,21 +776,77 @@ function init(self)
         gui.set_scale(self.decoy_tubes[i].box, hud_s)
     end
     -- Move bottom & side controls tightly against the left/right margins
-    gui.set_position(self.btn, vmath.vector3(42.0, 20.0, 0))
-    gui.set_position(self.reset_cam_btn, vmath.vector3(122.0, 20.0, 0))
+    gui.set_xanchor(self.follow_btn, gui.ANCHOR_NONE)
+    gui.set_xanchor(self.reset_cam_btn, gui.ANCHOR_NONE)
+    gui.set_position(self.follow_btn, vmath.vector3(gui_w * 0.5 + 158.0, 44.0, 0))
+    gui.set_position(self.reset_cam_btn, vmath.vector3(gui_w * 0.5 + 158.0, 22.0, 0))
+    -- Arrange individual mast buttons in 2 compact rows to the left of the decoy tubes
+    local mast_layout = {
+        { id = "radar",      row = 1, col = 1 },
+        { id = "photonics",  row = 1, col = 2 },
+        { id = "radio_port", row = 1, col = 3 },
+        { id = "radio_stbd", row = 1, col = 4 },
+        { id = "ewm_port",   row = 2, col = 2 },
+        { id = "ewm_stbd",   row = 2, col = 3 },
+        { id = "diesel",     row = 2, col = 4 },
+    }
+    local mast_step_x = 42.0
+    local mast_right_x = gui_w * 0.5 - 220.0
+    local mast_row_y = { 44.0, 22.0 }
+    for _, item in ipairs(mast_layout) do
+        local pair = self.mast_indiv_btns[item.id]
+        if pair then
+            gui.set_scale(pair.btn, hud_s)
+            gui.set_xanchor(pair.btn, gui.ANCHOR_NONE)
+            gui.set_yanchor(pair.btn, gui.ANCHOR_BOTTOM)
+            gui.set_position(pair.btn, vmath.vector3(mast_right_x - (4 - item.col) * mast_step_x, mast_row_y[item.row], 0))
+        end
+    end
+    gui.set_size(self.mast_indiv_btns.diesel.btn, vmath.vector3(64.0, 30.0, 0))
+    gui.set_size(self.mast_indiv_btns.diesel.lbl, vmath.vector3(80.0, 34.0, 0))
+    -- Warning label above mast buttons when deployment is blocked or auto-retracted
+    self.mast_warn_label = gui.new_text_node(vmath.vector3(mast_right_x - 1.5 * mast_step_x, 66.0, 0), "")
+    gui.set_font(self.mast_warn_label, "default")
+    gui.set_scale(self.mast_warn_label, vmath.vector3(0.68, 0.68, 1.0))
+    gui.set_color(self.mast_warn_label, vmath.vector4(1.0, 0.35, 0.25, 1.0))
+    gui.set_xanchor(self.mast_warn_label, gui.ANCHOR_NONE)
+    gui.set_yanchor(self.mast_warn_label, gui.ANCHOR_BOTTOM)
+    gui.set_enabled(self.mast_warn_label, false)
     gui.set_position(self.quality_btn, vmath.vector3(202.0, 20.0, 0))
     gui.set_enabled(self.quality_btn, false)
-    gui.set_position(self.follow_btn, vmath.vector3(42.0, 46.0, 0))
     gui.set_position(self.towed_btn, vmath.vector3(146.0, 46.0, 0))
-    self.cam_hint_label = gui.new_text_node(vmath.vector3(240.0, 20.0, 0), "MID-CLICK + DRAG: ORBIT\nWHEEL: ZOOM")
-    gui.set_font(self.cam_hint_label, "default")
-    gui.set_scale(self.cam_hint_label, vmath.vector3(0.58, 0.58, 1.0))
-    gui.set_color(self.cam_hint_label, vmath.vector4(0.70, 0.86, 0.94, 0.80))
-    gui.set_xanchor(self.cam_hint_label, gui.ANCHOR_LEFT)
-    gui.set_yanchor(self.cam_hint_label, gui.ANCHOR_BOTTOM)
     gui.set_xanchor(self.depth_track, gui.ANCHOR_LEFT)
     gui.set_position(self.depth_track, vmath.vector3(38.0, gui_h * 0.5 - 70.0, 0))
     gui.set_position(self.pitch_track, vmath.vector3(58.0, 0.0, 0))
+    -- Depth preset buttons to the right of the pitch indicator (parented to pitch_track)
+    local function make_depth_preset_btn(y, text)
+        -- Military console push-button: dark steel bezel + recessed cap + top bevel + stencil label
+        local bezel = gui.new_box_node(vmath.vector3(80.0, y, 0), vmath.vector3(34.0, 34.0, 0))
+        gui.set_color(bezel, vmath.vector4(0.10, 0.12, 0.13, 0.96))
+        gui.set_parent(bezel, self.pitch_track)
+        local rim = gui.new_box_node(vmath.vector3(0, 0, 0), vmath.vector3(30.0, 30.0, 0))
+        gui.set_color(rim, vmath.vector4(0.28, 0.32, 0.30, 0.95))
+        gui.set_parent(rim, bezel)
+        local cap = gui.new_box_node(vmath.vector3(0, -1, 0), vmath.vector3(26.0, 26.0, 0))
+        gui.set_color(cap, vmath.vector4(0.18, 0.22, 0.19, 0.98))
+        gui.set_parent(cap, bezel)
+        local lbl = gui.new_text_node(vmath.vector3(0, -1, 0), text)
+        gui.set_font(lbl, "default")
+        gui.set_scale(lbl, vmath.vector3(0.95, 0.95, 1.0))
+        gui.set_color(lbl, vmath.vector4(0.95, 0.85, 0.55, 1.0))
+        gui.set_parent(lbl, bezel)
+        return bezel, lbl
+    end
+    self.pd_depth_btn, self.pd_depth_lbl = make_depth_preset_btn(22.0, "P")
+    self.launch_depth_btn, self.launch_depth_lbl = make_depth_preset_btn(-22.0, "L")
+    self.depth_order_msg_timer = 0.0
+    self.depth_order_msg = gui.new_text_node(vmath.vector3(gui_w * 0.5, gui_h * 0.22, 0), "")
+    gui.set_font(self.depth_order_msg, "default")
+    gui.set_scale(self.depth_order_msg, vmath.vector3(0.82, 0.82, 1.0))
+    gui.set_color(self.depth_order_msg, vmath.vector4(0.75, 0.95, 1.0, 1.0))
+    gui.set_xanchor(self.depth_order_msg, gui.ANCHOR_NONE)
+    gui.set_yanchor(self.depth_order_msg, gui.ANCHOR_BOTTOM)
+    gui.set_enabled(self.depth_order_msg, false)
     gui.set_xanchor(self.track, gui.ANCHOR_RIGHT)
     gui.set_position(self.track, vmath.vector3(gui_w - 42.0, gui_h * 0.5 - 70.0, 0))
     gui.set_xanchor(self.rudder_track, gui.ANCHOR_RIGHT)
@@ -2044,19 +2207,111 @@ function update(self, dt)
 
     local focus_kind = _G.focus_kind or "sub"
     local is_sub = (focus_kind == "sub")
+    if self.depth_order_msg then
+        if self.depth_order_msg_timer and self.depth_order_msg_timer > 0.0 then
+            self.depth_order_msg_timer = self.depth_order_msg_timer - dt
+            if self.depth_order_msg_timer <= 0.0 then
+                self.depth_order_msg_timer = 0.0
+                gui.set_enabled(self.depth_order_msg, false)
+            else
+                local alpha = math.min(1.0, self.depth_order_msg_timer / 0.6)
+                gui.set_color(self.depth_order_msg, vmath.vector4(0.75, 0.95, 1.0, alpha))
+            end
+        end
+    end
+    if self.mast_warn_label then
+        local ms = _G.mast_state
+        local reason = is_sub and ms and ms.blocked_reason
+        local t = (ms and ms.blocked_timer) or 0.0
+        if reason and t > 0.0 then
+            gui.set_enabled(self.mast_warn_label, true)
+            gui.set_text(self.mast_warn_label, "MAST: " .. tostring(reason))
+            local alpha = math.min(1.0, t / 0.6)
+            gui.set_color(self.mast_warn_label, vmath.vector4(1.0, 0.35, 0.25, alpha))
+        else
+            gui.set_enabled(self.mast_warn_label, false)
+        end
+    end
+    if self.silo_panel and is_sub then
+        if self.missile_cam_btn and self.missile_cam_lbl then
+            local on = _G.missile_cam_auto_switch ~= false
+            gui.set_color(self.missile_cam_btn, on and vmath.vector4(0.10, 0.38, 0.18, 0.95) or vmath.vector4(0.09, 0.11, 0.13, 0.95))
+            gui.set_color(self.missile_cam_lbl, on and vmath.vector4(0.84, 1.0, 0.88, 1.0) or vmath.vector4(0.68, 0.74, 0.78, 0.92))
+            gui.set_text(self.missile_cam_lbl, on and "CAM AUTO: ON" or "CAM AUTO: OFF")
+        end
+        for _, sb in ipairs(self.silo_bays) do
+            local open = _G[sb.state] == true
+            local raw_cnt = _G.silo_loaded and _G.silo_loaded[sb.silo_num]
+            local count = (type(raw_cnt) == "number") and raw_cnt or (raw_cnt == false and 0 or 1)
+            local loaded = count > 0
+            local cd = (_G.silo_cooldown and _G.silo_cooldown[sb.silo_num]) or 0.0
+            local mtype = (_G.silo_missile_type and _G.silo_missile_type[sb.silo_num]) or "TLAM"
+            gui.set_color(sb.lid, open and vmath.vector4(0.30, 1.0, 0.45, 1.0) or vmath.vector4(0.28, 0.50, 0.65, 1.0))
+            gui.set_color(sb.bay, open and vmath.vector4(0.08, 0.22, 0.16, 0.95) or vmath.vector4(0.06, 0.14, 0.20, 0.95))
+            gui.set_enabled(sb.m_body, loaded)
+            gui.set_enabled(sb.m_tip, loaded)
+            if sb.count_lbl then
+                gui.set_text(sb.count_lbl, string.format("%d %s", count, mtype))
+                gui.set_color(sb.count_lbl, loaded and vmath.vector4(0.75, 0.92, 1.0, 0.95) or vmath.vector4(0.42, 0.46, 0.50, 0.70))
+            end
+            local clear_to_fire = open and loaded and (cd <= 0.0) and ((_G.depth_ft or 0.0) <= 120.0) and (math.abs((_G.current_spin or 0.0) * 20.0) <= 6.6)
+            if not loaded then
+                gui.set_color(sb.fire_btn, vmath.vector4(0.09, 0.11, 0.13, 0.96))
+                gui.set_color(sb.fire_lbl, vmath.vector4(0.68, 0.74, 0.78, 0.92))
+                gui.set_text(sb.fire_lbl, "MT")
+            elseif cd > 0.0 then
+                gui.set_color(sb.fire_btn, vmath.vector4(0.22, 0.18, 0.08, 0.98))
+                gui.set_color(sb.fire_lbl, vmath.vector4(0.98, 0.88, 0.55, 1.0))
+                gui.set_text(sb.fire_lbl, string.format("%.1f", cd))
+            elseif clear_to_fire then
+                gui.set_color(sb.fire_btn, vmath.vector4(0.10, 0.38, 0.18, 0.98))
+                gui.set_color(sb.fire_lbl, vmath.vector4(0.84, 1.0, 0.88, 1.0))
+                gui.set_text(sb.fire_lbl, "FIRE")
+            elseif open then
+                gui.set_color(sb.fire_btn, vmath.vector4(0.46, 0.12, 0.10, 0.98))
+                gui.set_color(sb.fire_lbl, vmath.vector4(1.0, 0.95, 0.90, 1.0))
+                gui.set_text(sb.fire_lbl, "FIRE")
+            else
+                gui.set_color(sb.fire_btn, vmath.vector4(0.09, 0.11, 0.13, 0.96))
+                gui.set_color(sb.fire_lbl, vmath.vector4(0.50, 0.58, 0.64, 0.60))
+                gui.set_text(sb.fire_lbl, "FIRE")
+            end
+        end
+    end
     if focus_kind ~= self.last_focus_kind then
         self.last_focus_kind = focus_kind
         gui.set_enabled(self.depth_track, is_sub)
         gui.set_enabled(self.pitch_track, is_sub)
         gui.set_enabled(self.track, is_sub)
         gui.set_enabled(self.rudder_track, is_sub)
-        gui.set_enabled(self.mast_btn or self.btn, is_sub)
+        if self.silo_panel then
+            gui.set_enabled(self.silo_panel, is_sub)
+        end
+        if self.mast_indiv_btns then
+            local mstate = _G.mast_state and _G.mast_state.masts
+            local mallow = _G.mast_state and _G.mast_state.allowed
+            for mid, pair in pairs(self.mast_indiv_btns) do
+                gui.set_enabled(pair.btn, is_sub)
+                local up = mstate and mstate[mid]
+                local ok = (mallow == nil) or (mallow[mid] ~= false)
+                if up then
+                    gui.set_color(pair.lbl, vmath.vector4(0.30, 1.0, 0.45, 1.0))
+                elseif ok then
+                    gui.set_color(pair.lbl, vmath.vector4(0.85, 0.95, 1.0, 1.0))
+                else
+                    gui.set_color(pair.lbl, vmath.vector4(0.55, 0.60, 0.65, 0.55))
+                end
+            end
+        end
         gui.set_enabled(self.towed_btn, is_sub)
         gui.set_enabled(self.timer_bg, is_sub)
         for i = 1, #self.decoy_tubes do
             gui.set_enabled(self.decoy_tubes[i].box, is_sub)
         end
         gui.set_enabled(self.decoy_tubes_label, is_sub)
+        if self.decoy_cam_btn then
+            gui.set_enabled(self.decoy_cam_btn, is_sub)
+        end
         gui.set_enabled(self.torp_pad, focus_kind == "torpedo")
         gui.set_enabled(self.torp_ping_btn, focus_kind == "torpedo")
         gui.set_enabled(self.ping_btn, is_sub)
@@ -2270,6 +2525,14 @@ function update(self, dt)
         speed_kts = 0.0
         hdg = 0.0
         tr = 0.0
+    elseif focus_kind == "tomahawk" then
+        local tm = _G.active_tomahawk
+        local ty = (tm and tm.pos and tm.pos.y) or 0.0
+        depth = (ty < 0.0) and (-ty / 3.28084) or 0.0
+        pressure = 1.0 + depth / 10.08
+        speed_kts = (tm and tm.speed_kts) or 0.0
+        hdg = (tm and tm.heading_deg) or 0.0
+        tr = 0.0
     else
         depth = _G.depth_m or 45.0
         pressure = _G.pressure_atm or 5.5
@@ -2285,6 +2548,13 @@ function update(self, dt)
         local sail_ft = math.max(0, math.floor((depth - 11.0) * 3.28084 + 0.5))
         local keel_ft = math.floor((depth + 5.2) * 3.28084 + 0.5)
         gui.set_text(self.hud_depth, string.format("DEPTH: %d ft (S:%d K:%d)", depth_ft, sail_ft, keel_ft))
+    elseif focus_kind == "tomahawk" then
+        local ty = (_G.active_tomahawk and _G.active_tomahawk.pos and _G.active_tomahawk.pos.y) or 0.0
+        if ty >= 0.0 then
+            gui.set_text(self.hud_depth, string.format("ALT: %d ft", math.floor(ty + 0.5)))
+        else
+            gui.set_text(self.hud_depth, string.format("DEPTH: %d ft", depth_ft))
+        end
     else
         gui.set_text(self.hud_depth, string.format("DEPTH: %d ft", depth_ft))
     end
@@ -2419,6 +2689,35 @@ function update(self, dt)
         local dnorm = (cur_d - MIN_DEPTH) / (MAX_DEPTH - MIN_DEPTH)
         local dy = math.max(-TRACK_HALF_H, math.min(TRACK_HALF_H, (1.0 - dnorm) * TRACK_HALF_H * 2.0 - TRACK_HALF_H))
         gui.set_position(self.cur_depth_line, vmath.vector3(0, dy, 0))
+        if not self.cur_depth_label then
+            self.cur_depth_label = gui.new_text_node(vmath.vector3(-40.0, dy, 0), "")
+            gui.set_font(self.cur_depth_label, "default")
+            gui.set_scale(self.cur_depth_label, vmath.vector3(0.68, 0.68, 1.0))
+            gui.set_color(self.cur_depth_label, vmath.vector4(1.0, 0.38, 0.32, 1.0))
+            gui.set_pivot(self.cur_depth_label, gui.PIVOT_E)
+            gui.set_parent(self.cur_depth_label, self.depth_track)
+        end
+        gui.set_position(self.cur_depth_label, vmath.vector3(-24.0, dy, 0))
+        gui.set_text(self.cur_depth_label, string.format("%d", math.floor(cur_d + 0.5)))
+
+        if self.depth_handle then
+            if not self.ord_depth_label then
+                self.ord_depth_label = gui.new_text_node(vmath.vector3(24.0, 0, 0), "")
+                gui.set_font(self.ord_depth_label, "default")
+                gui.set_scale(self.ord_depth_label, vmath.vector3(0.68, 0.68, 1.0))
+                gui.set_color(self.ord_depth_label, vmath.vector4(0.75, 0.95, 1.0, 1.0))
+                gui.set_pivot(self.ord_depth_label, gui.PIVOT_W)
+                gui.set_parent(self.ord_depth_label, self.depth_handle)
+            end
+            local ord_d = self.pending_target_depth_ft or _G.target_depth_ft or 400.0
+            gui.set_text(self.ord_depth_label, string.format("%d", math.floor(ord_d + 0.5)))
+        end
+        if self.pd_depth_btn then
+            gui.set_position(self.pd_depth_btn, vmath.vector3(80.0, dy + 22.0, 0))
+        end
+        if self.launch_depth_btn then
+            gui.set_position(self.launch_depth_btn, vmath.vector3(80.0, dy - 22.0, 0))
+        end
     end
     if self.cur_pitch_line then
         local cur_p = _G.pitch_deg or 0.0
@@ -3019,7 +3318,7 @@ function update(self, dt)
     end
     if self.test_fire_btns then
         for t = 1, #self.test_fire_btns do
-            gui.set_color(self.test_fire_btns[t], torp_ok and vmath.vector4(0.45, 0.28, 0.08, 0.92) or vmath.vector4(0.14, 0.14, 0.16, 0.40))
+            gui.set_color(self.test_fire_btns[t], vmath.vector4(0.45, 0.28, 0.08, 0.92))
         end
     end
     if self.decoy_tubes and not decoy_ok then
@@ -3210,15 +3509,10 @@ function on_input(self, action_id, action)
             if self.test_fire_btns then
                 for t = 1, #self.test_fire_btns do
                     if gui.pick_node(self.test_fire_btns[t], action.x, action.y) then
-                        if _G.level_rules and _G.level_rules.allow_player_torpedoes == false then
-                            self.rule_alert_text = "TORPEDOES DISABLED FOR THIS SCENARIO"
-                            self.rule_alert_ttl = 3.0
-                            return true
-                        end
                         if self.torp_tubes and self.torp_tubes[t] then
                             self.torp_tubes[t].wire_attached = true
                         end
-                        msg.post("/game_controller", "fire_player_torpedo", { target = _G.focused_contact_id, tube = t })
+                        msg.post("/game_controller", "fire_player_torpedo", { target = _G.focused_contact_id, tube = t, is_test = true })
                         return true
                     end
                 end
@@ -3274,13 +3568,66 @@ function on_input(self, action_id, action)
                     msg.post("/game_controller", "torpedo_command", { torp_id = tid, cmd = "set_sonar", value = nxt })
                 end
                 return true
-            elseif gui.pick_node(self.btn, action.x, action.y) then
-                flash_label(self, self.label)
-                self.raised = not self.raised
-                gui.set_text(self.label, self.raised and "LOWER MAST" or "RAISE MAST")
-                msg.post("/mast", "toggle_mast")
+            end
+            if self.mast_indiv_btns then
+                for mid, pair in pairs(self.mast_indiv_btns) do
+                    if gui.pick_node(pair.btn, action.x, action.y) then
+                        flash_label(self, pair.lbl)
+                        msg.post("/mast", "toggle_mast_id", { id = mid })
+                        return true
+                    end
+                end
+            end
+            if self.missile_cam_btn and gui.pick_node(self.missile_cam_btn, action.x, action.y) then
+                _G.missile_cam_auto_switch = not (_G.missile_cam_auto_switch ~= false)
+                flash_label(self, self.missile_cam_lbl)
                 return true
-            elseif gui.pick_node(self.follow_btn, action.x, action.y) then
+            end
+            if self.decoy_cam_btn and gui.pick_node(self.decoy_cam_btn, action.x, action.y) then
+                _G.decoy_cam_auto_switch = not (_G.decoy_cam_auto_switch ~= false)
+                local on = _G.decoy_cam_auto_switch
+                gui.set_color(self.decoy_cam_btn, on and vmath.vector4(0.10, 0.38, 0.18, 0.95) or vmath.vector4(0.09, 0.11, 0.13, 0.95))
+                gui.set_color(self.decoy_cam_lbl, on and vmath.vector4(0.84, 1.0, 0.88, 1.0) or vmath.vector4(0.68, 0.74, 0.78, 0.92))
+                gui.set_text(self.decoy_cam_lbl, on and "CAM AUTO: ON" or "CAM AUTO: OFF")
+                flash_label(self, self.decoy_cam_lbl)
+                return true
+            end
+            if self.silo_bays then
+                for _, sb in ipairs(self.silo_bays) do
+                    if gui.pick_node(sb.fire_btn, action.x, action.y) then
+                        local open = _G[sb.state] == true
+                        local raw_cnt = _G.silo_loaded and _G.silo_loaded[sb.silo_num]
+                        local count = (type(raw_cnt) == "number") and raw_cnt or (raw_cnt == false and 0 or 1)
+                        local cd = (_G.silo_cooldown and _G.silo_cooldown[sb.silo_num]) or 0.0
+                        if open and count > 0 and cd <= 0.0 then
+                            if (_G.depth_ft or 0.0) > 120.0 then
+                                if self.depth_order_msg then
+                                    gui.set_text(self.depth_order_msg, "TOO DEEP TO LAUNCH (>120 FT)")
+                                    gui.set_color(self.depth_order_msg, vmath.vector4(1.0, 0.35, 0.25, 1.0))
+                                    gui.set_enabled(self.depth_order_msg, true)
+                                    self.depth_order_msg_timer = 2.5
+                                end
+                            elseif math.abs((_G.current_spin or 0.0) * 20.0) > 6.6 then
+                                if self.depth_order_msg then
+                                    gui.set_text(self.depth_order_msg, "TOO FAST TO LAUNCH (>6.6 KTS)")
+                                    gui.set_color(self.depth_order_msg, vmath.vector4(1.0, 0.35, 0.25, 1.0))
+                                    gui.set_enabled(self.depth_order_msg, true)
+                                    self.depth_order_msg_timer = 2.5
+                                end
+                            else
+                                flash_label(self, sb.fire_lbl)
+                                msg.post("/submarine", "fire_silo", { index = sb.silo_num })
+                            end
+                        end
+                        return true
+                    elseif gui.pick_node(sb.bay, action.x, action.y) then
+                        flash_label(self, sb.lbl)
+                        msg.post("/submarine", sb.msg, sb.index and { index = sb.index } or nil)
+                        return true
+                    end
+                end
+            end
+            if gui.pick_node(self.follow_btn, action.x, action.y) then
                 msg.post("/camera", "toggle_auto_follow")
                 local on = not (_G.auto_follow or false)
                 gui.set_color(self.follow_label, on and vmath.vector4(0.30, 1.0, 0.45, 1.0) or vmath.vector4(1.0, 0.32, 0.28, 1.0))
@@ -3323,6 +3670,34 @@ function on_input(self, action_id, action)
                     _G.depth_control_scheme = "pitch_precedence"
                 else
                     _G.depth_control_scheme = "ordered_preference"
+                end
+                return true
+            elseif (_G.focus_kind == "sub" or _G.focus_kind == nil) and self.pd_depth_btn and gui.pick_node(self.pd_depth_btn, action.x, action.y) then
+                flash_label(self, self.pd_depth_lbl)
+                _G.target_depth_ft = 60.0
+                self.pending_target_depth_ft = 60.0
+                _G.depth_manual_seq = (_G.depth_manual_seq or 0) + 1
+                sync_depth_handle(self)
+                gui.set_text(self.depth_label, "ORD 60 ft")
+                if self.depth_order_msg then
+                    gui.set_text(self.depth_order_msg, "Periscope depth ordered")
+                    gui.set_color(self.depth_order_msg, vmath.vector4(0.75, 0.95, 1.0, 1.0))
+                    gui.set_enabled(self.depth_order_msg, true)
+                    self.depth_order_msg_timer = 2.0
+                end
+                return true
+            elseif (_G.focus_kind == "sub" or _G.focus_kind == nil) and self.launch_depth_btn and gui.pick_node(self.launch_depth_btn, action.x, action.y) then
+                flash_label(self, self.launch_depth_lbl)
+                _G.target_depth_ft = 110.0
+                self.pending_target_depth_ft = 110.0
+                _G.depth_manual_seq = (_G.depth_manual_seq or 0) + 1
+                sync_depth_handle(self)
+                gui.set_text(self.depth_label, "ORD 110 ft")
+                if self.depth_order_msg then
+                    gui.set_text(self.depth_order_msg, "Launch depth ordered")
+                    gui.set_color(self.depth_order_msg, vmath.vector4(0.75, 0.95, 1.0, 1.0))
+                    gui.set_enabled(self.depth_order_msg, true)
+                    self.depth_order_msg_timer = 2.0
                 end
                 return true
             elseif (_G.focus_kind == "sub" or _G.focus_kind == nil) and (gui.pick_node(self.pitch_handle, action.x, action.y) or gui.pick_node(self.pitch_track, action.x, action.y)) then

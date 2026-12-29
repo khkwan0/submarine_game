@@ -58,7 +58,7 @@ def read_accessor(idx):
     stride = bv.get("byteStride", struct.calcsize(fmt) * ncomp)
     return [struct.unpack_from("<" + fmt*ncomp, bin_data, off + k*stride) for k in range(acc["count"])]
 
-def write_glb(fname, node_names, offset=(0.0, 0.0, 0.0)):
+def write_glb(fname, node_names, offset=(0.0, 0.0, 0.0), flip_normals=False):
     buf, bvs, accs, meshes, nodes = bytearray(), [], [], [], []
     def add_bv(data, target=None):
         while len(buf) % 4 != 0:
@@ -90,6 +90,8 @@ def write_glb(fname, node_names, offset=(0.0, 0.0, 0.0)):
             attrs["POSITION"] = len(accs) - 1
             if "NORMAL" in prim["attributes"]:
                 nrm = [apply_vec(wm, v) for v in read_accessor(prim["attributes"]["NORMAL"])]
+                if flip_normals:
+                    nrm = [(-v[0], -v[1], -v[2]) for v in nrm]
                 bv_i = add_bv(b"".join(struct.pack("<fff", *v) for v in nrm), 34962)
                 accs.append({"bufferView": bv_i, "componentType": 5126, "count": len(nrm), "type": "VEC3"})
                 attrs["NORMAL"] = len(accs) - 1
@@ -101,7 +103,15 @@ def write_glb(fname, node_names, offset=(0.0, 0.0, 0.0)):
             p_out = {"attributes": attrs}
             if "indices" in prim:
                 ind = read_accessor(prim["indices"])
-                bv_i = add_bv(b"".join(struct.pack("<I", v[0]) for v in ind), 34963)
+                if flip_normals:
+                    raw = [v[0] for v in ind]
+                    flipped = []
+                    for k in range(0, len(raw), 3):
+                        if k + 2 < len(raw):
+                            flipped.extend([raw[k], raw[k+2], raw[k+1]])
+                    bv_i = add_bv(b"".join(struct.pack("<I", x) for x in flipped), 34963)
+                else:
+                    bv_i = add_bv(b"".join(struct.pack("<I", v[0]) for v in ind), 34963)
                 accs.append({"bufferView": bv_i, "componentType": 5125, "count": len(ind), "type": "SCALAR"})
                 p_out["indices"] = len(accs) - 1
             prims.append(p_out)
@@ -130,6 +140,7 @@ def write_glb(fname, node_names, offset=(0.0, 0.0, 0.0)):
 
 parts = [
     ("vasub_body.glb", ["hull", "sail", "shroud", "torpoedo_casing", "torpedo_casing", "decoy_tube_interior",
+                        "big_tube", "big_tube.001", "big_tube.002",
                         "torpedo_tube_port_bottom", "torpedo_tube_port_top",
                         "torpedo_tube_stbd_bottom", "torpedo_tube_stbd_top"], (0,0,0)),
     ("vasub_bow_plane.glb", ["planes_bow"], (0.0, 0.8019962310791016, -48.42341232299805)),
@@ -143,7 +154,28 @@ parts = [
     ("vasub_decals.glb", ["rescue_bow", "rescue_stern", "hull_number_stbd", "hullnumber_port",
                           "proj_stbd_mid", "proj_port_mid", "proj_stbd_bow", "proj_port_bow",
                           "proj_stbd_stern", "proj_port_stern"], (0,0,0)),
-    ("vasub_rudder_decals.glb", ["vaclass_decals", "vaclass_decals.002"], (0.0, 4.640170097351074, 57.380706787109375)),
+    ("vasub_rudder_decals.glb", ["vaclass_decals", "vaclass_decals.002", "port_rudder", "stbd_rudder"], (0.0, 4.640170097351074, 57.380706787109375)),
+    # Masts and sail lids (exported at world origin offset (0,0,0) so they sit flush in /submarine local space)
+    ("vasub_radar_mast.glb", ["radar_mast"], (0,0,0)),
+    ("vasub_radar_head.glb", ["radar"], (0.0, 0.0, -40.96831512451172)),
+    ("vasub_radar_lid.glb", ["mast lid"], (0,0,0)),
+    ("vasub_photonics_mast.glb", ["mast", "Cylinder", "Cylinder.001"], (0,0,0)),
+    ("vasub_photonics_lid.glb", ["mast_lid"], (0,0,0)),
+    ("vasub_radio_outer_port.glb", ["radio_mast_outer_port"], (0,0,0)),
+    ("vasub_radio_inner_port.glb", ["radio_mast_inner_port"], (0,0,0)),
+    ("vasub_radio_lid_port.glb", ["radio_mast_lid_port"], (0,0,0)),
+    ("vasub_radio_outer_stbd.glb", ["radio_mast_outer_stbd"], (0,0,0)),
+    ("vasub_radio_inner_stbd.glb", ["radio_mast_inner_stbd"], (0,0,0)),
+    ("vasub_radio_lid_stbd.glb", ["radio_mast_lid_stbd"], (0,0,0)),
+    ("vasub_ewm_mast_stbd.glb", ["ewm_mast"], (0,0,0)),
+    ("vasub_ewm_lid_stbd.glb", ["ewm_lid"], (0,0,0)),
+    ("vasub_ewm_mast_port.glb", ["ewm_mast.001"], (0,0,0)),
+    ("vasub_ewm_lid_port.glb", ["ewm_lid.001"], (0,0,0)),
+    ("vasub_diesel_mast.glb", ["diesel_mast", "diesel_hood"], (0,0,0)),
+    ("vasub_diesel_lid.glb", ["diesel_lid"], (0,0,0)),
+    ("vasub_fwd_big_tube_lid.glb", ["fwd_big_tube_lid"], (-2.4457175731658936, 3.63948644405133, -57.669601070459706)),
+    ("vasub_big_tube_fwd_mid_lid.glb", ["big_tube_fwd_mid_lid"], (-2.4457173347473145, 4.043154716491699, -48.36142349243164)),
+    ("vasub_big_tube_lids_002.glb", ["big_tube_lids.002"], (-2.4457173347473145, 4.61805029972345, -21.07796859741211)),
 ]
 lid_map = [
     ("p1", "decoy_lid"), ("p2", "decoy_lid.001"), ("p3", "decoy_lid.002"),
@@ -154,5 +186,7 @@ lid_map = [
 for key, node_name in lid_map:
     parts.append((f"vasub_decoy_lid_{key}.glb", [node_name], (0,0,0)))
 
-for fname, names, off in parts:
-    write_glb(fname, names, off)
+for entry in parts:
+    fname, names, off = entry[0], entry[1], entry[2]
+    flip = entry[3] if len(entry) > 3 else False
+    write_glb(fname, names, off, flip_normals=flip)

@@ -243,8 +243,10 @@ function init(self)
 
 	self.is_html5 = sys.get_sys_info().system_name == "HTML5"
 	self.music_unlocked = not self.is_html5
+	local BRIEFING_MUSIC_GAIN = (_G.music_volume ~= nil) and _G.music_volume or 0.15
+	self.music_gain = BRIEFING_MUSIC_GAIN
 	if not self.is_html5 then
-		sound.play("#briefing1_music")
+		sound.play("#briefing1_music", { gain = self.music_gain })
 	end
 
 	local class_node = safe_get_node("classification_banner")
@@ -322,13 +324,20 @@ function update(self, dt)
 	if self.settings_ui then
 		settings_ui.update(self.settings_ui)
 	end
+	if not self.engaging and self.music_unlocked then
+		local v = (_G.music_volume ~= nil) and _G.music_volume or self.music_gain or 0.15
+		if v ~= self.music_gain then
+			self.music_gain = v
+			sound.set_gain("#briefing1_music", v)
+		end
+	end
 end
 
 function on_input(self, action_id, action)
 	if not self.music_unlocked and action and action.pressed then
 		self.music_unlocked = true
 		sound.stop("#briefing1_music")
-		sound.play("#briefing1_music")
+		sound.play("#briefing1_music", { gain = self.music_gain or 0.15 })
 	end
 	if self.settings_ui and settings_ui.on_input(self.settings_ui, action_id, action) then
 		return
@@ -355,15 +364,20 @@ function on_input(self, action_id, action)
 				return
 			end
 
-			if not self.intel.ready_for_final then return end
+			if not self.intel.ready_for_final or self.engaging then return end
+			self.engaging = true
 			self.intel:cancel()
+			sound.stop("#teletype")
+			local intel_node = safe_get_node("intel_text")
+			if intel_node then gui.set_text(intel_node, "") end
 
 			local fade_duration = 1.0
 			local step = 0.05
 			local elapsed = 0.0
 			timer.delay(step, true, function(_, handle)
 				elapsed = elapsed + step
-				local gain = math.max(0.0, 1.0 - (elapsed / fade_duration))
+				local start_gain = self.music_gain or 0.15
+				local gain = math.max(0.0, start_gain * (1.0 - (elapsed / fade_duration)))
 				sound.set_gain("#briefing1_music", gain)
 				if elapsed >= fade_duration then
 					timer.cancel(handle)

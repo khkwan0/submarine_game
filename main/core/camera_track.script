@@ -205,6 +205,9 @@ function on_message(self, message_id, message, sender)
             self.distance = TORPEDO_TARGET.default_dist
             self.yaw = math.pi - math.rad(_G.torpedo_heading_deg or 0.0)
             self.pitch = 0.42
+        elseif self.focus_kind == "tomahawk" then
+            self.distance = 14.0
+            self.pitch = 0.18
         else
             self.distance = DECOY_CFG.default_dist
             self.yaw = math.pi
@@ -360,6 +363,33 @@ function on_message(self, message_id, message, sender)
         local idx = find_decoy_index(message and message.decoy_id or _G.active_decoy)
         if idx then
             focus_decoy_entry(self, _G.active_decoys[idx])
+        end
+    elseif message_id == hash("focus_tomahawk") and message and message.id then
+        self.focus_kind = "tomahawk"
+        self.focused_tomahawk_id = message.id
+        self.tomahawk_cam_offset = nil
+        _G.focus_kind = "tomahawk"
+        _G.focus_name = "TOMAHAWK"
+        self.min_distance = 3.5
+        self.max_distance = 350.0
+        self.zoom_speed = 2.5
+        self.distance = 14.0
+        self.pitch = 0.18
+        self.auto_follow = false
+        _G.auto_follow = false
+        self.mode = "chase"
+        self.orbiting = true
+    elseif message_id == hash("sync_tomahawk_pos") and message and message.pos then
+        if self.focus_kind == "tomahawk" and self.focused_tomahawk_id == message.id and self.tomahawk_cam_offset then
+            local target_pos = message.pos
+            local cam_pos = target_pos + self.tomahawk_cam_offset
+            go.set_position(cam_pos)
+            local dir = target_pos - cam_pos
+            if vmath.length_sqr(dir) >= 0.0001 then
+                local view = vmath.matrix4_look_at(cam_pos, target_pos, vmath.vector3(0, 1, 0))
+                local rot = vmath.conj(vmath.quat_matrix4(view))
+                go.set_rotation(rot)
+            end
         end
     end
 end
@@ -588,6 +618,16 @@ function update(self, dt)
     if self.focus_kind == "ford" then
         look_offset = FORD_TARGET.look_offset
         target_url = FORD_TARGET.url
+    elseif self.focus_kind == "tomahawk" then
+        if _G.active_tomahawk and _G.active_tomahawk.id == self.focused_tomahawk_id then
+            look_offset = vmath.vector3(0.0, 0.0, 0.0)
+            target_url = self.focused_tomahawk_id
+        else
+            self.focused_tomahawk_id = nil
+            focus_submarine(self)
+            look_offset = SUB_TARGET.look_offset
+            target_url = SUB_TARGET.url
+        end
     elseif self.focus_kind == "enemy" then
         local target = get_enemy_url(self.focus_enemy_id)
         if not target then
@@ -661,10 +701,25 @@ function update(self, dt)
             math.cos(self.yaw) * cp * self.distance
         )
         look_target = target_pos + look_offset
-        local desired_pos = look_target + desired_offset
-        local lerp_rate = self.orbiting and 10.0 or self.follow_lerp
-        local t = math.min(1.0, lerp_rate * dt)
-        cam_pos = vmath.lerp(t, cam_pos, desired_pos)
+        if self.focus_kind == "tomahawk" then
+            if not self.tomahawk_cam_offset then
+                local rel = cam_pos - look_target
+                local rel_len = vmath.length(rel)
+                if rel_len > 60.0 then
+                    rel = vmath.normalize(rel) * 60.0
+                end
+                self.tomahawk_cam_offset = rel
+            end
+            local smooth_t = 1.0 - math.exp(-8.0 * dt)
+            self.tomahawk_cam_offset = vmath.lerp(smooth_t, self.tomahawk_cam_offset, desired_offset)
+            cam_pos = look_target + self.tomahawk_cam_offset
+        else
+            self.tomahawk_cam_offset = nil
+            local desired_pos = look_target + desired_offset
+            local lerp_rate = self.orbiting and 10.0 or self.follow_lerp
+            local t = math.min(1.0, lerp_rate * dt)
+            cam_pos = vmath.lerp(t, cam_pos, desired_pos)
+        end
 
         -- Cylindrical hull + sail collision in submarine local space so camera glides around the model
         if self.focus_kind == "sub" or self.focus_kind == "enemy" then

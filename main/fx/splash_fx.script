@@ -115,7 +115,7 @@ end
 function update(self, dt)
     if _G.paused then return end
 
-    local surface_y = _G.depth_m or 121.92
+    local surface_y = 0.0 -- Sea level = y:0 everywhere
     local air_drag = math.exp(-0.85 * dt)
     local i = #self.active
     while i >= 1 do

@@ -70,7 +70,9 @@ local function spawn_decoy(slot)
         _G.active_decoy = decoy_id
         _G.decoy_positions = _G.decoy_positions or {}
         _G.decoy_positions[decoy_id] = spawn_pos
-        msg.post("/camera", "focus_decoy", { decoy_id = decoy_id })
+        if _G.decoy_cam_auto_switch ~= false then
+            msg.post("/camera", "focus_decoy", { decoy_id = decoy_id })
+        end
     end
 end
 

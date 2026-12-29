@@ -1,0 +1,6 @@
+mesh: "/assets/submarines/virginia/vasub_radio_inner_port.glb"
+name: "radio_inner_port"
+materials {
+  name: "default"
+  material: "/main/submarines/virginia/submarine.material"
+}

@@ -1,0 +1,10 @@
+mesh: "/assets/weapons/tomahawk/tomahawk_fuselage.glb"
+name: "tomahawk_fuselage"
+materials {
+  name: "default"
+  material: "/main/weapons/tomahawk/tomahawk.material"
+  textures {
+    sampler: "tex0"
+    texture: "/assets/weapons/tomahawk/tomahawk_palette.png"
+  }
+}

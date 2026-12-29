@@ -138,6 +138,9 @@ function M.new(opts)
 
 	function state:cancel()
 		cancel_timer(state)
+		if state.sound_url then
+			sound.stop(state.sound_url)
+		end
 		state.active = false
 		state.ready_for_final = false
 	end

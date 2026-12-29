@@ -1,0 +1,6 @@
+mesh: "/assets/submarines/virginia/vasub_photonics_mast.glb"
+name: "photonics_mast"
+materials {
+  name: "default"
+  material: "/main/submarines/virginia/submarine.material"
+}

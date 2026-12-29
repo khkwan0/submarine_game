@@ -1,0 +1,6 @@
+mesh: "/assets/submarines/virginia/vasub_radar_head.glb"
+name: "radar_head"
+materials {
+  name: "default"
+  material: "/main/submarines/virginia/submarine.material"
+}

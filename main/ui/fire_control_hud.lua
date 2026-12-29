@@ -484,16 +484,8 @@ function M.init()
         dragging_geo = false,
         drag_last_x = 0.0,
         drag_last_y = 0.0,
+        geo_collapsed = false,
     }
-
-    -- 1. Bottom-left GEO-PLOT toggle button (right next to TOWED ARRAY button)
-    state.geo_toggle_btn, state.geo_toggle_lbl = make_btn(
-        nil, 266.0, 46.0, 146.0, 36.0, "GEO-PLOT [M]", 0.84,
-        vmath.vector4(0.08, 0.25, 0.38, 0.90), vmath.vector4(0.75, 0.94, 1.0, 1.0)
-    )
-    gui.set_xanchor(state.geo_toggle_btn, gui.ANCHOR_LEFT)
-    gui.set_yanchor(state.geo_toggle_btn, gui.ANCHOR_BOTTOM)
-    gui.set_scale(state.geo_toggle_btn, vmath.vector3(0.58, 0.58, 1.0))
 
     -- Wire event notice toast
     state.wire_toast = gui.new_text_node(vmath.vector3(gui.get_width() * 0.5, 92.0, 0), "")
@@ -586,8 +578,12 @@ function M.init()
     gui.set_parent(state.geo_title, state.geo_header_bar)
 
     state.geo_scale_btn, state.geo_scale_lbl = make_btn(
-        state.geo_header_bar, 32.0, 0.0, 58.0, 16.0, "RNG 5k", 0.44,
+        state.geo_header_bar, 12.0, 0.0, 56.0, 16.0, "RNG 5k", 0.44,
         vmath.vector4(0.07, 0.25, 0.36, 0.96), vmath.vector4(0.88, 0.96, 1.0, 1.0)
+    )
+    state.geo_collapse_btn, state.geo_collapse_lbl = make_btn(
+        state.geo_header_bar, 53.0, 0.0, 20.0, 16.0, "_", 0.48,
+        vmath.vector4(0.10, 0.26, 0.38, 0.96), vmath.vector4(0.88, 0.96, 1.0, 1.0)
     )
     state.geo_close_btn, state.geo_close_lbl = make_btn(
         state.geo_header_bar, 75.0, 0.0, 20.0, 16.0, "X", 0.46,
@@ -943,10 +939,6 @@ function M.update(state, dt)
 
     local focus_kind = _G.focus_kind or "sub"
     local is_sub = (focus_kind == "sub")
-    gui.set_enabled(state.geo_toggle_btn, is_sub or focus_kind == "torpedo")
-    gui.set_color(state.geo_toggle_lbl, state.geo_open
-        and vmath.vector4(0.32, 1.0, 0.58, 1.0)
-        or  vmath.vector4(0.75, 0.94, 1.0, 1.0))
 
     -- Update Torpedo Fire Control Panel
     local te, fc, sel_idx, total_t = get_selected_torp(state)
@@ -1121,17 +1113,31 @@ function M.on_input(state, action_id, action)
         return false
     end
 
-    if gui.is_enabled(state.geo_toggle_btn) and gui.pick_node(state.geo_toggle_btn, action.x, action.y) then
-        state.geo_open = not state.geo_open
-        if state.geo_open then state.plot_accum = 1.0 end
-        return true
-    end
-
     -- Geo-Plot interactions (buttons, drag-to-reposition, click-to-steer waypoint)
     if state.geo_open and gui.is_enabled(state.geo_panel) then
         if gui.pick_node(state.geo_close_btn, action.x, action.y) then
             state.geo_open = false
             state.dragging_geo = false
+            return true
+        elseif gui.pick_node(state.geo_collapse_btn, action.x, action.y) then
+            state.geo_collapsed = not state.geo_collapsed
+            local p = gui.get_position(state.geo_panel)
+            if state.geo_collapsed then
+                gui.set_size(state.geo_panel, vmath.vector3(GEO_PANEL_W, 22.0, 0))
+                gui.set_position(state.geo_panel, vmath.vector3(p.x, p.y + (GEO_PANEL_H - 22.0) * 0.5, p.z))
+                gui.set_position(state.geo_header_bar, vmath.vector3(0.0, 0.0, 0))
+                gui.set_enabled(state.geo_map, false)
+                gui.set_enabled(state.geo_footer_bar, false)
+                gui.set_text(state.geo_collapse_lbl, "+")
+            else
+                gui.set_size(state.geo_panel, vmath.vector3(GEO_PANEL_W, GEO_PANEL_H, 0))
+                gui.set_position(state.geo_panel, vmath.vector3(p.x, p.y - (GEO_PANEL_H - 22.0) * 0.5, p.z))
+                gui.set_position(state.geo_header_bar, vmath.vector3(0.0, GEO_PANEL_H * 0.5 - 11.0, 0))
+                gui.set_enabled(state.geo_map, true)
+                gui.set_enabled(state.geo_footer_bar, true)
+                gui.set_text(state.geo_collapse_lbl, "_")
+                state.plot_accum = 1.0
+            end
             return true
         elseif gui.pick_node(state.geo_scale_btn, action.x, action.y) then
             state.plot_scale_idx = (state.plot_scale_idx % #PLOT_SCALES_YD) + 1

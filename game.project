@@ -32,6 +32,9 @@ split_large_meshes = 1
 [collection]
 max_instances = 8192
 
+[factory]
+max_count = 512
+
 [sound]
 max_component_count = 128
 

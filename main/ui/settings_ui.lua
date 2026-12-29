@@ -40,6 +40,45 @@ local function clamp(v, lo, hi)
     return v
 end
 
+local SAVE_FILE = sys.get_save_file("subgame", "settings")
+
+local function save_settings()
+    local data = {
+        music_volume = _G.music_volume,
+        sfx_volume = _G.sfx_volume,
+        quality_index = _G.quality_index,
+        render_scale = _G.render_scale,
+        fullscreen_mode = _G.fullscreen_mode,
+        target_resolution = _G.target_resolution,
+    }
+    pcall(sys.save, SAVE_FILE, data)
+end
+
+local function load_settings()
+    if _G.settings_loaded then return end
+    _G.settings_loaded = true
+    local ok, data = pcall(sys.load, SAVE_FILE)
+    if not ok or type(data) ~= "table" then return end
+    if type(data.music_volume) == "number" then
+        _G.music_volume = clamp(data.music_volume, 0.0, 1.0)
+    end
+    if type(data.sfx_volume) == "number" then
+        _G.sfx_volume = clamp(data.sfx_volume, 0.0, 1.0)
+    end
+    if type(data.quality_index) == "number" then
+        _G.quality_index = clamp(math.floor(data.quality_index), 1, #quality.PRESETS)
+    end
+    if type(data.render_scale) == "number" then
+        _G.render_scale = clamp(data.render_scale, 0.25, 1.0)
+    end
+    if type(data.fullscreen_mode) == "boolean" then
+        _G.fullscreen_mode = data.fullscreen_mode
+    end
+    if type(data.target_resolution) == "table" and type(data.target_resolution.w) == "number" and type(data.target_resolution.h) == "number" then
+        _G.target_resolution = { w = data.target_resolution.w, h = data.target_resolution.h }
+    end
+end
+
 local function make_button(parent, x, y, w, h, text, color)
     local box = gui.new_box_node(vmath.vector3(x, y, 0), vmath.vector3(w, h, 0))
     gui.set_parent(box, parent)
@@ -152,6 +191,16 @@ local function refresh(state)
 
     gui.set_color(state.win_btn.box, is_fs and COL_BTN or COL_BTN_ACTIVE)
     gui.set_color(state.fs_btn.box, is_fs and COL_BTN_ACTIVE or COL_BTN)
+
+    local function update_slider(sl, val)
+        if not sl then return end
+        local v = clamp(tonumber(val) or 0, 0, 1)
+        gui.set_size(sl.fill, vmath.vector3(sl.width * v, 10, 0))
+        gui.set_position(sl.thumb, vmath.vector3(-sl.width * 0.5 + sl.width * v, 0, 0))
+        gui.set_text(sl.pct, string.format("%d%%", math.floor(v * 100 + 0.5)))
+    end
+    update_slider(state.music_slider, _G.music_volume == nil and 0.15 or _G.music_volume)
+    update_slider(state.sfx_slider, _G.sfx_volume == nil and 1.0 or _G.sfx_volume)
 end
 
 local function get_native_display_size()
@@ -208,6 +257,7 @@ local function apply_display_mode(state, fullscreen)
     else
         set_status(state, "defos NOT LOADED: Run Project > Fetch Libraries & Rebuild in Defold", true)
     end
+    save_settings()
     refresh(state)
 end
 
@@ -253,16 +303,19 @@ local function apply_resolution(state, res)
         resize_os_view(res.w, res.h)
         set_status(state, string.format("RESIZED WINDOW TO %s (%s)", res.label, res.detail), false)
     end
+    save_settings()
     refresh(state)
 end
 
 local function apply_scale(state, s)
     _G.render_scale = s.val
+    save_settings()
     set_status(state, string.format("3D RENDER SCALE SET TO %s (GUI stays native)", s.label), false)
     refresh(state)
 end
 
 function M.init()
+    load_settings()
     if _G.render_scale == nil then
         _G.render_scale = 1.0
     end
@@ -280,44 +333,75 @@ function M.init()
     gui.set_adjust_mode(root, gui.ADJUST_FIT)
     gui.set_enabled(root, false)
 
-    local border = gui.new_box_node(vmath.vector3(0, 0, 0), vmath.vector3(544, 456, 0))
+    local border = gui.new_box_node(vmath.vector3(0, 0, 0), vmath.vector3(544, 544, 0))
     gui.set_parent(border, root)
     gui.set_color(border, COL_BORDER)
     gui.set_inherit_alpha(border, false)
 
-    local panel = gui.new_box_node(vmath.vector3(0, 0, 0), vmath.vector3(540, 452, 0))
+    local panel = gui.new_box_node(vmath.vector3(0, 0, 0), vmath.vector3(540, 540, 0))
     gui.set_parent(panel, border)
     gui.set_color(panel, COL_PANEL)
     gui.set_inherit_alpha(panel, false)
 
-    make_text(panel, 0, 194, "SETTINGS  //  PAUSED", COL_ACCENT, 1.05)
-    local info_lbl = make_text(panel, 0, 160, "", COL_MUTED, 0.72)
+    make_text(panel, 0, 238, "SETTINGS  //  PAUSED", COL_ACCENT, 1.05)
+    local info_lbl = make_text(panel, 0, 204, "", COL_MUTED, 0.72)
 
-    make_text(panel, 0, 126, "DISPLAY MODE", COL_TEXT, 0.8)
-    local win_btn = make_button(panel, -82, 92, 150, 32, "WINDOWED", COL_BTN)
-    local fs_btn  = make_button(panel,  82, 92, 150, 32, "FULLSCREEN", COL_BTN_ACTIVE)
+    make_text(panel, 0, 170, "DISPLAY MODE", COL_TEXT, 0.8)
+    local win_btn = make_button(panel, -82, 136, 150, 32, "WINDOWED", COL_BTN)
+    local fs_btn  = make_button(panel,  82, 136, 150, 32, "FULLSCREEN", COL_BTN_ACTIVE)
 
-    make_text(panel, 0, 48, "RESOLUTION PRESET", COL_TEXT, 0.8)
+    make_text(panel, 0, 92, "RESOLUTION PRESET", COL_TEXT, 0.8)
     local res_btns = {}
     for i, r in ipairs(RESOLUTIONS) do
         local x = (i - 3) * 102
-        res_btns[i] = make_button(panel, x, 14, 96, 36, r.label .. "\n" .. r.detail, COL_BTN)
+        res_btns[i] = make_button(panel, x, 58, 96, 36, r.label .. "\n" .. r.detail, COL_BTN)
     end
 
-    make_text(panel, 0, -32, "3D RENDER SCALE (PERFORMANCE)", COL_TEXT, 0.8)
+    make_text(panel, 0, 12, "3D RENDER SCALE (PERFORMANCE)", COL_TEXT, 0.8)
     local scale_btns = {}
     for i, s in ipairs(RENDER_SCALES) do
         local x = (i - 3) * 92
-        scale_btns[i] = make_button(panel, x, -66, 82, 32, s.label, COL_BTN)
+        scale_btns[i] = make_button(panel, x, -22, 82, 32, s.label, COL_BTN)
     end
 
-    make_text(panel, 0, -110, "GRAPHICS QUALITY", COL_TEXT, 0.8)
-    local gfx_btn = make_button(panel, 0, -142, 180, 32, "GFX: " .. quality.current().name, COL_BTN_ACTIVE)
+    make_text(panel, 0, -66, "GRAPHICS QUALITY", COL_TEXT, 0.8)
+    local gfx_btn = make_button(panel, 0, -98, 180, 32, "GFX: " .. quality.current().name, COL_BTN_ACTIVE)
+
+    if _G.music_volume == nil then _G.music_volume = 0.15 end
+    if _G.sfx_volume == nil then _G.sfx_volume = 1.0 end
+
+    make_text(panel, 0, -134, "AUDIO VOLUME", COL_TEXT, 0.8)
+
+    local function make_slider(y, label_text, val)
+        local track_w = 240
+        local lbl = make_text(panel, -172, y, label_text, COL_TEXT, 0.72)
+        local track = gui.new_box_node(vmath.vector3(10, y, 0), vmath.vector3(track_w, 10, 0))
+        gui.set_parent(track, panel)
+        gui.set_color(track, COL_BTN)
+        gui.set_inherit_alpha(track, false)
+
+        local fill = gui.new_box_node(vmath.vector3(-track_w * 0.5, 0, 0), vmath.vector3(track_w * val, 10, 0))
+        gui.set_parent(fill, track)
+        gui.set_pivot(fill, gui.PIVOT_W)
+        gui.set_color(fill, COL_BTN_ACTIVE)
+        gui.set_inherit_alpha(fill, false)
+
+        local thumb = gui.new_box_node(vmath.vector3(-track_w * 0.5 + track_w * val, 0, 0), vmath.vector3(14, 22, 0))
+        gui.set_parent(thumb, track)
+        gui.set_color(thumb, COL_ACCENT)
+        gui.set_inherit_alpha(thumb, false)
+
+        local pct = make_text(panel, 174, y, string.format("%d%%", math.floor(val * 100 + 0.5)), COL_TEXT, 0.72)
+        return { lbl = lbl, track = track, fill = fill, thumb = thumb, pct = pct, width = track_w }
+    end
+
+    local music_slider = make_slider(-162, "MUSIC", _G.music_volume)
+    local sfx_slider   = make_slider(-190, "SOUND", _G.sfx_volume)
 
     local init_msg = has_defos() and "Press ESC to resume" or "defos NOT LOADED: Run Project > Fetch Libraries & Rebuild"
-    local status_lbl = make_text(panel, 0, -172, init_msg, has_defos() and COL_MUTED or COL_WARN, 0.66)
-    local resume_btn = make_button(panel, -96, -200, 176, 34, "RESUME [ESC]", COL_RESUME)
-    local quit_btn   = make_button(panel,  96, -200, 140, 34, "QUIT", COL_QUIT)
+    local status_lbl = make_text(panel, 0, -216, init_msg, has_defos() and COL_MUTED or COL_WARN, 0.66)
+    local resume_btn = make_button(panel, -96, -244, 176, 34, "RESUME [ESC]", COL_RESUME)
+    local quit_btn   = make_button(panel,  96, -244, 140, 34, "QUIT", COL_QUIT)
 
     local state = {
         root = root,
@@ -329,6 +413,9 @@ function M.init()
         res_btns = res_btns,
         scale_btns = scale_btns,
         gfx_btn = gfx_btn,
+        music_slider = music_slider,
+        sfx_slider = sfx_slider,
+        dragging_slider = nil,
         resume_btn = resume_btn,
         quit_btn = quit_btn,
         last_w = 0,
@@ -380,6 +467,48 @@ function M.on_input(state, action_id, action)
         return false
     end
 
+    if action_id == hash("touch") then
+        local function set_slider_from_action(which, sl)
+            local p = gui.get_screen_position(sl.track)
+            local sz = gui.get_size(sl.track)
+            local half_w = sz.x * 0.5
+            local s_pos_left = gui.screen_to_local(sl.track, vmath.vector3(action.x, action.y, 0))
+            local t = clamp((s_pos_left.x + half_w) / math.max(1, sz.x), 0.0, 1.0)
+            if which == "music" then
+                _G.music_volume = t
+            else
+                _G.sfx_volume = t
+            end
+            refresh(state)
+        end
+
+        if action.released then
+            if state.dragging_slider then
+                save_settings()
+            end
+            state.dragging_slider = nil
+        elseif state.dragging_slider == "music" then
+            set_slider_from_action("music", state.music_slider)
+            return true
+        elseif state.dragging_slider == "sfx" then
+            set_slider_from_action("sfx", state.sfx_slider)
+            return true
+        end
+
+        if action.pressed then
+            if gui.pick_node(state.music_slider.track, action.x, action.y) or gui.pick_node(state.music_slider.thumb, action.x, action.y) then
+                state.dragging_slider = "music"
+                set_slider_from_action("music", state.music_slider)
+                return true
+            end
+            if gui.pick_node(state.sfx_slider.track, action.x, action.y) or gui.pick_node(state.sfx_slider.thumb, action.x, action.y) then
+                state.dragging_slider = "sfx"
+                set_slider_from_action("sfx", state.sfx_slider)
+                return true
+            end
+        end
+    end
+
     if action_id == hash("touch") and action.pressed then
         if gui.pick_node(state.resume_btn.box, action.x, action.y) then
             M.set_open(state, false)
@@ -399,6 +528,7 @@ function M.on_input(state, action_id, action)
         end
         if gui.pick_node(state.gfx_btn.box, action.x, action.y) then
             local q = quality.cycle()
+            save_settings()
             set_status(state, "GRAPHICS QUALITY SET TO " .. q.name, false)
             refresh(state)
             return true

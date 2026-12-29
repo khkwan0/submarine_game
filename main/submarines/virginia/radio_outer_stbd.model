@@ -1,0 +1,6 @@
+mesh: "/assets/submarines/virginia/vasub_radio_outer_stbd.glb"
+name: "radio_outer_stbd"
+materials {
+  name: "default"
+  material: "/main/submarines/virginia/submarine.material"
+}
