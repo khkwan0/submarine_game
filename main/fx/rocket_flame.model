@@ -1,0 +1,6 @@
+mesh: "/main/fx/distortion_cyl.glb"
+name: "rocket_flame"
+materials {
+  name: "default"
+  material: "/main/fx/rocket_flame.material"
+}

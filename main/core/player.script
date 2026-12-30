@@ -14,14 +14,83 @@ go.property("turn_rate", 0.35)
 
 local BASE_ROT = vmath.quat_rotation_y(math.pi)
 
+local TRANSIENT_PRIORITY = {
+    WINCH   = 1,
+    TRIM    = 2,
+    FLOW    = 3,
+    CLANK   = 4,
+    VENT    = 5,
+    HATCH   = 6,
+    BALLAST = 7,
+    KNUCKLE = 8,
+    CAV     = 9,
+    SNORKEL = 10,
+    LAUNCH  = 11,
+    MISSILE = 12,
+    PING    = 13,
+}
+
 local function tanh_fn(x)
     local cx = math.max(-10.0, math.min(10.0, x))
     local e2 = math.exp(2.0 * cx)
     return (e2 - 1.0) / (e2 + 1.0)
 end
 
+-- Lower bow meets the surface while the dome center is still above the waterline.
+local BOW_CONTACT_Y = 8.0
+local GRAVITY_FPS2 = 32.2
+-- Gameplay recharge, not a real HPAC cycle: empty banks refill in 48 s with the snorkel up.
+local HP_AIR_READY = 0.95
+local HP_AIR_BLOW_SEC = 10.0
+local HP_AIR_RECHARGE_SEC = 48.0
+
+local function publish_hp_air(port, stbd, charging)
+    _G.hp_air_port = port
+    _G.hp_air_stbd = stbd
+    _G.hp_air_charging = charging == true
+    _G.hp_air_ready = (port >= HP_AIR_READY) and (stbd >= HP_AIR_READY)
+end
+
+local function bow_lever_ft()
+    local dome = (specs.active_sonar and specs.active_sonar.bow_dome_local) or vmath.vector3(0.0, 0.0, -70.0)
+    local scale = go.get_scale()
+    local sz = (scale and scale.z) or 1.0
+    return math.max(40.0, math.abs(dome.z) * sz)
+end
+
+local function player_bow_world(pos, rot)
+    local dome = (specs.active_sonar and specs.active_sonar.bow_dome_local) or vmath.vector3(0.0, 0.0, -70.0)
+    local scale = go.get_scale()
+    return pos + vmath.rotate(rot, vmath.mul_per_elem(dome, scale))
+end
+
+local function begin_post_blow_recovery(self, surfaced)
+    local already = self.post_blow_leveling
+    self.post_blow_leveling = true
+    _G.ordered_pitch_deg = 0.0
+    self.ord_pref_manual_pitch = false
+    self.manual_pitch_override = false
+    self.auto_leveling = true
+    if surfaced then
+        _G.target_depth_ft = 0.0
+        if not already then
+            -- Keep the blow climb so the hull coasts through a peak, then gravity takes the fall.
+            self.broach_heave_ft = self.broach_heave_ft or 0.0
+            self.broach_heave_vel = math.max(self.broach_heave_vel or 0.0, self.last_blow_climb_fps or 0.0)
+            self.bow_slap_done = false
+            self.prev_bow_y = nil
+        end
+    elseif not already then
+        self.bow_slap_done = true
+        _G.target_depth_ft = _G.depth_ft or 0.0
+    end
+end
+
 function init(self)
     _G.depth_control_scheme = _G.depth_control_scheme or "ordered_preference"
+    _G.emergency_blow_active = false
+    publish_hp_air(1.0, 1.0, false)
+    _G.snorkel_raised = _G.snorkel_raised == true
     _G.throttle = _G.throttle or 0.67
     _G.current_throttle = _G.throttle
     _G.depth_ft = _G.depth_ft or 400.0
@@ -34,6 +103,8 @@ function init(self)
     _G.depth_light = 1.0
     _G.rudder_order = _G.rudder_order or 0.0
     _G.rudder_angle_norm = _G.rudder_angle_norm or 0.0
+    _G.planes_min_depth_ft = specs.planes_min_depth_ft or 60.0
+    _G.pitch_controls_locked = (_G.depth_ft or 400.0) < _G.planes_min_depth_ft
 
     local pos = go.get_position()
     pos.z = self.start_z
@@ -50,6 +121,13 @@ function init(self)
     self.ord_pref_manual_pitch = false
     self.depth_locked_by_user = false
     self.pre_level_pitch_deg = nil
+    self.was_blow_active = false
+    self.post_blow_leveling = false
+    self.broach_heave_ft = 0.0
+    self.broach_heave_vel = 0.0
+    self.last_blow_climb_fps = 0.0
+    self.bow_slap_done = false
+    self.prev_bow_y = nil
     self.last_pitch_seq = _G.pitch_manual_seq
     self.last_depth_seq = _G.depth_manual_seq or 0
     self.grounded = false
@@ -86,12 +164,45 @@ function update(self, dt)
         return
     end
 
-    -- Smooth exponential ease for heavy submarine hull inertia (universal world_object damage speed multiplier)
+    -- Smooth exponential ease for heavy submarine hull inertia (universal world_object damage speed multiplier
+    -- and hydrodynamic form drag from open VLS silo lids / torpedo shutters / sail mast lids)
+    if _G.emergency_blow_active == true then
+        -- A blow already underway keeps going on the air already dumped into the ballast tanks.
+        -- A new blow needs charged banks.
+        if (not self.was_blow_active) and (_G.hp_air_ready ~= true) then
+            _G.emergency_blow_active = false
+        else
+            -- Emergency surface procedure: answer the blow with Ahead Flank
+            _G.throttle = 1.35
+        end
+    end
+    do
+        local port = _G.hp_air_port or 1.0
+        local stbd = _G.hp_air_stbd or 1.0
+        if _G.emergency_blow_active == true then
+            local drain = dt / HP_AIR_BLOW_SEC
+            port = math.max(0.0, port - drain)
+            stbd = math.max(0.0, stbd - drain)
+        end
+        local charging = (_G.snorkel_raised == true) and (not _G.emergency_blow_active) and (port < 1.0 or stbd < 1.0)
+        if charging then
+            local add = dt / HP_AIR_RECHARGE_SEC
+            port = math.min(1.0, port + add)
+            stbd = math.min(1.0, stbd + add)
+        end
+        publish_hp_air(port, stbd, charging)
+    end
     local target = _G.throttle or 1.0
     local spd_mult = world_object.speed_multiplier(self)
     if spd_mult < 1.0 then
         target = math.max(-spd_mult, math.min(spd_mult, target))
     end
+    local open_silos = _G.open_silo_count or 0
+    local open_shutters = _G.open_shutter_count or 0
+    local open_mast_lids = _G.open_mast_lid_count or 0
+    local raised_masts = _G.raised_mast_count or 0
+    local hatch_drag_mult = 1.0 / (1.0 + open_silos * 0.045 + open_shutters * 0.012 + open_mast_lids * 0.003 + raised_masts * 0.015)
+    target = target * hatch_drag_mult
     local current = _G.current_throttle or target
     local t = 1.0 - math.exp(-self.inertia * dt)
     current = current + (target - current) * t
@@ -108,8 +219,15 @@ function update(self, dt)
 
     local is_sub = ((_G.focus_kind or "sub") == "sub")
     local plane_ord = is_sub and (_G.plane_order or 0.0) or 0.0
+    local planes_min_ft = specs.planes_min_depth_ft or 60.0
+    _G.planes_min_depth_ft = planes_min_ft
+    local blow_now = (_G.emergency_blow_active == true)
+    -- Above periscope depth the screw is too close to the surface: hold even keel and
+    -- change depth with ballast tanks. Emergency blow / post-blow recovery keep their own pitch.
+    local planes_locked = (prev_depth_ft < planes_min_ft) and (not blow_now) and (not self.post_blow_leveling)
+    _G.pitch_controls_locked = planes_locked
     -- W/S nudges the ordered pitch angle directly (clamped to real-world +-25 deg bubble)
-    if math.abs(plane_ord) > 0.01 then
+    if (not planes_locked) and math.abs(plane_ord) > 0.01 then
         _G.ordered_pitch_deg = math.max(-25.0, math.min(25.0, (_G.ordered_pitch_deg or 0.0) + plane_ord * 16.0 * dt))
         _G.pitch_manual_seq = (_G.pitch_manual_seq or 0) + 1
     end
@@ -125,9 +243,43 @@ function update(self, dt)
     local pitch_changed = ((_G.pitch_manual_seq or 0) ~= self.last_pitch_seq)
     if depth_changed then self.last_depth_seq = _G.depth_manual_seq or 0 end
     if pitch_changed then self.last_pitch_seq = _G.pitch_manual_seq or 0 end
+    if planes_locked then
+        pitch_changed = false
+    end
+
+    local blow_flag = (_G.emergency_blow_active == true)
+    if self.was_blow_active and (not blow_flag) then
+        -- Blow finished: drop the 22° rise order so the hull can fall and settle
+        begin_post_blow_recovery(self, prev_depth_ft <= 1.0)
+        if prev_depth_ft > 1.0 then
+            _G.target_depth_ft = prev_depth_ft
+        end
+    end
+    self.was_blow_active = blow_flag
+    if self.post_blow_leveling and pitch_changed then
+        self.post_blow_leveling = false
+    end
+    planes_locked = (prev_depth_ft < planes_min_ft) and (not blow_flag) and (not self.post_blow_leveling)
+    _G.pitch_controls_locked = planes_locked
+    if planes_locked then
+        pitch_changed = false
+    end
 
     local desired_pitch
-    if scheme == "ordered_preference" then
+    if self.post_blow_leveling then
+        desired_pitch = 0.0
+        _G.ordered_pitch_deg = 0.0
+    elseif planes_locked then
+        desired_pitch = 0.0
+        _G.ordered_pitch_deg = 0.0
+        self.ord_pref_manual_pitch = false
+        self.manual_pitch_override = false
+        self.auto_leveling = math.abs(depth_err) > 0.25
+        self.pre_level_pitch_deg = nil
+        if depth_changed then
+            self.depth_locked_by_user = true
+        end
+    elseif scheme == "ordered_preference" then
         local dir_sign = (forward_fps >= 0.0) and 1.0 or -1.0
         if depth_changed then
             self.ord_pref_manual_pitch = false
@@ -260,29 +412,61 @@ function update(self, dt)
     -- Critically-damped 2nd-order hull pitch inertia scaled by water flow over dive planes:
     -- near-zero plane authority at All Stop (restores level), heavy at Ahead 1/3, crisp at Ahead 2/3, fast at Full/Flank
     local abs_thr = math.abs(current)
-    local flow_k = math.max(0.22, math.min(1.40, 0.22 + (abs_thr / 0.67) * 0.78))
-    local eff_desired_pitch = (abs_thr < specs.all_stop_threshold) and 0.0 or desired_pitch
-    local omega = 1.85 * flow_k
-    local pitch_err = eff_desired_pitch - self.pitch
-    local pitch_acc = (omega * omega) * pitch_err - (2.0 * omega) * (self.pitch_vel or 0.0)
-    self.pitch_vel = (self.pitch_vel or 0.0) + pitch_acc * dt
-    self.pitch = math.max(-0.45, math.min(0.45, self.pitch + self.pitch_vel * dt))
+    if self.post_blow_leveling then
+        -- Free fall while the bow is clear, then a slower water-damped settle after the slap.
+        local bow_clear = (not self.bow_slap_done) and ((self.prev_bow_y == nil) or (self.prev_bow_y > BOW_CONTACT_Y))
+        local pitch_acc
+        if bow_clear then
+            -- Gravity coasts any leftover pitch-up through the peak, then speeds the bow down.
+            local lever = bow_lever_ft()
+            local cos_p = math.max(0.40, math.cos(self.pitch))
+            pitch_acc = -GRAVITY_FPS2 / (lever * cos_p)
+        else
+            pitch_acc = -2.10 * self.pitch - 2.30 * (self.pitch_vel or 0.0)
+        end
+        self.pitch_vel = (self.pitch_vel or 0.0) + pitch_acc * dt
+        self.pitch = math.max(-0.10, math.min(0.45, self.pitch + self.pitch_vel * dt))
+    else
+        local flow_k = math.max(0.22, math.min(1.40, 0.22 + (abs_thr / 0.67) * 0.78))
+        local eff_desired_pitch = (abs_thr < specs.all_stop_threshold) and 0.0 or desired_pitch
+        local omega = 1.85 * flow_k
+        local pitch_err = eff_desired_pitch - self.pitch
+        local pitch_acc = (omega * omega) * pitch_err - (2.0 * omega) * (self.pitch_vel or 0.0)
+        self.pitch_vel = (self.pitch_vel or 0.0) + pitch_acc * dt
+        self.pitch = math.max(-0.45, math.min(0.45, self.pitch + self.pitch_vel * dt))
+    end
     _G.pitch_deg = math.deg(self.pitch)
 
+    local blow_active = (_G.emergency_blow_active == true) and (prev_depth_ft > 0.25)
+    if _G.emergency_blow_active and prev_depth_ft <= 0.25 then
+        _G.emergency_blow_active = false
+        blow_active = false
+        begin_post_blow_recovery(self, true)
+    end
+
     -- True 3D kinematics: depth changes from forward/backward motion & pitch angle,
-    -- OR via noisy ballast tank buoyancy when at an ALL STOP bell.
+    -- OR via noisy ballast tank buoyancy when at an ALL STOP bell,
+    -- OR via ballast while shallower than planes_min_depth_ft (surface dive / rise),
+    -- OR via rapid Emergency Main Ballast Tank (EMBT) blow.
     local actual_vz_depth = -forward_fps * math.sin(self.pitch)
     local at_all_stop = math.abs(current) < specs.all_stop_threshold
     local depth_err = target_depth_ft - prev_depth_ft
     local ballast_active = false
-    if at_all_stop and math.abs(depth_err) > 0.25 then
+    if blow_active then
+        local blow_rate = 16.0 -- ft/s rapid emergency ascent (~960 ft/min)
+        actual_vz_depth = math.min(actual_vz_depth, 0.0) - blow_rate
+        ballast_active = true
+        -- Force nose-up attitude during emergency blow
+        _G.ordered_pitch_deg = 22.0
+        _G.target_depth_ft = 0.0
+    elseif (at_all_stop or planes_locked) and math.abs(depth_err) > 0.25 then
         local ballast_rate = specs.ballast_rate_fps -- ft/s vertical buoyancy rate
         local dir = (depth_err > 0.0) and 1.0 or -1.0
         actual_vz_depth = dir * math.min(ballast_rate, math.abs(depth_err) / math.max(dt, 0.001))
         ballast_active = true
     end
     _G.ballast_active = ballast_active
-    _G.ballast_noise = ballast_active and specs.ballast_noise or 0.0
+    _G.ballast_noise = blow_active and 1.0 or (ballast_active and specs.ballast_noise or 0.0)
     local depth_ft = math.max(0.0, prev_depth_ft + actual_vz_depth * dt)
     if (self.auto_leveling or ballast_active) and math.abs(target_depth_ft - depth_ft) < 0.25 then
         depth_ft = target_depth_ft
@@ -297,6 +481,46 @@ function update(self, dt)
     _G.depth_ft = depth_ft
     _G.depth_m = depth_ft / 3.28084
     _G.sub_auto_leveling = self.auto_leveling
+    if blow_active then
+        local climb_fps = (prev_depth_ft - depth_ft) / math.max(dt, 0.001)
+        if climb_fps > 2.0 then
+            self.last_blow_climb_fps = climb_fps
+        end
+    end
+
+    -- Broach heave is visual/physical offset above the normal surfaced waterline.
+    -- Gameplay depth stays clamped at 0; the hull can still rise, fall, and settle.
+    local heave = self.broach_heave_ft or 0.0
+    local heave_vel = self.broach_heave_vel or 0.0
+    if self.post_blow_leveling or math.abs(heave) > 0.01 or math.abs(heave_vel) > 0.01 then
+        local hacc
+        if self.post_blow_leveling and (not self.bow_slap_done) then
+            -- Ballistic broach: gravity slows the climb, then accelerates the fall after the peak.
+            hacc = -GRAVITY_FPS2
+            if heave_vel < 0.0 then
+                local near = 0.0
+                if heave < 2.5 then
+                    near = math.max(0.0, math.min(1.0, (2.5 - heave) / 2.5))
+                end
+                hacc = -GRAVITY_FPS2 * (1.0 - near) - 5.0 * heave_vel * near
+                if heave < 0.0 then
+                    hacc = hacc - 16.0 * heave
+                end
+            end
+        else
+            local omega_h = 2.05
+            local zeta_h = 0.50
+            hacc = -(omega_h * omega_h) * heave - (2.0 * zeta_h * omega_h) * heave_vel
+        end
+        heave_vel = heave_vel + hacc * dt
+        heave = math.max(-2.4, math.min(8.0, heave + heave_vel * dt))
+        if (not self.post_blow_leveling) and math.abs(heave) < 0.04 and math.abs(heave_vel) < 0.08 then
+            heave = 0.0
+            heave_vel = 0.0
+        end
+        self.broach_heave_ft = heave
+        self.broach_heave_vel = heave_vel
+    end
     local depth = _G.depth_m
     local prev_depth = prev_depth_ft / 3.28084
     local depth_vel = (depth - prev_depth) / math.max(dt, 0.001)
@@ -355,9 +579,10 @@ function update(self, dt)
     else
         turn_eff = 1.05
     end
+    local surf_trim_rad = (depth_ft < 12.0) and (math.rad(1.7) * (1.0 - math.max(0.0, depth_ft / 12.0))) or 0.0
     self.yaw = self.yaw + self.rudder_angle * self.turn_rate * turn_eff * current * dt
     local yaw_quat = vmath.quat_rotation_y(self.yaw)
-    go.set_rotation(yaw_quat * BASE_ROT * vmath.quat_rotation_x(self.pitch))
+    go.set_rotation(yaw_quat * BASE_ROT * vmath.quat_rotation_x(self.pitch + surf_trim_rad))
     -- Convert yaw (radians) to compass bearing [0..360) and live turn rate (deg/s)
     local deg = (-math.deg(self.yaw)) % 360.0
     _G.heading_deg = deg
@@ -377,17 +602,18 @@ function update(self, dt)
     local slip = math.abs(spin - current) * 0.30
     local effective_rpm = math.abs(spin) + slip
     local cav_onset = (specs.cav_onset_factor or 0.42) * math.sqrt(pressure_atm)
+    if open_silos > 0 then
+        -- Open 105 deg VLS doors trigger local flow cavitation earlier at shallow depth (suppressed at depth by pressure_atm)
+        cav_onset = cav_onset * math.max(0.60, 1.0 - open_silos * 0.06)
+    end
     _G.cav_onset = cav_onset
     _G.cavitation = math.max(0.0, math.min(1.0, (effective_rpm - cav_onset) / 0.50))
-    if _G.ballast_active then
-        _G.cavitation = math.max(_G.cavitation, _G.ballast_noise or 0.45)
-    end
 
     -- Ambient sunlight attenuation with depth (brighter curve so 400 ft stays clearly lit)
     local depth_norm = math.max(0.0, math.min(1.0, (depth - 15.0) / 185.0))
     _G.depth_light = 1.45 - 0.65 * math.pow(depth_norm, 0.75)
 
-    -- Move forward along heading and displace vertically (-7 ft waterline offset keeps shroud submerged at 0 ft)
+    -- Move forward along heading and displace vertically (-6.5 ft waterline offset keeps shroud submerged while showing upper hull casing)
     local forward = vmath.rotate(yaw_quat, vmath.vector3(0.0, 0.0, 1.0))
     local pos = go.get_position()
 
@@ -402,7 +628,7 @@ function update(self, dt)
 
     local step_ft = self.speed * current * dt
     local next_pos = pos + forward * step_ft
-    next_pos.y = -depth_ft - 12.0
+    next_pos.y = -depth_ft - 6.5 + (self.broach_heave_ft or 0.0)
 
     if self.hit_cooldown > 0.0 then
         self.hit_cooldown = math.max(0.0, self.hit_cooldown - dt)
@@ -411,6 +637,43 @@ function update(self, dt)
     -- Wall collision temporarily disabled
     pos = next_pos
     go.set_position(pos)
+    msg.post("/camera", "sync_sub_pos", { pos = pos })
+
+    local bow = player_bow_world(pos, go.get_rotation())
+    if self.post_blow_leveling and (not self.bow_slap_done) then
+        local prev_by = self.prev_bow_y
+        if prev_by and prev_by > BOW_CONTACT_Y and bow.y <= BOW_CONTACT_Y and (self.pitch_vel or 0.0) < 0.0 then
+            -- Bow slap: displace water, kill most of the fall rate, then settle.
+            self.bow_slap_done = true
+            self.pitch_vel = (self.pitch_vel or 0.0) * 0.30
+            self.broach_heave_vel = -4.4
+            local fall_spd = math.max(10.0, math.abs(prev_by - bow.y) / math.max(dt, 0.001))
+            msg.post("/splash_fx", "splash", {
+                pos = vmath.vector3(bow.x, 0.0, bow.z),
+                size = 14.0,
+                speed = fall_spd,
+                kind = "entry",
+            })
+            msg.post("/camera", "shake", { intensity = 2.8, duration = 0.55 })
+        elseif (prev_by == nil) and bow.y <= BOW_CONTACT_Y then
+            self.bow_slap_done = true
+        end
+    end
+    self.prev_bow_y = bow.y
+
+    if self.post_blow_leveling then
+        local settled = self.bow_slap_done
+            and math.abs(self.pitch or 0.0) < 0.018
+            and math.abs(self.pitch_vel or 0.0) < 0.025
+            and math.abs(self.broach_heave_ft or 0.0) < 0.12
+            and math.abs(self.broach_heave_vel or 0.0) < 0.22
+        if settled then
+            self.post_blow_leveling = false
+            self.auto_leveling = false
+            self.broach_heave_ft = 0.0
+            self.broach_heave_vel = 0.0
+        end
+    end
     _G.last_step_yd = math.abs(step_ft) / 3.0
     _G.hull_impact = false
     self.grounded = false
@@ -446,13 +709,14 @@ function update(self, dt)
     if not active_trans then
         local ordered_telegraph = _G.telegraph or current
         local crashback = (current > 0.25 and ordered_telegraph <= -0.50) or (current < -0.25 and ordered_telegraph >= 0.50)
+        -- Ranked loudest-first (CAV 132 > KNUCKLE 127 > BALLAST 124 > TRIM 114 > WINCH 104 dB)
         if crashback then
             active_trans = "CAV"
-        elseif _G.ballast_active then
-            active_trans = "BALLAST"
         elseif math.abs(self.rudder_angle) > 0.22 and math.abs(current) > 0.70 then
             -- Sharp turn above Ahead 2/3 (~14 kts) produces a detectable rudder knuckle; gentle turns stay quiet
             active_trans = "KNUCKLE"
+        elseif _G.ballast_active then
+            active_trans = "BALLAST"
         elseif math.abs(self.pitch) > 0.20 and math.abs(current) > 0.68 then
             -- Steep depth change above Ahead 2/3 creates distinct trim / hydrodynamic noise
             active_trans = "TRIM"
@@ -470,9 +734,14 @@ end
 
 function on_message(self, message_id, message, sender)
     if message_id == hash("emit_transient") and message and message.kind then
-        self.transient_kind = message.kind
-        self.transient_timer = math.max(self.transient_timer or 0.0, message.duration or 3.0)
-        _G.player_transient = self.transient_kind
+        local new_prio = TRANSIENT_PRIORITY[message.kind] or 0
+        local cur_prio = (self.transient_timer and self.transient_timer > 0.0 and self.transient_kind)
+            and (TRANSIENT_PRIORITY[self.transient_kind] or 0) or 0
+        if new_prio >= cur_prio then
+            self.transient_kind = message.kind
+            self.transient_timer = math.max(self.transient_timer or 0.0, message.duration or 3.0)
+            _G.player_transient = self.transient_kind
+        end
     elseif message_id == hash("reset_state") then
         local hdg = (message and message.heading_deg) or 0.0
         local thr = (message and message.throttle) or 0.67
@@ -490,15 +759,27 @@ function on_message(self, message_id, message, sender)
         self.ord_pref_manual_pitch = false
         self.depth_locked_by_user = false
         self.pre_level_pitch_deg = nil
+        self.was_blow_active = false
+        self.post_blow_leveling = false
+        self.broach_heave_ft = 0.0
+        self.broach_heave_vel = 0.0
+        self.last_blow_climb_fps = 0.0
+        self.bow_slap_done = false
+        self.prev_bow_y = nil
+        _G.emergency_blow_active = false
+        publish_hp_air(1.0, 1.0, false)
+        _G.pitch_controls_locked = math.abs(y) < (specs.planes_min_depth_ft or 60.0)
         self.grounded = false
         self.hit_cooldown = 0.0
         self.creak_timer = 0.0
         self.transient_timer = 0.0
         self.transient_kind = nil
+        self.transient_priority = 0
         self.triggered = false
         _G.depth_control_scheme = (message and message.depth_control_scheme) or "ordered_preference"
         _G.throttle = thr
         _G.current_throttle = thr
+        _G.current_spin = thr
         _G.depth_ft = math.abs(y)
         _G.target_depth_ft = math.abs(y)
         _G.depth_m = _G.depth_ft / 3.28084

@@ -387,9 +387,9 @@ function M.evaluate_seeker_cone(torp_pos, torp_rot, sonar_spec, active_on, layer
                     local across_layer = (torp_depth < lyr and c_depth > lyr) or (torp_depth > lyr and c_depth < lyr)
 
                     local act_eff_rng = active_on and (act_max * taper * (across_layer and lyr_act or 1.0)) or 0.0
-                    local pas_noise = cand.noise or 0.5
-                    -- Louder targets & decoys are heard further passively; very quiet natural-circ subs require close range or active ping
-                    local noise_scale = clamp(0.30 + pas_noise * 0.72, 0.28, 1.35)
+                    local pas_noise_db = cand.noise_db or 100.0
+                    -- Louder targets & decoys (dB re 1 uPa @ 1 m) are heard further passively; quiet natural-circ subs (~94 dB) require close range or active ping
+                    local noise_scale = clamp(0.35 + (pas_noise_db - 94.0) * 0.022, 0.28, 1.40)
                     local pas_eff_rng = pas_max * taper * (across_layer and lyr_pas or 1.0) * noise_scale
 
                     local det_active = active_on and (dist <= act_eff_rng)
@@ -402,9 +402,10 @@ function M.evaluate_seeker_cone(torp_pos, torp_rot, sonar_spec, active_on, layer
                         local is_decoy = (cand.kind == "DECOY")
                         local is_ignored = (ignored_ids ~= nil) and (ignored_ids[cand.id] == true)
 
-                        -- Signal strength combines mode, angle centering, and acoustic strength
+                        -- Signal strength combines mode, angle centering, and acoustic strength (dB)
                         local mode_str = det_active and (1.15 * (1.0 - 0.5 * dist / math.max(1.0, act_eff_rng))) or 0.0
-                        local pas_str = det_passive and (pas_noise * (1.0 - 0.5 * dist / math.max(1.0, pas_eff_rng))) or 0.0
+                        local pas_norm = clamp((pas_noise_db - 86.0) / 38.0, 0.20, 1.60)
+                        local pas_str = det_passive and (pas_norm * (1.0 - 0.5 * dist / math.max(1.0, pas_eff_rng))) or 0.0
                         local signal = math.max(mode_str, pas_str) * taper
                         local score = (is_decoy and (decoy_gain * (0.65 + signal)) or (0.85 + signal)) / (dist + 180.0)
                         if cand.kind == "SHIP" then

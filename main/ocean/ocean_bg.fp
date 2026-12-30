@@ -14,21 +14,25 @@ void main()
     highp float sun_dot = max(dot(dir, sun_dir), 0.0001);
 
     if (cam_alt >= 0.0) {
-        // Above water: clean sunlit open-ocean sky + seamless horizon haze matching water_surface.fp
-        highp vec3 sky_zenith  = vec3(0.11, 0.34, 0.68);
-        highp vec3 sky_mid     = vec3(0.28, 0.56, 0.82);
-        highp vec3 sky_horizon = vec3(0.64, 0.80, 0.90);
-        highp vec3 deep_sea    = vec3(0.025, 0.14, 0.24);
+        // Above water: realistic overcast maritime sky + seamless misty horizon matching water_surface.fp
+        highp vec3 sky_horizon = vec3(0.77, 0.80, 0.81);
+        highp vec3 sky_mid     = vec3(0.57, 0.62, 0.66);
+        highp vec3 sky_zenith  = vec3(0.41, 0.47, 0.53);
         highp vec3 col;
         if (up >= 0.0) {
-            col = mix(sky_horizon, sky_mid, smoothstep(0.0, 0.28, up));
-            col = mix(col, sky_zenith, smoothstep(0.20, 0.88, up));
-            highp float halo = pow(sun_dot, 8.0) * 0.28 + pow(sun_dot, 64.0) * 0.75;
-            highp float disc = smoothstep(0.9985, 0.9996, sun_dot) * 2.2;
-            col += vec3(1.0, 0.94, 0.82) * (halo + disc);
+            col = mix(sky_horizon, sky_mid, smoothstep(0.0, 0.30, up));
+            col = mix(col, sky_zenith, smoothstep(0.22, 0.88, up));
+            // Subtle drifting marine stratus cloud shading
+            highp vec2 c_uv = dir.xz / max(up + 0.18, 0.18);
+            highp float stratus = sin(c_uv.x * 1.4 + t * 0.006 + sin(c_uv.y * 1.1 - t * 0.004)) * 0.5 + 0.5;
+            highp float stratus2 = sin(c_uv.y * 2.3 - c_uv.x * 0.9 - t * 0.005) * 0.5 + 0.5;
+            col += vec3(0.045, 0.048, 0.050) * ((stratus * 0.6 + stratus2 * 0.4) - 0.5) * smoothstep(0.04, 0.38, up);
+            // Soft broad diffused sun glow behind overcast clouds (matches water_surface.fp eval_sky)
+            highp float diffuse_glow = pow(sun_dot, 3.0) * 0.13 + pow(sun_dot, 14.0) * 0.12;
+            col += vec3(0.94, 0.96, 0.95) * diffuse_glow * (0.55 + 0.45 * (1.0 - up));
         } else {
-            // Exact horizon haze color behind the 3D ocean disc so the sea blends seamlessly into the sky
-            col = mix(sky_horizon, vec3(0.46, 0.66, 0.78), smoothstep(0.0, 0.35, -up));
+            // Exact horizon mist color behind the 3D ocean disc so the sea melts seamlessly into the sky
+            col = mix(sky_horizon, vec3(0.56, 0.61, 0.64), smoothstep(0.0, 0.35, -up));
         }
         gl_FragColor = vec4(col, 1.0);
         return;

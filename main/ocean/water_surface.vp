@@ -1,6 +1,7 @@
 uniform highp mat4 mtx_world;
 uniform highp mat4 mtx_worldview;
 uniform highp mat4 mtx_proj;
+uniform highp vec4 time; // x: elapsed, y: surface_y, z: quality detail, w: sea_state 0..6
 
 attribute highp vec4 position;
 attribute highp vec2 texcoord0;
@@ -9,10 +10,97 @@ varying highp vec3 var_world_pos;
 varying highp vec4 var_view_pos;
 varying highp vec2 var_texcoord0;
 
+highp float hash21(highp vec2 p)
+{
+    p = fract(p * vec2(127.1, 311.7));
+    p += dot(p, p.yx + 34.53);
+    return fract(p.x * p.y);
+}
+
+// Quintic value noise, matching water_surface.fp vnoise_d
+highp float vnoise(highp vec2 p)
+{
+    highp vec2 i = floor(p);
+    highp vec2 f = fract(p);
+    highp vec2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    highp float a = hash21(i);
+    highp float b = hash21(i + vec2(1.0, 0.0));
+    highp float c = hash21(i + vec2(0.0, 1.0));
+    highp float d = hash21(i + vec2(1.0, 1.0));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+highp float sea_sig_height_ft(highp float ss)
+{
+    ss = clamp(ss, 0.0, 6.0);
+    // SS0 ~0.45 ft, SS2 ~3.5 ft, SS6 ~21 ft significant height
+    return 0.45 + 0.55 * ss + 0.48 * ss * ss;
+}
+
+highp float sea_peak_wavelength_ft(highp float ss)
+{
+    ss = clamp(ss, 0.0, 6.0);
+    // Calm chop ~34 ft, SS2 ~80 ft, storm swell ~360 ft
+    return 34.0 + 10.0 * ss + 7.4 * ss * ss;
+}
+
+highp vec2 sea_domain(highp vec2 p, highp float t, highp float lp)
+{
+    highp float amp = 0.34 * lp;
+    return p + vec2(
+        vnoise(p * 0.00215 + vec2(t * 0.010, -t * 0.008)) - 0.5,
+        vnoise(p * 0.00215 + vec2(17.2, 9.4) + vec2(-t * 0.007, t * 0.011)) - 0.5
+    ) * amp;
+}
+
+void gerstner_add(highp vec2 p, highp vec2 dir, highp float amp, highp float wavelength, highp float phase_off, highp float t, highp float steep, inout highp vec3 disp)
+{
+    highp float k = 6.2831853 / max(wavelength, 1.0);
+    highp float omega = sqrt(32.174 * k);
+    highp float phase = k * dot(dir, p) - omega * t + phase_off;
+    highp float s = sin(phase);
+    highp float c = cos(phase);
+    disp.x += steep * amp * dir.x * c;
+    disp.z += steep * amp * dir.y * c;
+    disp.y += amp * s;
+}
+
+// Directional trains with incommensurate wavelengths, noise phase, and patchy
+// amplitude so the swell does not lock into a repeating sine grid.
+void swell_train(highp vec2 p, highp vec2 world_xz, highp float t, highp float hs, highp float lp, highp float steep, highp float dist_cam, highp vec2 dir, highp float amp_k, highp float wl_k, highp float min_wl, highp vec2 env_drift, highp vec2 phase_drift, highp float fade_k, inout highp vec3 disp)
+{
+    highp float wavelength = max(lp * wl_k, min_wl);
+    highp float fade = 1.0 / (1.0 + dist_cam * fade_k);
+    highp float env = 0.10 + 0.90 * vnoise(world_xz * 0.0029 + env_drift + vec2(t * 0.009, -t * 0.007));
+    highp float phase_off = (vnoise(p * 0.0037 + phase_drift + vec2(-t * 0.006, t * 0.008)) - 0.5) * 9.2;
+    gerstner_add(p, dir, amp_k * hs * env * fade, wavelength, phase_off, t, steep, disp);
+}
+
+highp vec3 sea_displace(highp vec2 world_xz, highp float t, highp float sea_state, highp float dist_cam)
+{
+    highp float hs = sea_sig_height_ft(sea_state);
+    highp float lp = sea_peak_wavelength_ft(sea_state);
+    highp float steep = mix(0.20, 0.42, clamp(sea_state, 0.0, 6.0) / 6.0);
+    highp vec2 p = sea_domain(world_xz, t, lp);
+    highp vec3 disp = vec3(0.0);
+
+    swell_train(p, world_xz, t, hs, lp, steep, dist_cam, vec2( 0.841,  0.541), 0.24, 1.000, 30.0, vec2( 2.1, -4.7), vec2( 8.3,  1.6), 0.00020, disp);
+    swell_train(p, world_xz, t, hs, lp, steep, dist_cam, vec2( 0.390,  0.921), 0.16, 0.793, 28.0, vec2(-6.4,  3.2), vec2(-2.7,  9.1), 0.00028, disp);
+    swell_train(p, world_xz, t, hs, lp, steep, dist_cam, vec2( 0.958, -0.287), 0.12, 1.271, 34.0, vec2( 5.8,  7.5), vec2( 4.4, -6.8), 0.00018, disp);
+    swell_train(p, world_xz, t, hs, lp, steep, dist_cam, vec2(-0.342,  0.940), 0.11, 0.617, 26.0, vec2(-3.3, -8.2), vec2( 7.6,  2.9), 0.00040, disp);
+    swell_train(p, world_xz, t, hs, lp, steep, dist_cam, vec2( 0.200,  0.980), 0.08, 0.463, 26.0, vec2( 9.0, -1.4), vec2(-5.5, -3.8), 0.00062, disp);
+    swell_train(p, world_xz, t, hs, lp, steep, dist_cam, vec2(-0.700,  0.714), 0.07, 0.358, 24.0, vec2(-8.1,  6.0), vec2( 1.2,  8.7), 0.00090, disp);
+    return disp;
+}
+
 void main()
 {
     highp vec4 wp = mtx_world * vec4(position.xyz, 1.0);
-    highp vec4 vp = mtx_worldview * vec4(position.xyz, 1.0);
+    highp float dist_cam = length(position.xz);
+    highp vec3 disp = sea_displace(wp.xz, time.x, time.w, dist_cam);
+    wp.xyz += disp;
+
+    highp vec4 vp = mtx_worldview * vec4(position.xyz + disp, 1.0);
     var_world_pos = wp.xyz;
     var_view_pos = vp;
     var_texcoord0 = texcoord0;

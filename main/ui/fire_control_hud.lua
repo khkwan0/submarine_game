@@ -1117,7 +1117,7 @@ function M.update(state, dt)
     end
 
     -- Update Top-Down Geo-Plot at 10 Hz when open
-    gui.set_enabled(state.geo_panel, state.geo_open == true)
+    gui.set_enabled(state.geo_panel, (state.geo_open == true) and (focus_kind ~= "tomahawk"))
     if state.geo_open then
         local scale_yd = PLOT_SCALES_YD[state.plot_scale_idx] or 5000
         gui.set_text(state.geo_scale_lbl, string.format("RNG %dk", math.floor(scale_yd / 1000 + 0.5)))

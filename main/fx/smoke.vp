@@ -1,0 +1,48 @@
+uniform highp mat4 mtx_world;
+uniform highp mat4 mtx_view;
+uniform highp mat4 mtx_worldview;
+uniform highp mat4 mtx_proj;
+
+attribute highp vec4 position;
+attribute highp vec2 texcoord0;
+
+varying highp vec2 var_texcoord0;
+varying highp float var_depth;
+varying highp vec3 var_world_pos;
+varying highp vec3 var_cam_right;
+varying highp vec3 var_cam_up;
+varying highp vec3 var_cam_back;
+varying highp vec3 var_sun_tb;
+
+void main()
+{
+    var_texcoord0 = texcoord0;
+
+    highp vec4 mv_center = mtx_worldview * vec4(0.0, 0.0, 0.0, 1.0);
+    // Extract uniform game-object scale so go.set_scale() controls puff diameter
+    highp float size = length(mtx_worldview[0].xyz);
+    highp vec2 quad_off = (texcoord0 - vec2(0.5)) * size;
+    mv_center.xy += quad_off;
+    var_depth = length(mv_center.xyz);
+
+    // Orthonormal camera basis in world space from view matrix rows
+    highp vec3 cam_right = normalize(vec3(mtx_view[0].x, mtx_view[1].x, mtx_view[2].x));
+    highp vec3 cam_up    = normalize(vec3(mtx_view[0].y, mtx_view[1].y, mtx_view[2].y));
+    highp vec3 cam_back  = normalize(vec3(mtx_view[0].z, mtx_view[1].z, mtx_view[2].z));
+
+    highp vec3 center_world = (mtx_world * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+    var_world_pos = center_world + cam_right * quad_off.x + cam_up * quad_off.y;
+    var_cam_right = cam_right;
+    var_cam_up = cam_up;
+    var_cam_back = cam_back;
+
+    // Global sun direction projected into billboard tangent basis (right, up, toward_cam)
+    highp vec3 sun_world = normalize(vec3(0.35, 1.0, 0.45));
+    var_sun_tb = vec3(
+        dot(sun_world, cam_right),
+        dot(sun_world, cam_up),
+        dot(sun_world, cam_back)
+    );
+
+    gl_Position = mtx_proj * mv_center;
+}

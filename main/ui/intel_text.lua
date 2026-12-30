@@ -74,6 +74,9 @@ function M.new(opts)
 
 		local function step()
 			state.type_timer = nil
+			if not state.active then
+				return
+			end
 			if index >= total then
 				state.ready_for_final = true
 				update_buttons(true)

@@ -1,8 +1,17 @@
+local volumetric = require("main.core.volumetric")
+local quality = require("main.core.quality")
+
+local SUN_LEN = math.sqrt(0.35 * 0.35 + 1.0 * 1.0 + 0.45 * 0.45)
+local SUN_WX = 0.35 / SUN_LEN
+local SUN_WY = 1.0 / SUN_LEN
+local SUN_WZ = 0.45 / SUN_LEN
+
 function init(self)
     self.sky_pred = render.predicate({"sky"})
     self.model_pred = render.predicate({"model"})
     self.water_pred = render.predicate({"water"})
     self.splash_pred = render.predicate({"splash"})
+    self.flame_pred = render.predicate({"flame"})
     self.ping_pred = render.predicate({"ping"})
     self.lightshaft_pred = render.predicate({"lightshaft"})
     self.snow_pred = render.predicate({"snow"})
@@ -14,13 +23,27 @@ function init(self)
     self.clear_color = vmath.vector4(0.018, 0.095, 0.175, 1.0)
     self.view = vmath.matrix4()
     self.proj = vmath.matrix4()
+    self.has_camera = false
     self.frustum_opts = { frustum = vmath.matrix4() }
     self.gui_constants = render.constant_buffer()
     self.gui_constants.prob_time = vmath.vector4(0, 0, 0, 0)
     self.gui_opts = { constants = self.gui_constants }
+    self.blit_constants = render.constant_buffer()
+    self.blit_constants.vol_params = vmath.vector4(0, 1, 0, 0)
+    self.blit_constants.cam_pos = vmath.vector4(0, -100, 0, 1)
+    self.blit_constants.cam_right = vmath.vector4(1, 0, 0, 1)
+    self.blit_constants.cam_up = vmath.vector4(0, 1, 0, 0.5)
+    self.blit_constants.cam_fwd = vmath.vector4(0, 0, -1, 1.777)
+    self.blit_constants.sun_view = vmath.vector4(SUN_WX, SUN_WY, SUN_WZ, 0)
+    self.blit_opts = { constants = self.blit_constants }
+    self.blit_copy_constants = render.constant_buffer()
+    self.blit_copy_constants.vol_params = vmath.vector4(0, 0, 0, 0)
+    self.blit_copy_constants.sun_view = vmath.vector4(1.0 / 1280.0, 1.0 / 720.0, 0, 0)
+    self.blit_copy_opts = { constants = self.blit_copy_constants }
     self.rt_w = 0
     self.rt_h = 0
     self.scene_rt = nil
+    self.lit_rt = nil
 end
 
 local function ensure_scene_rt(self, w, h)
@@ -29,6 +52,10 @@ local function ensure_scene_rt(self, w, h)
     end
     if self.scene_rt then
         render.delete_render_target(self.scene_rt)
+    end
+    if self.lit_rt then
+        render.delete_render_target(self.lit_rt)
+        self.lit_rt = nil
     end
     local color_params = {
         format = graphics.TEXTURE_FORMAT_RGBA,
@@ -48,8 +75,47 @@ local function ensure_scene_rt(self, w, h)
         [graphics.BUFFER_TYPE_COLOR0_BIT] = color_params,
         [graphics.BUFFER_TYPE_DEPTH_BIT] = depth_params,
     })
+    self.lit_rt = render.render_target("lit_rt", {
+        [graphics.BUFFER_TYPE_COLOR0_BIT] = color_params,
+    })
     self.rt_w = w
     self.rt_h = h
+end
+
+local function update_volumetric_blit_constants(self, rw, rh, vm)
+    local blit_mode = vm.blit_mode or 0.0
+    local u = _G.underwater_uniforms
+    local t = (u and u.time and u.time.x) or 0.0
+    local dl = (u and u.depth_light and u.depth_light.x) or (_G.depth_light or 0.0)
+    local detail = (quality.current() and quality.current().caustics_detail) or 1.0
+
+    if (not self.has_camera) or _G.cam_above_water or blit_mode < 0.5 then
+        self.blit_constants.vol_params = vmath.vector4(0.0, volumetric.intensity(), 0.0, t)
+        return
+    end
+
+    local inv_view = vmath.inv(self.view)
+    local c_pos = inv_view * vmath.vector4(0, 0, 0, 1)
+    local c_right = inv_view * vmath.vector4(1, 0, 0, 0)
+    local c_up = inv_view * vmath.vector4(0, 1, 0, 0)
+    local c_fwd = inv_view * vmath.vector4(0, 0, -1, 0)
+
+    local p_x = self.proj * vmath.vector4(1, 0, 0, 0)
+    local p_y = self.proj * vmath.vector4(0, 1, 0, 0)
+    local inv_p00 = 1.0 / math.max(math.abs(p_x.x), 0.001)
+    local inv_p11 = 1.0 / math.max(math.abs(p_y.y), 0.001)
+    local aspect = rw / math.max(rh, 1)
+
+    local l_v = self.view * vmath.vector4(SUN_WX, SUN_WY, SUN_WZ, 0.0)
+    local lv_len = math.sqrt(l_v.x * l_v.x + l_v.y * l_v.y + l_v.z * l_v.z)
+    if lv_len < 0.0001 then lv_len = 1.0 end
+
+    self.blit_constants.vol_params = vmath.vector4(blit_mode, volumetric.intensity(), dl, t)
+    self.blit_constants.cam_pos = vmath.vector4(c_pos.x, c_pos.y, c_pos.z, detail)
+    self.blit_constants.cam_right = vmath.vector4(c_right.x, c_right.y, c_right.z, inv_p00)
+    self.blit_constants.cam_up = vmath.vector4(c_up.x, c_up.y, c_up.z, inv_p11)
+    self.blit_constants.cam_fwd = vmath.vector4(c_fwd.x, c_fwd.y, c_fwd.z, aspect)
+    self.blit_constants.sun_view = vmath.vector4(l_v.x / lv_len, l_v.y / lv_len, l_v.z / lv_len, 0.0)
 end
 
 function update(self)
@@ -66,7 +132,10 @@ function update(self)
     _G.window_h = h
     ensure_scene_rt(self, rw, rh)
 
+    local vm = volumetric.current()
+
     render.set_render_target(self.scene_rt)
+    render.set_color_mask(true, true, true, true)
     render.set_depth_mask(true)
     render.set_stencil_mask(0xff)
     render.clear({[graphics.BUFFER_TYPE_COLOR0_BIT] = self.clear_color, [graphics.BUFFER_TYPE_DEPTH_BIT] = 1, [graphics.BUFFER_TYPE_STENCIL_BIT] = 0})
@@ -79,14 +148,14 @@ function update(self)
     self.frustum_opts.frustum = self.proj * self.view
     _G.cam_vp = self.frustum_opts.frustum
 
-    -- 1. Underwater depth-gradient ocean dome (infinitely distant, no depth test/write)
+    -- 1. Underwater depth-gradient ocean dome (writes alpha = 1.0 for open ocean depth)
     render.set_depth_mask(false)
     render.disable_state(graphics.STATE_DEPTH_TEST)
     render.disable_state(graphics.STATE_CULL_FACE)
     render.disable_state(graphics.STATE_BLEND)
     render.draw(self.sky_pred)
 
-    -- 2. Opaque 3D models (skip frustum culling when Shift outline mode is held so small/distant objects stay visible)
+    -- 2. Opaque 3D models (encodes linear camera distance dist/600 in alpha for volumetric depth & shadows)
     render.set_depth_mask(true)
     render.enable_state(graphics.STATE_DEPTH_TEST)
     render.enable_state(graphics.STATE_CULL_FACE)
@@ -97,15 +166,25 @@ function update(self)
         render.draw(self.model_pred, self.frustum_opts)
     end
 
-    -- 3 & 4. Underwater light shafts & marine snow (only drawn when camera is submerged)
+    -- Preserve scene_rt.a (linear depth/occlusion mask) across all transparent underwater passes
+    render.set_color_mask(true, true, true, false)
+
+    -- 3 & 4. Underwater light shafts (when cone mode active) & marine snow (only when camera is submerged)
     if not _G.cam_above_water then
         render.set_depth_mask(false)
         render.enable_state(graphics.STATE_DEPTH_TEST)
         render.enable_state(graphics.STATE_CULL_FACE)
         render.enable_state(graphics.STATE_BLEND)
-        render.set_blend_func(graphics.BLEND_FACTOR_ONE, graphics.BLEND_FACTOR_ONE)
-        render.draw(self.lightshaft_pred, self.frustum_opts)
+        if vm.uses_cones then
+            if vm.cone_blend == "screen" then
+                render.set_blend_func(graphics.BLEND_FACTOR_ONE_MINUS_DST_COLOR, graphics.BLEND_FACTOR_ONE)
+            else
+                render.set_blend_func(graphics.BLEND_FACTOR_ONE, graphics.BLEND_FACTOR_ONE)
+            end
+            render.draw(self.lightshaft_pred, self.frustum_opts)
+        end
 
+        render.set_blend_func(graphics.BLEND_FACTOR_ONE, graphics.BLEND_FACTOR_ONE)
         render.disable_state(graphics.STATE_CULL_FACE)
         render.draw(self.snow_pred)
     end
@@ -124,11 +203,35 @@ function update(self)
     -- 7. Breach & water-entry spray plumes (drawn above ocean surface)
     render.draw(self.splash_pred)
 
+    -- 7b. Rocket exhaust flames (alpha-blended after smoke so golden edges & white core pop cleanly)
+    render.draw(self.flame_pred)
+
     -- 8. Expanding active-sonar ping wavefront sphere (additive Fresnel edge)
     render.set_blend_func(graphics.BLEND_FACTOR_ONE, graphics.BLEND_FACTOR_ONE)
     render.draw(self.ping_pred)
 
-    -- 8b. Blit offscreen scene to default framebuffer, populate scene depth, then draw cylinder refraction
+    -- Restore full RGBA writes before blitting to the default framebuffer
+    render.set_color_mask(true, true, true, true)
+
+    -- 8b. Apply fullscreen volumetric lighting into lit_rt (when active) so prop_distort/shockwave
+    --     sample the exact post-volumetric scene instead of darker pre-volumetric water.
+    update_volumetric_blit_constants(self, rw, rh, vm)
+    local use_vol_rt = self.has_camera and (not _G.cam_above_water) and ((vm.blit_mode or 0.0) >= 0.5)
+    local final_scene_rt = self.scene_rt
+
+    if use_vol_rt then
+        render.set_render_target(self.lit_rt)
+        render.set_viewport(0, 0, rw, rh)
+        render.set_depth_mask(false)
+        render.disable_state(graphics.STATE_DEPTH_TEST)
+        render.disable_state(graphics.STATE_CULL_FACE)
+        render.disable_state(graphics.STATE_BLEND)
+        render.enable_texture(0, self.scene_rt, graphics.BUFFER_TYPE_COLOR0_BIT)
+        render.draw(self.blit_pred, self.blit_opts)
+        render.disable_texture(0)
+        final_scene_rt = self.lit_rt
+    end
+
     render.set_render_target(render.RENDER_TARGET_DEFAULT)
     render.set_viewport(0, 0, w, h)
     render.set_depth_mask(true)
@@ -138,8 +241,12 @@ function update(self)
     render.disable_state(graphics.STATE_DEPTH_TEST)
     render.disable_state(graphics.STATE_CULL_FACE)
     render.disable_state(graphics.STATE_BLEND)
-    render.enable_texture(0, self.scene_rt, graphics.BUFFER_TYPE_COLOR0_BIT)
-    render.draw(self.blit_pred)
+    render.enable_texture(0, final_scene_rt, graphics.BUFFER_TYPE_COLOR0_BIT)
+    local aa_level = tonumber(_G.aa_level) or 0
+    if aa_level < 0 then aa_level = 0 elseif aa_level > 3 then aa_level = 3 end
+    self.blit_copy_constants.vol_params = vmath.vector4(0.0, 0.0, aa_level, 0.0)
+    self.blit_copy_constants.sun_view = vmath.vector4(1.0 / math.max(rw, 1), 1.0 / math.max(rh, 1), 0.0, 0.0)
+    render.draw(self.blit_pred, self.blit_copy_opts)
     render.disable_texture(0)
 
     -- Depth-only pre-pass for opaque 3D geometry so objects IN FRONT of the distortion cylinder occlude it,
@@ -158,13 +265,13 @@ function update(self)
     end
     render.set_color_mask(true, true, true, true)
 
-    -- Draw propeller wash refraction cylinder sampling the captured scene texture
+    -- Draw propeller wash refraction cylinder sampling the final lit scene texture
     render.set_depth_mask(false)
     render.enable_state(graphics.STATE_DEPTH_TEST)
     render.enable_state(graphics.STATE_CULL_FACE)
     render.enable_state(graphics.STATE_BLEND)
     render.set_blend_func(graphics.BLEND_FACTOR_SRC_ALPHA, graphics.BLEND_FACTOR_ONE_MINUS_SRC_ALPHA)
-    render.enable_texture(0, self.scene_rt, graphics.BUFFER_TYPE_COLOR0_BIT)
+    render.enable_texture(0, final_scene_rt, graphics.BUFFER_TYPE_COLOR0_BIT)
     render.draw(self.distortion_pred)
     render.disable_texture(0)
 
@@ -181,9 +288,10 @@ end
 
 function on_message(self, message_id, message)
     if message_id == hash("clear_color") then
-        self.clear_color = message.color
+        self.clear_color = vmath.vector4(message.color.x, message.color.y, message.color.z, 1.0)
     elseif message_id == hash("set_view_projection") then
         self.view = message.view
         self.proj = message.projection
+        self.has_camera = true
     end
 end

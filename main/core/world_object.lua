@@ -109,6 +109,10 @@ function M.sync(self, state)
         entry.transient = state.transient
         if state.snorkeling ~= nil then entry.snorkeling = state.snorkeling end
         if state.degradation_level ~= nil then entry.degradation_level = state.degradation_level end
+        if state.open_silos ~= nil then entry.open_silos = state.open_silos end
+        if state.open_shutters ~= nil then entry.open_shutters = state.open_shutters end
+        if state.open_mast_lids ~= nil then entry.open_mast_lids = state.open_mast_lids end
+        if state.raised_masts ~= nil then entry.raised_masts = state.raised_masts end
         if state.posture ~= nil then entry.posture = state.posture end
         if state.player_track_prob ~= nil then entry.player_track_prob = state.player_track_prob end
         if state.hull ~= nil and not entry.destroyed then entry.hull = state.hull end

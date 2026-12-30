@@ -34,6 +34,10 @@ vertex_constants {
   }
 }
 fragment_constants {
+  name: "mtx_normal"
+  type: CONSTANT_TYPE_NORMAL
+}
+fragment_constants {
   name: "base_color"
   type: CONSTANT_TYPE_USER
   value {

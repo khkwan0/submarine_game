@@ -206,7 +206,7 @@ function on_message(self, message_id, message, sender)
             self.yaw = math.pi - math.rad(_G.torpedo_heading_deg or 0.0)
             self.pitch = 0.42
         elseif self.focus_kind == "tomahawk" then
-            self.distance = 14.0
+            self.distance = 24.0
             self.pitch = 0.18
         else
             self.distance = DECOY_CFG.default_dist
@@ -370,15 +370,27 @@ function on_message(self, message_id, message, sender)
         self.tomahawk_cam_offset = nil
         _G.focus_kind = "tomahawk"
         _G.focus_name = "TOMAHAWK"
-        self.min_distance = 3.5
+        self.min_distance = 6.0
         self.max_distance = 350.0
         self.zoom_speed = 2.5
-        self.distance = 14.0
+        self.distance = 24.0
         self.pitch = 0.18
         self.auto_follow = false
         _G.auto_follow = false
         self.mode = "chase"
         self.orbiting = true
+    elseif message_id == hash("sync_sub_pos") and message and message.pos then
+        if self.focus_kind == "sub" and self.sub_cam_offset then
+            local target_pos = message.pos + SUB_TARGET.look_offset
+            local cam_pos = target_pos + self.sub_cam_offset
+            go.set_position(cam_pos)
+            local dir = target_pos - cam_pos
+            if vmath.length_sqr(dir) >= 0.0001 then
+                local view = vmath.matrix4_look_at(cam_pos, target_pos, vmath.vector3(0, 1, 0))
+                local rot = vmath.conj(vmath.quat_matrix4(view))
+                go.set_rotation(rot)
+            end
+        end
     elseif message_id == hash("sync_tomahawk_pos") and message and message.pos then
         if self.focus_kind == "tomahawk" and self.focused_tomahawk_id == message.id and self.tomahawk_cam_offset then
             local target_pos = message.pos
@@ -396,21 +408,20 @@ end
 
 function on_input(self, action_id, action)
     if action_id == hash("reset_sub_camera") and action.pressed then
-        self.focus_kind = "sub"
         self.focus_decoy_id = nil
         self.focus_enemy_id = nil
-        self.target = "/submarine"
+        self.focused_tomahawk_id = nil
+        self.tomahawk_cam_offset = nil
         self.look_kind = nil
         self.look_decoy_id = nil
         self.look_torpedo_id = nil
-        _G.focus_kind = "sub"
-        _G.focus_name = "SUBMARINE"
         _G.focus_decoy_id = nil
         _G.focus_enemy_id = nil
         _G.look_kind = nil
         _G.look_name = nil
         _G.look_decoy_id = nil
         _G.look_torpedo_id = nil
+        focus_submarine(self)
         self.distance = math.max(self.distance or 260.0, 260.0)
         return true
     elseif message_id == hash("register_target") and message then
@@ -702,6 +713,7 @@ function update(self, dt)
         )
         look_target = target_pos + look_offset
         if self.focus_kind == "tomahawk" then
+            self.sub_cam_offset = nil
             if not self.tomahawk_cam_offset then
                 local rel = cam_pos - look_target
                 local rel_len = vmath.length(rel)
@@ -713,8 +725,18 @@ function update(self, dt)
             local smooth_t = 1.0 - math.exp(-8.0 * dt)
             self.tomahawk_cam_offset = vmath.lerp(smooth_t, self.tomahawk_cam_offset, desired_offset)
             cam_pos = look_target + self.tomahawk_cam_offset
+        elseif self.focus_kind == "sub" then
+            self.tomahawk_cam_offset = nil
+            if not self.sub_cam_offset then
+                self.sub_cam_offset = cam_pos - look_target
+            end
+            local lerp_rate = self.orbiting and 10.0 or self.follow_lerp
+            local smooth_t = 1.0 - math.exp(-lerp_rate * dt)
+            self.sub_cam_offset = vmath.lerp(smooth_t, self.sub_cam_offset, desired_offset)
+            cam_pos = look_target + self.sub_cam_offset
         else
             self.tomahawk_cam_offset = nil
+            self.sub_cam_offset = nil
             local desired_pos = look_target + desired_offset
             local lerp_rate = self.orbiting and 10.0 or self.follow_lerp
             local t = math.min(1.0, lerp_rate * dt)

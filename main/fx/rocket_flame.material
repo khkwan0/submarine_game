@@ -1,0 +1,27 @@
+name: "rocket_flame"
+tags: "flame"
+vertex_program: "/main/fx/rocket_flame.vp"
+fragment_program: "/main/fx/rocket_flame.fp"
+vertex_space: VERTEX_SPACE_LOCAL
+vertex_constants {
+  name: "mtx_worldview"
+  type: CONSTANT_TYPE_WORLDVIEW
+}
+vertex_constants {
+  name: "mtx_proj"
+  type: CONSTANT_TYPE_PROJECTION
+}
+vertex_constants {
+  name: "mtx_normal"
+  type: CONSTANT_TYPE_NORMAL
+}
+vertex_constants {
+  name: "flame_params"
+  type: CONSTANT_TYPE_USER
+  value {
+    x: 0.0
+    y: 0.0
+    z: 1.0
+    w: 0.0
+  }
+}

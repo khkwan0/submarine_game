@@ -124,10 +124,26 @@ local function update_sub_distort(self, id, entry, cam_pos, dt)
     go.set(inst.model_url, "distort_params", PARAMS_VEC)
 end
 
+local function hide_all_distort(self)
+    for _, inst in pairs(self.instances) do
+        if inst.enabled then
+            msg.post(inst.model_url, "disable")
+            inst.enabled = false
+        end
+    end
+end
+
 function update(self, dt)
+    local cam_pos = go.get_world_position("/camera")
+    -- Propeller wash is underwater refraction. Hide it whenever the camera is at or above sea level,
+    -- including while paused so orbiting above the surface still clears the effect.
+    if cam_pos.y >= 0.0 then
+        hide_all_distort(self)
+        return
+    end
+
     if _G.paused then return end
 
-    local cam_pos = go.get_world_position("/camera")
     local all = registry.all and registry.all() or nil
     local seen = {}
 

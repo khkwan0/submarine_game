@@ -24,6 +24,7 @@ local level = {
             { kind = "canyon",   x1 = -1000.0, z1 = 1000.0, x2 = 1500.0, z2 = -18000.0, width_ft = 1400.0, depth_ft = 900.0 },
         },
         water_temp_c = 6.0,
+        sea_state = 2, -- 0..6 (Wenz ambient noise SS2 = 56 dB; visual waves ~3.5 ft Hs)
         layer_depth_ft = 300.0,
         visibility_ft = 2500.0,
     },
@@ -57,16 +58,20 @@ local level = {
         -- STEP 1: Orbit camera with middle mouse drag
         {
             id = "step_1_start",
-            at_sec = 0.5,
+            at_sec = 6.5,
             on_trigger = function(ctx)
                 ctx.state.tut_step = 1
+                ctx.state.step1_orbit_base = _G.cam_user_orbit_rad or 0.0
+                _G.tutorial_highlight = nil
                 _G.level_notice = "STEP 1/6 (CAMERA): Hold MIDDLE MOUSE BUTTON and drag to orbit around your submarine."
             end,
         },
         {
             id = "step_1_done",
             condition = function(ctx)
-                return ctx.state.tut_step == 1 and (_G.cam_user_orbit_rad or 0.0) >= 0.85
+                if ctx.state.tut_step ~= 1 then return false end
+                local dorbit = (_G.cam_user_orbit_rad or 0.0) - (ctx.state.step1_orbit_base or 0.0)
+                return dorbit >= 3.2
             end,
             on_trigger = function(ctx)
                 ctx.state.tut_step = 2
@@ -81,17 +86,18 @@ local level = {
             condition = function(ctx)
                 if ctx.state.tut_step ~= 2 then return false end
                 local dz = (_G.cam_user_zoom_ft or 0.0) - (ctx.state.step2_zoom_base or 0.0)
-                return dz >= 72.0
+                return dz >= 240.0
             end,
             on_trigger = function(ctx)
                 ctx.state.tut_step = 3
                 ctx.state.s3_phase = 0
                 ctx.state.s3_hold = 0.0
-                _G.level_notice = "STEP 3/6 (SPEED): Use the SPEED slider to move up to AHEAD 2/3."
+                _G.tutorial_highlight = "speed"
+                _G.level_notice = "STEP 3/6 (TELEGRAPH): Use the ENGINE ORDER TELEGRAPH to move up to AHEAD 2/3."
             end,
         },
 
-        -- STEP 3: Speed slider (Ahead 2/3 -> Ahead Full hold 3s -> Flank hold 2s -> drop to Ahead 1/3)
+        -- STEP 3: Speed slider (Ahead 2/3 -> Ahead Full hold 5s -> Flank hold 4s -> drop to Ahead 1/3)
         {
             id = "step_3_done",
             condition = function(ctx)
@@ -103,21 +109,22 @@ local level = {
                     if thr >= 0.60 then
                         ctx.state.s3_phase = 1
                         ctx.state.s3_hold = 0.0
-                        _G.level_notice = "STEP 3/6 (SPEED): Now push to AHEAD FULL and hold 3s — notice your acoustics change!"
+                        _G.tutorial_highlight = nil
+                        _G.level_notice = "STEP 3/6 (SPEED): Now push to AHEAD FULL and hold 5s — notice your acoustics change!"
                     end
                 elseif ph == 1 then
                     if thr >= 0.90 then
                         ctx.state.s3_hold = (ctx.state.s3_hold or 0.0) + dt
-                        if ctx.state.s3_hold >= 3.0 then
+                        if ctx.state.s3_hold >= 5.0 then
                             ctx.state.s3_phase = 2
                             ctx.state.s3_hold = 0.0
-                            _G.level_notice = "STEP 3/6 (SPEED): Push to FLANK and hold 2s — notice the loud cavitation/flow noise!"
+                            _G.level_notice = "STEP 3/6 (SPEED): Push to FLANK and hold 4s — notice the loud cavitation/flow noise!"
                         end
                     end
                 elseif ph == 2 then
                     if thr >= 1.20 then
                         ctx.state.s3_hold = (ctx.state.s3_hold or 0.0) + dt
-                        if ctx.state.s3_hold >= 2.0 then
+                        if ctx.state.s3_hold >= 4.0 then
                             ctx.state.s3_phase = 3
                             _G.level_notice = "STEP 3/6 (SPEED): Good! Now drop throttle back down to AHEAD 1/3 (quiet)."
                         end
@@ -133,11 +140,12 @@ local level = {
                 ctx.state.tut_step = 4
                 ctx.state.s4_phase = 0
                 ctx.state.s4_hold = 0.0
-                _G.level_notice = "STEP 4/6 (RUDDER): Set rudder to RIGHT 12 (10-14) and hold for 3s."
+                _G.tutorial_highlight = "rudder"
+                _G.level_notice = "STEP 4/6 (RUDDER): Set rudder to RIGHT 12 (10-14) and hold for 5s."
             end,
         },
 
-        -- STEP 4: Rudder Right 12 hold 3s -> Amidships hold 3s
+        -- STEP 4: Rudder Right 12 hold 5s -> Amidships hold 5s
         {
             id = "step_4_done",
             condition = function(ctx)
@@ -149,16 +157,16 @@ local level = {
                     -- Right 10..15 corresponds to rudder_order -0.32..-0.52
                     if ro <= -0.32 and ro >= -0.52 then
                         ctx.state.s4_hold = (ctx.state.s4_hold or 0.0) + dt
-                        if ctx.state.s4_hold >= 3.0 then
+                        if ctx.state.s4_hold >= 5.0 then
                             ctx.state.s4_phase = 1
                             ctx.state.s4_hold = 0.0
-                            _G.level_notice = "STEP 4/6 (RUDDER): Now return rudder to AMIDSHIPS (0) and hold steady for 3s."
+                            _G.level_notice = "STEP 4/6 (RUDDER): Now return rudder to AMIDSHIPS (0) and hold steady for 5s."
                         end
                     end
                 elseif ph == 1 then
                     if math.abs(ro) <= 0.07 then
                         ctx.state.s4_hold = (ctx.state.s4_hold or 0.0) + dt
-                        if ctx.state.s4_hold >= 3.0 then
+                        if ctx.state.s4_hold >= 5.0 then
                             return true
                         end
                     end
@@ -170,6 +178,7 @@ local level = {
                 ctx.state.s5_phase = 0
                 ctx.state.s5_hold = 0.0
                 ctx.state.s5_pitched = false
+                _G.tutorial_highlight = "depth"
                 _G.level_notice = "STEP 5/6 (DEPTH CTL): Drag ORDERED DEPTH to 500 ft (hold Left Shift for fine tuning) & release — pitch auto-dives and levels!"
             end,
         },
@@ -203,6 +212,7 @@ local level = {
             end,
             on_trigger = function(ctx)
                 ctx.state.tut_step = 7
+                _G.tutorial_highlight = nil
                 if ctx and ctx.set_objective then
                     ctx.set_objective("helm_basics", "complete")
                 end
@@ -301,7 +311,7 @@ local level = {
             condition = function(ctx)
                 if ctx.state.tut_step ~= 12 then return false end
                 ctx.state.rtb_wait = (ctx.state.rtb_wait or 0.0) + (ctx.dt or 0.016)
-                return ctx.state.rtb_wait >= 5.0
+                return ctx.state.rtb_wait >= 8.0
             end,
             on_trigger = function(ctx)
                 ctx.state.tut_step = 13

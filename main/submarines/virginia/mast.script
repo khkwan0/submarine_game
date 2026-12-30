@@ -79,6 +79,9 @@ local MAST_LIMITS = {
 }
 
 local function check_mast_limits(id)
+    if _G.test_mode then
+        return true, nil
+    end
     local lim = MAST_LIMITS[id] or { max_depth_ft = MAX_DEPTH_FT, max_speed_kts = DEFAULT_MAX_SPEED_KTS }
     local depth_ft = _G.depth_ft or 0.0
     local speed_kts = math.abs(_G.current_spin or 0.0) * KTS_PER_SPIN
@@ -101,6 +104,8 @@ local function update_any_visible(self)
     end
     _G.mast_visible = any
 end
+
+local sync_global_lids
 
 local function set_lid(self, id, open)
     local def = MAST_DEFS[id]
@@ -127,6 +132,9 @@ local function set_mast(self, id, deploy, auto_close_lid)
     if self.masts[id] == deploy then return end
     self.masts[id] = deploy
     _G.mast_state.masts[id] = deploy
+    if id == "diesel" and not deploy then
+        _G.snorkel_raised = false
+    end
     update_any_visible(self)
 
     if deploy then
@@ -145,6 +153,19 @@ local function set_mast(self, id, deploy, auto_close_lid)
             for _, murl in ipairs(def.extra_models) do
                 msg.post(murl, "enable")
             end
+        end
+        if id == "diesel" then
+            _G.snorkel_raised = false
+            local snorkel_end = lid_delay
+            for _, seg in ipairs(def.segments) do
+                local t = lid_delay + seg.delay + seg.duration
+                if t > snorkel_end then snorkel_end = t end
+            end
+            timer.delay(snorkel_end, false, function()
+                if self.masts[id] then
+                    _G.snorkel_raised = true
+                end
+            end)
         end
         if def.spin_url then
             local max_deploy_end = lid_delay
@@ -186,6 +207,7 @@ local function set_mast(self, id, deploy, auto_close_lid)
                 timer.delay(max_end, false, function()
                     if not self.masts[id] then
                         set_lid(self, id, false)
+                        sync_global_lids(self)
                     end
                 end)
             end
@@ -211,15 +233,22 @@ local function set_mast(self, id, deploy, auto_close_lid)
     end
 end
 
-local function sync_global_lids(self)
+sync_global_lids = function(self)
     local any_open = false
+    local cnt = 0
+    local raised_cnt = 0
     for _, id in ipairs(MAST_ORDER) do
         if self.lids[id] then
             any_open = true
-            break
+            cnt = cnt + 1
+        end
+        if self.masts[id] then
+            raised_cnt = raised_cnt + 1
         end
     end
     _G.mast_state.lids_open = any_open
+    _G.open_mast_lid_count = cnt
+    _G.raised_mast_count = raised_cnt
 end
 
 function init(self)
@@ -227,6 +256,9 @@ function init(self)
     self.masts = {}
     self.exceed_timer = {}
     _G.mast_visible = false
+    _G.open_mast_lid_count = 0
+    _G.raised_mast_count = 0
+    _G.snorkel_raised = false
     _G.mast_state = {
         lids_open = false,
         masts = {},

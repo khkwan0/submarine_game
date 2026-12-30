@@ -510,7 +510,7 @@ local function build_seeker_candidates(self)
                     label = obj.name or (obj.kind == "SHIP" and "SURFACE" or "SUB"),
                     pos = pos,
                     vel = vmath.vector3(vx, 0.0, vz),
-                    noise = bd.broadband,
+                    noise_db = bd.broadband_db,
                 }
             end
         end
@@ -532,7 +532,7 @@ local function build_seeker_candidates(self)
                 label = "CM/DECOY",
                 pos = vmath.vector3(dp.x, dp.y or -400.0, dp.z),
                 vel = vmath.vector3(0.0, 0.0, 0.0),
-                noise = 1.45,
+                noise_db = 142.0,
             }
         end
     end

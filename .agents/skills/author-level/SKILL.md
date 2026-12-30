@@ -29,7 +29,7 @@ Return a Lua table with these sections:
   - `sea_floor_contours`: list of bathymetry features evaluated by `level_loader.get_sea_floor_ft(state, x, z)` and `sample_sea_floor_grid(...)`:
     - `{ kind = "seamount" | "peak" | "ridge", x, z, radius, height_ft }`
     - `{ kind = "canyon" | "trench", x1, z1, x2, z2, width_ft, depth_ft }`
-  - `water_temp_c`, `layer_depth_ft` (thermocline depth in feet, default `300.0`), `visibility_ft`.
+  - `water_temp_c`, `sea_state` (`0..6`, Wenz ambient noise `46..76 dB` and visual wave height/wavelength, default `2`), optional `ambient_noise_db` override, `layer_depth_ft` (thermocline depth in feet, default `300.0`), optional `layer_loss_db` override (default `9.0 dB` broadband / `6.5 dB` narrowband), `visibility_ft`.
 - **`objectives`**:
   - `main = { { id = "...", text = "...", status = "active" }, ... }`
   - `side = { { id = "...", text = "...", status = "active" }, ... }`

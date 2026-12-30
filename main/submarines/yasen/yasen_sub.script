@@ -601,7 +601,7 @@ function update(self, dt)
                 if not self.ai_is_focused then
                     local lt = ptma.last_transient
                     local is_urgent = (self.ping_lock_timer > 0.0)
-                        or (lt == "PING" or lt == "LAUNCH" or lt == "TORP" or lt == "CAV")
+                        or (lt == "PING" or lt == "LAUNCH" or lt == "MISSILE" or lt == "TORP" or lt == "CAV")
                     local posture_mult = (ord_posture == "attack") and 0.50 or ((ord_posture == "search") and 0.75 or 1.0)
                     local need_delay = is_urgent
                         and math.min(self.focus_delay_sec or 3.0, 3.0)
@@ -720,7 +720,7 @@ function update(self, dt)
             -- otherwise cross the thermocline only if a focused contact remains faint
             if ptma and ptma.depth_known then
                 self.target_depth_ft = math.max(60.0, -(ptma.datum_y or -400.0))
-            elseif self.player_across_layer and (self.player_snr or 0.0) < 0.36 then
+            elseif self.player_across_layer and (self.player_snr or -99.0) < ((specs.sonar and specs.sonar.focus_min_snr_db) or 3.5) then
                 self.target_depth_ft = (self.depth_ft >= layer_ft) and math.max(80.0, layer_ft - 110.0) or (layer_ft + 140.0)
             end
         elseif self.last_known_player_pos ~= nil then

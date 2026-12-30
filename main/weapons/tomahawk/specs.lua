@@ -11,8 +11,9 @@ return {
     booster_drop_delay = 1.1,
     casing_split_delay = 1.0,
     ignite_delay = 0.35,
+    wing_extend_delay = 1.2,
     wing_extend_deg = 75.0,
-    wing_extend_dur = 0.85,
+    wing_extend_dur = 1.8,
     -- Cruise / horizontal flight
     cruise_altitude_ft = 65.0,
     cruise_speed_fps = 240.0,

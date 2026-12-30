@@ -1,0 +1,37 @@
+uniform highp mat4 mtx_worldview;
+uniform highp mat4 mtx_proj;
+uniform highp mat4 mtx_normal;
+uniform highp vec4 flame_params; // x: phase, y: intensity, z: flicker, w: unused
+
+attribute highp vec4 position;
+attribute highp vec3 normal;
+attribute highp vec2 texcoord0;
+
+varying highp vec3 var_position;
+varying highp vec3 var_normal;
+varying highp vec3 var_local_pos;
+varying highp vec3 var_local_normal;
+varying highp vec2 var_texcoord0;
+varying highp vec4 var_flame_params;
+
+void main()
+{
+    highp float t = clamp(position.z, 0.0, 1.0);
+    // Elongated rocket exhaust spear matching the reference launch photo:
+    // snug at nozzle (t=0), flaring smoothly to peak belly around t=0.48..0.60,
+    // and tapering smoothly to a bright flame tip at t=1.0.
+    highp float swell = sin(pow(max(t, 0.0001), 0.72) * 3.14159265);
+    highp float profile = mix(0.22, 1.0, swell) * mix(1.0, 0.22, smoothstep(0.65, 1.0, t));
+    // Subtle high-speed exhaust pressure flutter along the jet
+    highp float flutter = 1.0 + 0.05 * sin(t * 20.0 - flame_params.x * 34.0) * smoothstep(0.08, 0.45, t);
+    highp vec3 sculpted = vec3(position.xy * (profile * flutter), position.z);
+
+    highp vec4 p = mtx_worldview * vec4(sculpted, 1.0);
+    var_position = p.xyz;
+    var_normal = normalize((mtx_normal * vec4(normal, 0.0)).xyz);
+    var_local_pos = position.xyz;
+    var_local_normal = normal;
+    var_texcoord0 = texcoord0;
+    var_flame_params = flame_params;
+    gl_Position = mtx_proj * p;
+}

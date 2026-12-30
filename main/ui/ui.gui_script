@@ -211,7 +211,15 @@ local function sync_depth_handle(self)
     gui.set_text(self.depth_label, string.format("ORD %d ft", math.floor(target_ft + 0.5)))
 end
 
+local function pitch_controls_locked()
+    return _G.pitch_controls_locked == true
+end
+
 local function update_pitch_label(self, deg)
+    if pitch_controls_locked() then
+        gui.set_text(self.pitch_label, "PLANES LOCK")
+        return
+    end
     local d = math.floor(math.abs(deg) + 0.5)
     if d < 1 then
         gui.set_text(self.pitch_label, "PITCH 0")
@@ -223,6 +231,9 @@ local function update_pitch_label(self, deg)
 end
 
 local function update_pitch_from_y(self, y, commit)
+    if pitch_controls_locked() then
+        return
+    end
     local clamped = math.max(-TRACK_HALF_H, math.min(TRACK_HALF_H, y))
     local deg = (clamped / TRACK_HALF_H) * MAX_PITCH_DEG
     if math.abs(deg) < 1.2 then
@@ -299,6 +310,125 @@ local function sync_rudder_handle(self)
     pos.x = math.max(-RUDDER_HALF_W, math.min(RUDDER_HALF_W, -order * RUDDER_HALF_W))
     gui.set_position(self.rudder_handle, pos)
     update_rudder_label(self, order)
+end
+
+local function cancel_slider_drags(self)
+    self.dragging_depth = false
+    self.dragging_pitch = false
+    self.dragging_rudder = false
+    self.dragging_rpm = false
+    self.dragging_throttle = false
+    self.pending_target_depth_ft = nil
+    self.pending_ordered_pitch_deg = nil
+    self.pending_rudder_order = nil
+    self.pending_rpm_val = nil
+    self.pending_bell_val = nil
+end
+
+-- During emergency blow the hull is no longer following the last ordered values,
+-- so every console slider tracks the live boat state instead.
+local function sync_sliders_to_live_status(self)
+    local cur_d = _G.depth_ft or 0.0
+    if self.depth_handle then
+        local dnorm = (cur_d - MIN_DEPTH) / (MAX_DEPTH - MIN_DEPTH)
+        local dy = math.max(-TRACK_HALF_H, math.min(TRACK_HALF_H, (1.0 - dnorm) * TRACK_HALF_H * 2.0 - TRACK_HALF_H))
+        local dpos = gui.get_position(self.depth_handle)
+        dpos.y = dy
+        gui.set_position(self.depth_handle, dpos)
+        gui.set_text(self.depth_label, string.format("CUR %d ft", math.floor(cur_d + 0.5)))
+        if self.ord_depth_label then
+            gui.set_text(self.ord_depth_label, string.format("%d", math.floor(cur_d + 0.5)))
+        end
+        if self.cur_depth_line then
+            gui.set_position(self.cur_depth_line, vmath.vector3(0, dy, 0))
+        end
+        if self.cur_depth_label then
+            gui.set_position(self.cur_depth_label, vmath.vector3(-24.0, dy, 0))
+            gui.set_text(self.cur_depth_label, string.format("%d", math.floor(cur_d + 0.5)))
+        end
+    end
+
+    local cur_p = _G.pitch_deg or 0.0
+    if self.pitch_handle then
+        local py = math.max(-TRACK_HALF_H, math.min(TRACK_HALF_H, (cur_p / MAX_PITCH_DEG) * TRACK_HALF_H))
+        local ppos = gui.get_position(self.pitch_handle)
+        ppos.y = py
+        gui.set_position(self.pitch_handle, ppos)
+        update_pitch_label(self, cur_p)
+        if self.cur_pitch_line then
+            gui.set_position(self.cur_pitch_line, vmath.vector3(0, py, 0))
+        end
+        if self.cur_pitch_label then
+            gui.set_position(self.cur_pitch_label, vmath.vector3(42.0, py, 0))
+            local pi = math.floor(math.abs(cur_p) + 0.5)
+            local ptxt = (pi == 0) and "0" or ((cur_p > 0) and ("+" .. pi) or ("-" .. pi))
+            gui.set_text(self.cur_pitch_label, ptxt)
+        end
+    end
+
+    local rn = _G.rudder_angle_norm or 0.0
+    if self.rudder_handle then
+        local rx = math.max(-RUDDER_HALF_W, math.min(RUDDER_HALF_W, -rn * RUDDER_HALF_W))
+        local rpos = gui.get_position(self.rudder_handle)
+        rpos.x = rx
+        gui.set_position(self.rudder_handle, rpos)
+        update_rudder_label(self, rn)
+        if self.cur_rudder_line then
+            gui.set_position(self.cur_rudder_line, vmath.vector3(rx, 0, 0))
+        end
+    end
+
+    local cur_spin = _G.current_spin or _G.current_throttle or 0.0
+    if self.rpm_handle then
+        local ry = rpm_val_to_y(cur_spin)
+        local rpm_pos = gui.get_position(self.rpm_handle)
+        rpm_pos.y = ry
+        gui.set_position(self.rpm_handle, rpm_pos)
+        local rpm = math.floor(cur_spin * 200.0 + (cur_spin >= 0 and 0.5 or -0.5))
+        gui.set_text(self.rpm_label, string.format("RPM %d\n%.1f kt", rpm, rpm / 10.0))
+        if self.cur_rpm_line then
+            gui.set_position(self.cur_rpm_line, vmath.vector3(0, ry, 0))
+        end
+        if self.cur_rpm_label then
+            gui.set_position(self.cur_rpm_label, vmath.vector3(-44.0, ry, 0))
+            gui.set_text(self.cur_rpm_label, tostring(rpm))
+        end
+    end
+
+    local cur_thr = _G.current_throttle or _G.throttle or 0.0
+    if self.handle then
+        local ty = throttle_to_y(cur_thr)
+        local tpos = gui.get_position(self.handle)
+        tpos.y = ty
+        gui.set_position(self.handle, tpos)
+        gui.set_text(self.throttle_label, format_throttle_label(cur_thr, true, false))
+    end
+end
+
+local function commit_live_status_to_orders(self)
+    -- Hold depth/rudder at the live hull state, but release pitch so the boat can right itself
+    _G.target_depth_ft = math.max(0.0, _G.depth_ft or 0.0)
+    _G.ordered_pitch_deg = 0.0
+    _G.rudder_order = math.max(-1.0, math.min(1.0, _G.rudder_angle_norm or 0.0))
+    _G.depth_manual_seq = (_G.depth_manual_seq or 0) + 1
+    self.pending_target_depth_ft = nil
+    self.pending_ordered_pitch_deg = nil
+    self.pending_rudder_order = nil
+end
+
+local function apply_blow_cover(self)
+    if not self.blow_cover then
+        return
+    end
+    if self.blow_cover_open then
+        gui.set_position(self.blow_cover, vmath.vector3(0.0, 8.0, 0.0))
+        gui.set_scale(self.blow_cover, vmath.vector3(1.0, 0.34, 1.0))
+        gui.set_color(self.blow_cover, vmath.vector4(0.72, 0.86, 0.92, 0.32))
+    else
+        gui.set_position(self.blow_cover, vmath.vector3(0.0, -17.0, 0.0))
+        gui.set_scale(self.blow_cover, vmath.vector3(1.0, 1.0, 1.0))
+        gui.set_color(self.blow_cover, vmath.vector4(0.72, 0.86, 0.92, 0.24))
+    end
 end
 
 function init(self)
@@ -716,6 +846,87 @@ function init(self)
     gui.set_color(self.depth_mode_lbl, vmath.vector4(0.32, 1.0, 0.58, 1.0))
     gui.set_parent(self.depth_mode_lbl, self.depth_mode_btn)
 
+    -- Standard gui-style Emergency Blow push-button with hinged clear plastic safety cover
+    self.blow_cover_open = false
+    -- Lowered so the fully open plastic cover clears the DEPTH CTL button.
+    self.blow_bezel = gui.new_box_node(vmath.vector3(39.0, -276.0, 0.0), vmath.vector3(138.0, 34.0, 0.0))
+    gui.set_color(self.blow_bezel, vmath.vector4(0.06, 0.08, 0.09, 0.96))
+    gui.set_parent(self.blow_bezel, self.depth_track)
+    self.blow_well = gui.new_box_node(vmath.vector3(0.0, 0.0, 0.0), vmath.vector3(134.0, 30.0, 0.0))
+    gui.set_color(self.blow_well, vmath.vector4(0.02, 0.03, 0.04, 0.98))
+    gui.set_parent(self.blow_well, self.blow_bezel)
+    self.blow_face = gui.new_box_node(vmath.vector3(0.0, 1.0, 0.0), vmath.vector3(130.0, 26.0, 0.0))
+    gui.set_color(self.blow_face, vmath.vector4(0.14, 0.19, 0.21, 0.98))
+    gui.set_parent(self.blow_face, self.blow_well)
+    self.blow_bevel = gui.new_box_node(vmath.vector3(0.0, 12.0, 0.0), vmath.vector3(128.0, 2.0, 0.0))
+    gui.set_color(self.blow_bevel, vmath.vector4(0.45, 0.54, 0.58, 0.45))
+    gui.set_parent(self.blow_bevel, self.blow_face)
+    self.blow_led = gui.new_box_node(vmath.vector3(0.0, 7.0, 0.0), vmath.vector3(22.0, 4.0, 0.0))
+    gui.set_color(self.blow_led, vmath.vector4(0.08, 0.10, 0.11, 0.92))
+    gui.set_parent(self.blow_led, self.blow_face)
+    self.blow_lbl = gui.new_text_node(vmath.vector3(0.0, -4.0, 0.0), "EMERG BLOW")
+    gui.set_font(self.blow_lbl, "default")
+    gui.set_scale(self.blow_lbl, vmath.vector3(0.66, 0.66, 1.0))
+    gui.set_color(self.blow_lbl, vmath.vector4(0.92, 0.90, 0.86, 0.95))
+    gui.set_parent(self.blow_lbl, self.blow_face)
+    -- Clear acrylic safety cover (hinged at top edge of bezel)
+    self.blow_hinge = gui.new_box_node(vmath.vector3(0.0, 17.0, 0.0), vmath.vector3(132.0, 4.0, 0.0))
+    gui.set_color(self.blow_hinge, vmath.vector4(0.28, 0.30, 0.32, 0.96))
+    gui.set_parent(self.blow_hinge, self.blow_bezel)
+    self.blow_cover = gui.new_box_node(vmath.vector3(0.0, -17.0, 0.0), vmath.vector3(136.0, 32.0, 0.0))
+    gui.set_color(self.blow_cover, vmath.vector4(0.72, 0.86, 0.92, 0.24))
+    gui.set_parent(self.blow_cover, self.blow_hinge)
+    local cover_sheen = gui.new_box_node(vmath.vector3(-18.0, 5.0, 0.0), vmath.vector3(88.0, 4.0, 0.0))
+    gui.set_color(cover_sheen, vmath.vector4(1.0, 1.0, 1.0, 0.20))
+    gui.set_parent(cover_sheen, self.blow_cover)
+    local cover_border_b = gui.new_box_node(vmath.vector3(0.0, -15.0, 0.0), vmath.vector3(136.0, 2.0, 0.0))
+    gui.set_color(cover_border_b, vmath.vector4(0.95, 0.72, 0.16, 0.75))
+    gui.set_parent(cover_border_b, self.blow_cover)
+    local cover_border_l = gui.new_box_node(vmath.vector3(-67.0, 0.0, 0.0), vmath.vector3(2.0, 32.0, 0.0))
+    gui.set_color(cover_border_l, vmath.vector4(0.95, 0.72, 0.16, 0.60))
+    gui.set_parent(cover_border_l, self.blow_cover)
+    local cover_border_r = gui.new_box_node(vmath.vector3(67.0, 0.0, 0.0), vmath.vector3(2.0, 32.0, 0.0))
+    gui.set_color(cover_border_r, vmath.vector4(0.95, 0.72, 0.16, 0.60))
+    gui.set_parent(cover_border_r, self.blow_cover)
+
+    -- Two high-pressure air banks centered below the blow button. Fill tracks _G.hp_air_port / _G.hp_air_stbd.
+    self.hp_air_panel = gui.new_box_node(vmath.vector3(39.0, -334.0, 0.0), vmath.vector3(96.0, 58.0, 0.0))
+    gui.set_color(self.hp_air_panel, vmath.vector4(0.05, 0.07, 0.08, 0.94))
+    gui.set_parent(self.hp_air_panel, self.depth_track)
+    self.hp_air_title = gui.new_text_node(vmath.vector3(0.0, 22.0, 0.0), "HP AIR")
+    gui.set_font(self.hp_air_title, "default")
+    gui.set_scale(self.hp_air_title, vmath.vector3(0.52, 0.52, 1.0))
+    gui.set_color(self.hp_air_title, vmath.vector4(0.78, 0.86, 0.90, 0.95))
+    gui.set_parent(self.hp_air_title, self.hp_air_panel)
+    self.hp_air_tanks = {}
+    for i = 1, 2 do
+        local tx = (i == 1) and -28.0 or 28.0
+        local shell = gui.new_box_node(vmath.vector3(tx, -4.0, 0.0), vmath.vector3(18.0, 34.0, 0.0))
+        gui.set_color(shell, vmath.vector4(0.10, 0.13, 0.15, 0.98))
+        gui.set_parent(shell, self.hp_air_panel)
+        local well = gui.new_box_node(vmath.vector3(0.0, -1.0, 0.0), vmath.vector3(12.0, 26.0, 0.0))
+        gui.set_color(well, vmath.vector4(0.02, 0.03, 0.04, 0.98))
+        gui.set_parent(well, shell)
+        local fill = gui.new_box_node(vmath.vector3(0.0, -13.0, 0.0), vmath.vector3(10.0, 24.0, 0.0))
+        gui.set_pivot(fill, gui.PIVOT_S)
+        gui.set_color(fill, vmath.vector4(0.28, 0.78, 0.62, 0.95))
+        gui.set_parent(fill, well)
+        local cap = gui.new_box_node(vmath.vector3(0.0, 16.0, 0.0), vmath.vector3(8.0, 4.0, 0.0))
+        gui.set_color(cap, vmath.vector4(0.42, 0.48, 0.52, 0.95))
+        gui.set_parent(cap, shell)
+        self.hp_air_tanks[i] = { shell = shell, fill = fill }
+    end
+    self.hp_air_pct = gui.new_text_node(vmath.vector3(0.0, -4.0, 0.0), "100%")
+    gui.set_font(self.hp_air_pct, "default")
+    gui.set_scale(self.hp_air_pct, vmath.vector3(0.50, 0.50, 1.0))
+    gui.set_color(self.hp_air_pct, vmath.vector4(0.45, 0.90, 0.62, 0.95))
+    gui.set_parent(self.hp_air_pct, self.hp_air_panel)
+    self.hp_air_status = gui.new_text_node(vmath.vector3(0.0, -24.0, 0.0), "READY")
+    gui.set_font(self.hp_air_status, "default")
+    gui.set_scale(self.hp_air_status, vmath.vector3(0.46, 0.46, 1.0))
+    gui.set_color(self.hp_air_status, vmath.vector4(0.45, 0.90, 0.62, 0.95))
+    gui.set_parent(self.hp_air_status, self.hp_air_panel)
+
     -- Style sliders with a crisp military console look (recessed slate tracks, tick marks, center index lines)
     local function style_slider(track, handle, is_horiz, half_len, zero_center)
         gui.set_color(track, vmath.vector4(0.03, 0.08, 0.11, 0.92))
@@ -741,6 +952,73 @@ function init(self)
     style_slider(self.track, self.handle, false, TRACK_HALF_H, false)
     style_slider(self.rpm_track, self.rpm_handle, false, TRACK_HALF_H, false)
     style_slider(self.rudder_track, self.rudder_handle, true, RUDDER_HALF_W, true)
+
+    -- Feathered glowing rounded-rect outline frame around sliders for tutorial steps
+    local function make_blink_box(parent_track, pad, tex_name)
+        local sz = gui.get_size(parent_track)
+        local margin = 28.0
+        local box_w = sz.x + (pad + margin) * 2.0
+        local box_h = sz.y + (pad + margin) * 2.0
+        local tw, th = 128, 128
+        if box_w > box_h then
+            th = math.max(32, math.floor(128 * (box_h / box_w) + 0.5))
+        else
+            tw = math.max(32, math.floor(128 * (box_w / box_h) + 0.5))
+        end
+        local half_px_w = tw * 0.5
+        local half_px_h = th * 0.5
+        local inner_hw = (sz.x * 0.5 + pad) / (box_w * 0.5) * half_px_w
+        local inner_hh = (sz.y * 0.5 + pad) / (box_h * 0.5) * half_px_h
+        local radius = math.min(inner_hw, inner_hh) * 0.28
+        -- Match tutorial text yellow: (0.95, 0.92, 0.42) -> (242, 235, 107)
+        local base_r, base_g, base_b = 242.0, 235.0, 107.0
+        local buf = {}
+        local idx = 1
+        for y = 0, th - 1 do
+            local py = math.abs((y + 0.5) - half_px_h)
+            for x = 0, tw - 1 do
+                local px = math.abs((x + 0.5) - half_px_w)
+                -- Signed distance to rounded rectangle outline
+                local qx = px - (inner_hw - radius)
+                local qy = py - (inner_hh - radius)
+                local ox = math.max(qx, 0.0)
+                local oy = math.max(qy, 0.0)
+                local d = math.sqrt(ox * ox + oy * oy) + math.min(math.max(qx, qy), 0.0) - radius
+                local ad = math.abs(d)
+                -- Thin feathered glowing core + tight soft outer halo, faded to 0 before texture edge
+                local core = math.exp(-(ad * ad) / (0.85 * 0.85)) * 1.0
+                local halo = math.exp(-(ad * ad) / (3.0 * 3.0)) * 0.55
+                local a = math.min(1.0, core + halo)
+                local edge_x = math.max(0.0, math.min(1.0, (half_px_w - px) / 4.0))
+                local edge_y = math.max(0.0, math.min(1.0, (half_px_h - py) / 4.0))
+                a = a * math.min(edge_x, edge_y)
+                if a < 0.004 then a = 0.0 end
+                -- Premultiplied alpha (required by Defold GUI textures)
+                local cr = math.min(255, math.floor(base_r * a + 0.5))
+                local cg = math.min(255, math.floor(base_g * a + 0.5))
+                local cb = math.min(255, math.floor(base_b * a + 0.5))
+                local ca = math.floor(a * 255.0 + 0.5)
+                buf[idx] = string.char(cr, cg, cb, ca)
+                idx = idx + 1
+            end
+        end
+        local node = gui.new_box_node(vmath.vector3(0.0, 0.0, 0.0), vmath.vector3(box_w, box_h, 0.0))
+        local ok = gui.new_texture(tex_name, tw, th, "rgba", table.concat(buf), false)
+        if ok then
+            gui.set_texture(node, tex_name)
+        end
+        gui.set_blend_mode(node, gui.BLEND_ADD)
+        gui.set_color(node, vmath.vector4(1.0, 1.0, 1.0, 0.0))
+        gui.set_parent(node, parent_track)
+        gui.set_enabled(node, false)
+        return { node }
+    end
+    self.tutorial_blink_boxes = {
+        speed  = make_blink_box(self.track, 18.0, "tut_glow_speed"),
+        depth  = make_blink_box(self.depth_track, 18.0, "tut_glow_depth"),
+        rudder = make_blink_box(self.rudder_track, 18.0, "tut_glow_rudder"),
+    }
+    self.last_level_notice = nil
 
     -- Scale all HUD elements smaller for a sleek, screen-responsive layout
     local hud_s = vmath.vector3(0.58, 0.58, 1.0)
@@ -790,9 +1068,9 @@ function init(self)
         { id = "ewm_stbd",   row = 2, col = 3 },
         { id = "diesel",     row = 2, col = 4 },
     }
-    local mast_step_x = 42.0
+    local mast_step_x = 43.0
     local mast_right_x = gui_w * 0.5 - 220.0
-    local mast_row_y = { 44.0, 22.0 }
+    local mast_row_y = { 45.0, 22.0 }
     for _, item in ipairs(mast_layout) do
         local pair = self.mast_indiv_btns[item.id]
         if pair then
@@ -802,8 +1080,39 @@ function init(self)
             gui.set_position(pair.btn, vmath.vector3(mast_right_x - (4 - item.col) * mast_step_x, mast_row_y[item.row], 0))
         end
     end
-    gui.set_size(self.mast_indiv_btns.diesel.btn, vmath.vector3(64.0, 30.0, 0))
-    gui.set_size(self.mast_indiv_btns.diesel.lbl, vmath.vector3(80.0, 34.0, 0))
+    -- Style individual mast buttons using the standard torpedo-tube on/off pushbutton style
+    for _, item in ipairs(mast_layout) do
+        local pair = self.mast_indiv_btns[item.id]
+        if pair then
+            gui.set_size(pair.btn, vmath.vector3(68.0, 34.0, 0))
+            gui.set_color(pair.btn, vmath.vector4(0.06, 0.08, 0.09, 0.96))
+            local well = gui.new_box_node(vmath.vector3(0, 0, 0), vmath.vector3(64.0, 30.0, 0))
+            gui.set_color(well, vmath.vector4(0.02, 0.03, 0.04, 0.98))
+            gui.set_parent(well, pair.btn)
+            local face = gui.new_box_node(vmath.vector3(0, 1.0, 0), vmath.vector3(60.0, 26.0, 0))
+            gui.set_color(face, vmath.vector4(0.14, 0.19, 0.21, 0.98))
+            gui.set_parent(face, well)
+            local bevel = gui.new_box_node(vmath.vector3(0, 12.0, 0), vmath.vector3(58.0, 2.0, 0))
+            gui.set_color(bevel, vmath.vector4(0.45, 0.54, 0.58, 0.45))
+            gui.set_parent(bevel, face)
+            local led = gui.new_box_node(vmath.vector3(0, 7.0, 0), vmath.vector3(22.0, 4.0, 0))
+            gui.set_color(led, vmath.vector4(0.08, 0.10, 0.11, 0.92))
+            gui.set_parent(led, face)
+            gui.set_parent(pair.lbl, face)
+            gui.move_above(pair.lbl, led)
+            gui.set_size(pair.lbl, vmath.vector3(60.0, 20.0, 0))
+            gui.set_scale(pair.lbl, vmath.vector3(0.74, 0.74, 1.0))
+            gui.set_position(pair.lbl, vmath.vector3(0, -4.0, 0))
+            if item.id == "diesel" then
+                gui.set_text(pair.lbl, "SNORKEL")
+                gui.set_scale(pair.lbl, vmath.vector3(0.62, 0.62, 1.0))
+            end
+            pair.well = well
+            pair.face = face
+            pair.bevel = bevel
+            pair.led = led
+        end
+    end
     -- Warning label above mast buttons when deployment is blocked or auto-retracted
     self.mast_warn_label = gui.new_text_node(vmath.vector3(mast_right_x - 1.5 * mast_step_x, 66.0, 0), "")
     gui.set_font(self.mast_warn_label, "default")
@@ -837,8 +1146,9 @@ function init(self)
         gui.set_parent(lbl, bezel)
         return bezel, lbl
     end
+    self.surf_depth_btn, self.surf_depth_lbl = make_depth_preset_btn(60.0, "S")
     self.pd_depth_btn, self.pd_depth_lbl = make_depth_preset_btn(22.0, "P")
-    self.launch_depth_btn, self.launch_depth_lbl = make_depth_preset_btn(-22.0, "L")
+    self.launch_depth_btn, self.launch_depth_lbl = make_depth_preset_btn(-16.0, "L")
     self.depth_order_msg_timer = 0.0
     self.depth_order_msg = gui.new_text_node(vmath.vector3(gui_w * 0.5, gui_h * 0.22, 0), "")
     gui.set_font(self.depth_order_msg, "default")
@@ -850,7 +1160,7 @@ function init(self)
     gui.set_xanchor(self.track, gui.ANCHOR_RIGHT)
     gui.set_position(self.track, vmath.vector3(gui_w - 42.0, gui_h * 0.5 - 70.0, 0))
     gui.set_xanchor(self.rudder_track, gui.ANCHOR_RIGHT)
-    gui.set_position(self.rudder_track, vmath.vector3(gui_w - 64.0, 22.0, 0))
+    gui.set_position(self.rudder_track, vmath.vector3(gui_w - 115.0, 22.0, 0))
     -- Top-down Reference-Up TMA leg coach indicator (driven by focused contact TMA state)
     self.leg_ind_ref_hdg = nil
     self.leg_ind_baffle_narrow = false
@@ -1444,6 +1754,53 @@ function init(self)
     gui.set_color(self.base_hud_lbl, vmath.vector4(0.28, 0.96, 0.45, 1.0))
     gui.set_parent(self.base_hud_lbl, self.base_hud_box)
 
+    -- Mission-complete prompt ("PRESS [Q] TO FINISH MISSION")
+    self.finish_prompt_box = gui.new_box_node(vmath.vector3(0, -170.0, 0), vmath.vector3(340.0, 26.0, 0))
+    gui.set_color(self.finish_prompt_box, vmath.vector4(0.06, 0.30, 0.14, 0.95))
+    gui.set_parent(self.finish_prompt_box, gui.get_node("compass_bg"))
+    gui.set_enabled(self.finish_prompt_box, false)
+
+    self.finish_prompt_lbl = gui.new_text_node(vmath.vector3(0, 0, 0), "OBJECTIVES COMPLETE — PRESS [Q] FOR DEBRIEF")
+    gui.set_font(self.finish_prompt_lbl, "default")
+    gui.set_scale(self.finish_prompt_lbl, vmath.vector3(0.66, 0.66, 1.0))
+    gui.set_color(self.finish_prompt_lbl, vmath.vector4(0.45, 1.0, 0.62, 1.0))
+    gui.set_parent(self.finish_prompt_lbl, self.finish_prompt_box)
+
+    -- Full-screen fade overlay + Debriefing card
+    self.debrief_fading = false
+    self.debrief_open = false
+    self.debrief_fade_t = 0.0
+    self.debrief_fade = gui.new_box_node(vmath.vector3(gui_w * 0.5, gui_h * 0.5, 0), vmath.vector3(gui_w + 40, gui_h + 40, 0))
+    gui.set_color(self.debrief_fade, vmath.vector4(0.01, 0.03, 0.05, 0.0))
+    gui.set_enabled(self.debrief_fade, false)
+
+    self.debrief_panel = gui.new_box_node(vmath.vector3(gui_w * 0.5, gui_h * 0.5, 0), vmath.vector3(520.0, 310.0, 0))
+    gui.set_color(self.debrief_panel, vmath.vector4(0.03, 0.09, 0.13, 0.98))
+    gui.set_enabled(self.debrief_panel, false)
+
+    self.debrief_title = gui.new_text_node(vmath.vector3(0, 118.0, 0), "MISSION DEBRIEFING")
+    gui.set_font(self.debrief_title, "default")
+    gui.set_scale(self.debrief_title, vmath.vector3(1.15, 1.15, 1.0))
+    gui.set_color(self.debrief_title, vmath.vector4(0.32, 0.98, 0.52, 1.0))
+    gui.set_parent(self.debrief_title, self.debrief_panel)
+
+    self.debrief_body = gui.new_text_node(vmath.vector3(0, 12.0, 0), "")
+    gui.set_font(self.debrief_body, "default")
+    gui.set_scale(self.debrief_body, vmath.vector3(0.76, 0.76, 1.0))
+    gui.set_size(self.debrief_body, vmath.vector3(580.0, 220.0, 0.0))
+    gui.set_line_break(self.debrief_body, true)
+    gui.set_color(self.debrief_body, vmath.vector4(0.84, 0.94, 0.98, 1.0))
+    gui.set_parent(self.debrief_body, self.debrief_panel)
+
+    self.debrief_replay_btn = gui.new_box_node(vmath.vector3(0, -110.0, 0), vmath.vector3(190.0, 34.0, 0))
+    gui.set_color(self.debrief_replay_btn, vmath.vector4(0.08, 0.34, 0.20, 0.98))
+    gui.set_parent(self.debrief_replay_btn, self.debrief_panel)
+    local dr_lbl = gui.new_text_node(vmath.vector3(0, 0, 0), "REPLAY MISSION")
+    gui.set_font(dr_lbl, "default")
+    gui.set_scale(dr_lbl, vmath.vector3(0.78, 0.78, 1.0))
+    gui.set_color(dr_lbl, vmath.vector4(0.86, 1.0, 0.92, 1.0))
+    gui.set_parent(dr_lbl, self.debrief_replay_btn)
+
     self.detected_warn_label = gui.new_text_node(vmath.vector3(0, -250.0, 0), "")
     gui.set_font(self.detected_warn_label, "default")
     gui.set_scale(self.detected_warn_label, vmath.vector3(1.15, 1.15, 1.0))
@@ -1544,6 +1901,7 @@ function init(self)
     self.dragging_depth = false
     self.dragging_pitch = false
     self.dragging_rudder = false
+    self.was_emergency_blow = false
     self.hud_timer = 0.0
     self.last_cav_state = -1
     self.timer_running = true
@@ -1647,10 +2005,10 @@ function update(self, dt)
             self.wf_accum = self.wf_accum - 0.20
             local snap = _G.waterfall_snapshot
             local traces = (snap and snap.traces) or {}
-            local sn = (snap and snap.self_noise) or 0.12
+            local total_nl_db = (snap and snap.total_noise_db) or 56.0
             local w = self.wf_tex_w
             local r_buf, g_buf, b_buf = {}, {}, {}
-            local noise_boost = math.min(24, math.floor(sn * 28))
+            local noise_boost = math.max(0, math.min(26, math.floor((total_nl_db - 50.0) * 0.90)))
             for x = 1, w do
                 local grain = math.random(0, 10 + noise_boost)
                 r_buf[x] = 3 + math.floor(grain * 0.35)
@@ -1666,9 +2024,11 @@ function update(self, dt)
                 local is_red = (not is_friendly) and ((tr.color_kind == "active") or (tr.kind == "TORP"))
                 local is_nb_line = (not is_friendly) and (not is_red) and (tr.is_narrowband_line == true) and ((tr.transient_flash or 0.0) < 0.25)
                 local flash = tr.transient_flash or 0.0
+                local snr_norm = math.max(0.0, math.min(1.0, ((tr.snr or 0.0) + 2.0) / 18.0))
+                local nb_norm = math.max(0.0, math.min(1.0, ((tr.nb_snr or tr.snr or 0.0) + 2.0) / 18.0))
                 local inten = is_nb_line
-                    and math.min(1.0, math.max(0.28, (tr.nb_snr or tr.snr or 0.3) * 0.85))
-                    or  math.min(1.0, math.max(0.18, (tr.snr or 0.3) * 0.72) + flash * 0.55)
+                    and math.min(1.0, math.max(0.28, nb_norm * 0.95))
+                    or  math.min(1.0, math.max(0.18, snr_norm * 0.85) + flash * 0.55)
                 local spread = is_nb_line and 0 or ((flash > 0.35 or is_red) and 2 or 1)
                 for ox = -spread, spread do
                     local px = cx + ox
@@ -2219,6 +2579,16 @@ function update(self, dt)
     local focus_kind = _G.focus_kind or "sub"
     local is_sub = (focus_kind == "sub")
     if self.depth_order_msg then
+        if is_sub and _G.silo_notice_seq and _G.silo_notice_seq ~= self.last_silo_notice_seq then
+            self.last_silo_notice_seq = _G.silo_notice_seq
+            if _G.silo_notice_msg and _G.silo_notice_msg ~= "" then
+                gui.set_text(self.depth_order_msg, _G.silo_notice_msg)
+                self.depth_order_msg_color = vmath.vector4(1.0, 0.35, 0.25, 1.0)
+                gui.set_color(self.depth_order_msg, self.depth_order_msg_color)
+                gui.set_enabled(self.depth_order_msg, true)
+                self.depth_order_msg_timer = 2.8
+            end
+        end
         if self.depth_order_msg_timer and self.depth_order_msg_timer > 0.0 then
             self.depth_order_msg_timer = self.depth_order_msg_timer - dt
             if self.depth_order_msg_timer <= 0.0 then
@@ -2226,7 +2596,8 @@ function update(self, dt)
                 gui.set_enabled(self.depth_order_msg, false)
             else
                 local alpha = math.min(1.0, self.depth_order_msg_timer / 0.6)
-                gui.set_color(self.depth_order_msg, vmath.vector4(0.75, 0.95, 1.0, alpha))
+                local c = self.depth_order_msg_color or vmath.vector4(0.75, 0.95, 1.0, 1.0)
+                gui.set_color(self.depth_order_msg, vmath.vector4(c.x, c.y, c.z, alpha))
             end
         end
     end
@@ -2265,7 +2636,8 @@ function update(self, dt)
                 gui.set_text(sb.count_lbl, string.format("%d %s", count, mtype))
                 gui.set_color(sb.count_lbl, loaded and vmath.vector4(0.75, 0.92, 1.0, 0.95) or vmath.vector4(0.42, 0.46, 0.50, 0.70))
             end
-            local clear_to_fire = open and loaded and (cd <= 0.0) and ((_G.depth_ft or 0.0) <= 120.0) and (math.abs((_G.current_spin or 0.0) * 20.0) <= 6.6)
+            local clear_to_fire = open and loaded and (cd <= 0.0)
+                and (_G.test_mode or (((_G.depth_ft or 0.0) <= 120.0) and (math.abs((_G.current_throttle or _G.current_spin or 0.0) * 20.0) < 6.65)))
             if not loaded then
                 gui.set_color(sb.fire_btn, vmath.vector4(0.09, 0.11, 0.13, 0.96))
                 gui.set_color(sb.fire_lbl, vmath.vector4(0.68, 0.74, 0.78, 0.92))
@@ -2299,19 +2671,8 @@ function update(self, dt)
             gui.set_enabled(self.silo_panel, is_sub)
         end
         if self.mast_indiv_btns then
-            local mstate = _G.mast_state and _G.mast_state.masts
-            local mallow = _G.mast_state and _G.mast_state.allowed
-            for mid, pair in pairs(self.mast_indiv_btns) do
+            for _, pair in pairs(self.mast_indiv_btns) do
                 gui.set_enabled(pair.btn, is_sub)
-                local up = mstate and mstate[mid]
-                local ok = (mallow == nil) or (mallow[mid] ~= false)
-                if up then
-                    gui.set_color(pair.lbl, vmath.vector4(0.30, 1.0, 0.45, 1.0))
-                elseif ok then
-                    gui.set_color(pair.lbl, vmath.vector4(0.85, 0.95, 1.0, 1.0))
-                else
-                    gui.set_color(pair.lbl, vmath.vector4(0.55, 0.60, 0.65, 0.55))
-                end
             end
         end
         gui.set_enabled(self.towed_btn, is_sub)
@@ -2325,12 +2686,19 @@ function update(self, dt)
         end
         gui.set_enabled(self.torp_pad, focus_kind == "torpedo")
         gui.set_enabled(self.torp_ping_btn, focus_kind == "torpedo")
+        local is_tomahawk = (focus_kind == "tomahawk")
+        gui.set_enabled(gui.get_node("sonar_bg"), is_sub or focus_kind == "torpedo")
+        gui.set_enabled(self.follow_btn, not is_tomahawk)
+        gui.set_enabled(self.reset_cam_btn, not is_tomahawk)
+        if self.geo_ind_bg then gui.set_enabled(self.geo_ind_bg, not is_tomahawk) end
+        if self.leg_ind_bg then gui.set_enabled(self.leg_ind_bg, not is_tomahawk) end
         gui.set_enabled(self.ping_btn, is_sub)
         gui.set_enabled(self.sonar_mode_btn, is_sub)
         gui.set_enabled(self.sub_auto_ping_btn, is_sub)
         gui.set_enabled(self.sonar_label, is_sub)
         gui.set_enabled(self.passive_bg, is_sub)
         gui.set_enabled(self.passive_label, is_sub)
+        gui.set_enabled(self.hud_cavitation, is_sub or focus_kind == "torpedo" or focus_kind == "decoy")
         if not is_sub and self.dir_panel then
             gui.set_enabled(self.dir_panel, false)
         end
@@ -2342,6 +2710,43 @@ function update(self, dt)
         end
         if focus_kind == "torpedo" then
             self.torpedo_ping_accum = 1.0 -- fire immediately on focus
+        end
+    end
+
+    if self.mast_indiv_btns and is_sub then
+        local mstate = _G.mast_state and _G.mast_state.masts
+        local mallow = _G.mast_state and _G.mast_state.allowed
+        for mid, pair in pairs(self.mast_indiv_btns) do
+            local up = mstate and mstate[mid]
+            local ok = (mallow == nil) or (mallow[mid] ~= false)
+            local lbl_col
+            if up then
+                if pair.face then gui.set_position(pair.face, vmath.vector3(0, 1.0, 0)) end
+                gui.set_color(pair.btn, vmath.vector4(0.06, 0.08, 0.09, 0.96))
+                if pair.face then gui.set_color(pair.face, vmath.vector4(0.14, 0.19, 0.21, 0.98)) end
+                if pair.bevel then gui.set_color(pair.bevel, vmath.vector4(0.45, 0.54, 0.58, 0.45)) end
+                if pair.led then gui.set_color(pair.led, vmath.vector4(0.24, 0.86, 0.40, 1.0)) end
+                lbl_col = vmath.vector4(0.92, 0.96, 0.98, 1.0)
+            elseif ok then
+                if pair.face then gui.set_position(pair.face, vmath.vector3(0, 1.0, 0)) end
+                gui.set_color(pair.btn, vmath.vector4(0.06, 0.08, 0.09, 0.96))
+                if pair.face then gui.set_color(pair.face, vmath.vector4(0.14, 0.19, 0.21, 0.98)) end
+                if pair.bevel then gui.set_color(pair.bevel, vmath.vector4(0.45, 0.54, 0.58, 0.45)) end
+                if pair.led then gui.set_color(pair.led, vmath.vector4(0.08, 0.10, 0.11, 0.92)) end
+                lbl_col = vmath.vector4(0.84, 0.90, 0.92, 0.95)
+            else
+                if pair.face then gui.set_position(pair.face, vmath.vector3(0, -1.0, 0)) end
+                gui.set_color(pair.btn, vmath.vector4(0.06, 0.08, 0.09, 0.92))
+                if pair.face then gui.set_color(pair.face, vmath.vector4(0.09, 0.11, 0.13, 0.96)) end
+                if pair.bevel then gui.set_color(pair.bevel, vmath.vector4(0.28, 0.32, 0.35, 0.28)) end
+                if pair.led then gui.set_color(pair.led, vmath.vector4(0.72, 0.22, 0.20, 0.85)) end
+                lbl_col = vmath.vector4(0.56, 0.60, 0.64, 0.70)
+            end
+            if self.pressed_label == pair.lbl then
+                self.pressed_orig_color = lbl_col
+            else
+                gui.set_color(pair.lbl, lbl_col)
+            end
         end
     end
 
@@ -2435,6 +2840,164 @@ function update(self, dt)
         gui.set_color(self.torp_keys.D, (ro < -0.05) and lit or dim)
     end
 
+    self.ui_time = (self.ui_time or 0.0) + dt
+
+    -- Tutorial / level prompt fade-out -> positive praise -> hold -> fade-out -> fade-in next step -> chirp (60 FPS smooth)
+    local POSITIVE_COMMENTS = self.positive_comments or {
+        "GOOD", "EXCELLENT", "WELL DONE", "SHARP", "NICE WORK",
+        "OUTSTANDING", "SOLID", "NAILED IT", "SPOT ON", "BRAVO ZULU",
+    }
+    self.positive_comments = POSITIVE_COMMENTS
+    local ns = self.notice_fsm
+    if not ns then
+        ns = { state = "idle", t = 0.0, text = "", pending = nil, is_praise = false, alpha = 0.0, target = "" }
+        self.notice_fsm = ns
+    end
+    local raw_notice = (is_sub and _G.level_notice and _G.level_notice ~= "") and tostring(_G.level_notice) or ""
+    if raw_notice ~= ns.target then
+        ns.target = raw_notice
+        ns.hl_ready_time = nil
+        if raw_notice == "" then
+            ns.state = "idle"
+            ns.text = ""
+            ns.pending = nil
+            ns.alpha = 0.0
+            gui.set_text(self.level_notice_label, "")
+        elseif ns.text == "" then
+            -- First notice appearing: fade it in directly, then chirp
+            ns.state = "fade_in_new"
+            ns.t = 0.0
+            ns.text = raw_notice
+            ns.pending = nil
+            ns.is_praise = false
+            ns.alpha = 0.0
+        elseif string.find(raw_notice, "COMPLETE", 1, true) then
+            -- Completion notice: skip praise, fade straight to it
+            ns.pending = raw_notice
+            ns.state = "fade_out_for_complete"
+            ns.t = 0.0
+        else
+            -- Advancing between steps: fade out -> random praise -> hold -> fade out -> fade in next -> chirp
+            ns.pending = raw_notice
+            ns.state = "fade_out_old"
+            ns.t = 0.0
+        end
+    end
+    if ns.state == "fade_out_old" then
+        ns.t = ns.t + dt
+        ns.alpha = math.max(0.0, 1.0 - ns.t / 0.20)
+        if ns.t >= 0.20 then
+            ns.text = POSITIVE_COMMENTS[math.random(1, #POSITIVE_COMMENTS)]
+            ns.is_praise = true
+            ns.state = "praise_in"
+            ns.t = 0.0
+            ns.alpha = 0.0
+        end
+    elseif ns.state == "fade_out_for_complete" then
+        ns.t = ns.t + dt
+        ns.alpha = math.max(0.0, 1.0 - ns.t / 0.20)
+        if ns.t >= 0.20 then
+            ns.text = ns.pending or ""
+            ns.pending = nil
+            ns.is_praise = false
+            ns.state = "fade_in_new"
+            ns.t = 0.0
+            ns.alpha = 0.0
+        end
+    elseif ns.state == "praise_in" then
+        ns.t = ns.t + dt
+        ns.alpha = math.min(1.0, ns.t / 0.15)
+        if ns.t >= 0.15 then
+            ns.state = "praise_hold"
+            ns.t = 0.0
+            ns.alpha = 1.0
+        end
+    elseif ns.state == "praise_hold" then
+        ns.t = ns.t + dt
+        ns.alpha = 1.0
+        if ns.t >= 0.90 then
+            ns.state = "praise_out"
+            ns.t = 0.0
+        end
+    elseif ns.state == "praise_out" then
+        ns.t = ns.t + dt
+        ns.alpha = math.max(0.0, 1.0 - ns.t / 0.20)
+        if ns.t >= 0.20 then
+            ns.text = ns.pending or ""
+            ns.pending = nil
+            ns.is_praise = false
+            ns.state = "fade_in_new"
+            ns.t = 0.0
+            ns.alpha = 0.0
+        end
+    elseif ns.state == "fade_in_new" then
+        ns.t = ns.t + dt
+        ns.alpha = math.min(1.0, ns.t / 0.25)
+        if ns.t >= 0.25 then
+            ns.alpha = 1.0
+            ns.state = "idle"
+            ns.hl_ready_time = self.ui_time + 0.50
+            sound.play("/submarine#tutorial_chirp")
+        end
+    end
+    if ns.text ~= "" then
+        gui.set_text(self.level_notice_label, ns.text)
+        local c
+        if ns.is_praise then
+            c = vmath.vector4(0.32, 1.0, 0.56, ns.alpha)
+        elseif _G.level_notice_color then
+            c = vmath.vector4(_G.level_notice_color.x, _G.level_notice_color.y, _G.level_notice_color.z, ns.alpha)
+        elseif string.find(ns.text, "COMPLETE", 1, true) then
+            c = vmath.vector4(0.28, 0.96, 0.45, ns.alpha)
+        else
+            c = vmath.vector4(0.95, 0.92, 0.42, ns.alpha)
+        end
+        gui.set_color(self.level_notice_label, c)
+    else
+        gui.set_text(self.level_notice_label, "")
+    end
+
+    -- Pulse soft glowing frame around active tutorial control slider (starts 0.5s after step fully fades in)
+    if self.tutorial_blink_boxes then
+        local hl_ready = (ns.state == "idle" and ns.hl_ready_time ~= nil and self.ui_time >= ns.hl_ready_time)
+        local hl = (is_sub and hl_ready) and _G.tutorial_highlight or nil
+        local blink_phase = hl_ready and (self.ui_time - ns.hl_ready_time) or 0.0
+        local blink_a = 0.5 + 0.5 * math.sin(blink_phase * (math.pi * 2.0) - math.pi * 0.5)
+        local blink_col = vmath.vector4(blink_a, blink_a, blink_a, blink_a)
+        for key, strips in pairs(self.tutorial_blink_boxes) do
+            local active = (hl == key)
+            for _, s in ipairs(strips) do
+                gui.set_enabled(s, active)
+                if active then
+                    gui.set_color(s, blink_col)
+                end
+            end
+        end
+    end
+
+    local blowing = (_G.emergency_blow_active == true)
+    local planes_locked = pitch_controls_locked()
+    if blowing then
+        cancel_slider_drags(self)
+        sync_sliders_to_live_status(self)
+        self.was_emergency_blow = true
+    elseif planes_locked then
+        if self.dragging_pitch then
+            self.dragging_pitch = false
+            self.pending_ordered_pitch_deg = nil
+        end
+        sync_pitch_handle(self)
+    elseif self.was_emergency_blow then
+        commit_live_status_to_orders(self)
+        self.was_emergency_blow = false
+        if self.handle then
+            sync_throttle_handle(self, false, false)
+        end
+        sync_depth_handle(self)
+        sync_pitch_handle(self)
+        sync_rudder_handle(self)
+    end
+
     self.hud_timer = self.hud_timer + dt
     if self.hud_timer < 0.1 then
         return
@@ -2442,17 +3005,32 @@ function update(self, dt)
     self.hud_timer = 0.0
 
     if is_sub then
-        if not self.dragging_depth then
-            sync_depth_handle(self)
-        end
-        if not self.dragging_pitch then
-            sync_pitch_handle(self)
-        end
-        if not self.dragging_rpm then
-            sync_rpm_handle(self)
+        if blowing then
+            sync_sliders_to_live_status(self)
+        else
+            if not self.dragging_depth then
+                sync_depth_handle(self)
+            end
+            if (not self.dragging_pitch) or planes_locked then
+                sync_pitch_handle(self)
+            end
+            if self.pitch_handle then
+                if planes_locked then
+                    gui.set_color(self.pitch_handle, vmath.vector4(0.10, 0.14, 0.16, 0.90))
+                    gui.set_color(self.pitch_track, vmath.vector4(0.04, 0.06, 0.07, 0.80))
+                    gui.set_color(self.pitch_label, vmath.vector4(0.56, 0.60, 0.64, 0.70))
+                else
+                    gui.set_color(self.pitch_handle, vmath.vector4(0.16, 0.34, 0.38, 0.98))
+                    gui.set_color(self.pitch_track, vmath.vector4(0.03, 0.08, 0.11, 0.92))
+                    gui.set_color(self.pitch_label, vmath.vector4(0.85, 0.95, 1.0, 1.0))
+                end
+            end
+            if not self.dragging_rpm then
+                sync_rpm_handle(self)
+            end
         end
         -- Match Target Speed continuous tracking (holds last known speed on lost contact; resumes on reacquire)
-        if self.match_speed_contact_id and not self.dragging_throttle and not self.dragging_rpm then
+        if (not blowing) and self.match_speed_contact_id and not self.dragging_throttle and not self.dragging_rpm then
             local mtc = _G.tma_contacts and _G.tma_contacts[self.match_speed_contact_id] or nil
             if mtc and mtc.active and mtc.speed_known then
                 local kts = mtc.blade_rate_kts or ((mtc.est_speed_fps or 0.0) / 1.68781)
@@ -2493,7 +3071,89 @@ function update(self, dt)
                 gui.set_color(self.depth_mode_bezel, is_ord and vmath.vector4(0.16, 0.38, 0.28, 0.96) or vmath.vector4(0.28, 0.26, 0.16, 0.96))
             end
         end
-        if not self.dragging_rudder then
+        if self.blow_bezel then
+            local blowing = (_G.emergency_blow_active == true)
+            if blowing then
+                self.blow_cover_open = false
+            end
+            local open = (self.blow_cover_open == true)
+            if blowing then
+                local pulse = 0.55 + 0.45 * math.sin((os.clock() or 0) * 10.0)
+                gui.set_position(self.blow_face, vmath.vector3(0.0, -1.0, 0.0))
+                gui.set_color(self.blow_face, vmath.vector4(0.36, 0.09, 0.08, 0.98))
+                gui.set_color(self.blow_bevel, vmath.vector4(0.75, 0.28, 0.22, 0.55))
+                gui.set_color(self.blow_led, vmath.vector4(1.0, 0.22, 0.16, 0.5 + 0.5 * pulse))
+                gui.set_text(self.blow_lbl, "EMERG BLOW")
+                gui.set_color(self.blow_lbl, vmath.vector4(1.0, 0.90, 0.86, 1.0))
+            elseif open then
+                gui.set_position(self.blow_face, vmath.vector3(0.0, 1.0, 0.0))
+                gui.set_color(self.blow_face, vmath.vector4(0.26, 0.12, 0.11, 0.98))
+                gui.set_color(self.blow_bevel, vmath.vector4(0.62, 0.38, 0.34, 0.45))
+                gui.set_color(self.blow_led, vmath.vector4(1.0, 0.56, 0.18, 1.0))
+                gui.set_text(self.blow_lbl, "EMERG BLOW")
+                gui.set_color(self.blow_lbl, vmath.vector4(1.0, 0.92, 0.88, 1.0))
+            elseif _G.hp_air_ready ~= true then
+                gui.set_position(self.blow_face, vmath.vector3(0.0, -1.0, 0.0))
+                gui.set_color(self.blow_face, vmath.vector4(0.09, 0.11, 0.13, 0.96))
+                gui.set_color(self.blow_bevel, vmath.vector4(0.28, 0.32, 0.35, 0.28))
+                gui.set_color(self.blow_led, vmath.vector4(0.72, 0.22, 0.20, 0.85))
+                gui.set_text(self.blow_lbl, "NO HP AIR")
+                gui.set_color(self.blow_lbl, vmath.vector4(0.56, 0.60, 0.64, 0.70))
+            else
+                gui.set_position(self.blow_face, vmath.vector3(0.0, 1.0, 0.0))
+                gui.set_color(self.blow_face, vmath.vector4(0.14, 0.19, 0.21, 0.98))
+                gui.set_color(self.blow_bevel, vmath.vector4(0.45, 0.54, 0.58, 0.45))
+                gui.set_color(self.blow_led, vmath.vector4(0.72, 0.22, 0.20, 0.65))
+                gui.set_text(self.blow_lbl, "EMERG BLOW")
+                gui.set_color(self.blow_lbl, vmath.vector4(0.84, 0.90, 0.92, 0.95))
+            end
+            if self.hp_air_tanks then
+                local charges = { _G.hp_air_port or 0.0, _G.hp_air_stbd or 0.0 }
+                local charge_sum = 0.0
+                for i = 1, 2 do
+                    local tank = self.hp_air_tanks[i]
+                    local charge = math.max(0.0, math.min(1.0, charges[i]))
+                    charge_sum = charge_sum + charge
+                    gui.set_size(tank.fill, vmath.vector3(10.0, math.max(0.4, 24.0 * charge), 0.0))
+                    if charge < 0.20 then
+                        gui.set_color(tank.fill, vmath.vector4(0.82, 0.24, 0.18, 0.95))
+                    elseif _G.hp_air_charging then
+                        gui.set_color(tank.fill, vmath.vector4(0.95, 0.74, 0.22, 0.95))
+                    else
+                        gui.set_color(tank.fill, vmath.vector4(0.28, 0.78, 0.62, 0.95))
+                    end
+                end
+                if self.hp_air_pct then
+                    local charge = charge_sum * 0.5
+                    local pct = math.floor(charge * 100.0 + 0.5)
+                    gui.set_text(self.hp_air_pct, string.format("%d%%", pct))
+                    if charge < 0.20 then
+                        gui.set_color(self.hp_air_pct, vmath.vector4(1.0, 0.38, 0.28, 0.95))
+                    elseif _G.hp_air_charging then
+                        gui.set_color(self.hp_air_pct, vmath.vector4(0.95, 0.78, 0.28, 1.0))
+                    else
+                        gui.set_color(self.hp_air_pct, vmath.vector4(0.45, 0.90, 0.62, 0.95))
+                    end
+                end
+                if self.hp_air_status then
+                    if _G.emergency_blow_active then
+                        gui.set_text(self.hp_air_status, "BLOWING")
+                        gui.set_color(self.hp_air_status, vmath.vector4(1.0, 0.42, 0.28, 1.0))
+                    elseif _G.hp_air_charging then
+                        gui.set_text(self.hp_air_status, "CHARGING")
+                        gui.set_color(self.hp_air_status, vmath.vector4(0.95, 0.78, 0.28, 1.0))
+                    elseif _G.hp_air_ready then
+                        gui.set_text(self.hp_air_status, "READY")
+                        gui.set_color(self.hp_air_status, vmath.vector4(0.45, 0.90, 0.62, 0.95))
+                    else
+                        gui.set_text(self.hp_air_status, "EMPTY")
+                        gui.set_color(self.hp_air_status, vmath.vector4(1.0, 0.38, 0.28, 0.95))
+                    end
+                end
+            end
+            apply_blow_cover(self)
+        end
+        if (not blowing) and (not self.dragging_rudder) then
             sync_rudder_handle(self)
         end
         if self.cur_rudder_line then
@@ -2720,14 +3380,17 @@ function update(self, dt)
                 gui.set_pivot(self.ord_depth_label, gui.PIVOT_W)
                 gui.set_parent(self.ord_depth_label, self.depth_handle)
             end
-            local ord_d = self.pending_target_depth_ft or _G.target_depth_ft or 400.0
+            local ord_d = blowing and (_G.depth_ft or 400.0) or (self.pending_target_depth_ft or _G.target_depth_ft or 400.0)
             gui.set_text(self.ord_depth_label, string.format("%d", math.floor(ord_d + 0.5)))
+        end
+        if self.surf_depth_btn then
+            gui.set_position(self.surf_depth_btn, vmath.vector3(80.0, dy + 60.0, 0))
         end
         if self.pd_depth_btn then
             gui.set_position(self.pd_depth_btn, vmath.vector3(80.0, dy + 22.0, 0))
         end
         if self.launch_depth_btn then
-            gui.set_position(self.launch_depth_btn, vmath.vector3(80.0, dy - 22.0, 0))
+            gui.set_position(self.launch_depth_btn, vmath.vector3(80.0, dy - 16.0, 0))
         end
     end
     if self.cur_pitch_line then
@@ -2807,9 +3470,9 @@ function update(self, dt)
 
         local focused_tr = nil
         local best_tr = nil
-        local best_snr = -1.0
+        local best_snr = -999.0
         local best_friendly_tr = nil
-        local best_friendly_snr = -1.0
+        local best_friendly_snr = -999.0
         for i = 1, #self.passive_blips do
             local blip = self.passive_blips[i]
             local tr = traces[i]
@@ -2818,7 +3481,8 @@ function update(self, dt)
                 local is_friendly = (tr.color_kind == "friendly") or (tr.faction == "friendly")
                 local is_red = (not is_friendly) and ((tr.color_kind == "active") or (tr.kind == "TORP"))
                 local flash = tr.transient_flash or 0.0
-                local inten = math.min(1.0, math.max(0.25, (tr.snr or 0.3) * 0.75) + flash * 0.45)
+                local snr_norm = math.max(0.0, math.min(1.0, ((tr.snr or 0.0) + 2.0) / 18.0))
+                local inten = math.min(1.0, math.max(0.25, snr_norm * 0.90) + flash * 0.45)
                 local col = is_friendly
                     and vmath.vector4(0.22, 0.92, 1.0, 0.55 + 0.45 * inten)
                     or  (is_red
@@ -2835,12 +3499,12 @@ function update(self, dt)
                 gui.set_enabled(blip, true)
                 if tr.focused then focused_tr = tr end
                 if is_friendly then
-                    if (tr.snr or 0.0) > best_friendly_snr then
-                        best_friendly_snr = tr.snr or 0.0
+                    if (tr.snr or -99.0) > best_friendly_snr then
+                        best_friendly_snr = tr.snr or -99.0
                         best_friendly_tr = tr
                     end
-                elseif (tr.snr or 0.0) > best_snr then
-                    best_snr = tr.snr or 0.0
+                elseif (tr.snr or -99.0) > best_snr then
+                    best_snr = tr.snr or -99.0
                     best_tr = tr
                 end
             else
@@ -2904,7 +3568,7 @@ function update(self, dt)
                 gui.set_text(self.passive_label, string.format("TRK %s | BRG %03d [%d%%] - IN BAFFLES (CLEAR ASTERN)%s",
                     focused_tr.label, brg, pct, tgt_baf_tag))
                 gui.set_color(self.passive_label, vmath.vector4(1.0, 0.55, 0.30, 0.96))
-            elseif focused_tr.across_layer and (focused_tr.snr or 0.0) < 0.35 then
+            elseif focused_tr.across_layer and (focused_tr.snr or -99.0) < ((snap and snap.focus_min_snr_db) or 2.5) then
                 gui.set_text(self.passive_label, string.format("TRK %s | BRG %03d [%d%%] - ACROSS LAYER%s (%s)",
                     focused_tr.label, brg, pct, tgt_baf_tag, layer_tag))
                 gui.set_color(self.passive_label, vmath.vector4(0.30, 0.92, 1.0, 0.96))
@@ -3052,7 +3716,7 @@ function update(self, dt)
                 end
                 local need_turn = (snap and snap.leg_turn_deg) or 25.0
                 local need_hold = (snap and snap.leg_hold_sec) or 4.0
-                local focus_min = (snap and snap.focus_min_snr) or 0.30
+                local focus_min = (snap and snap.focus_min_snr_db) or 2.5
                 local turn_rate = math.abs((snap and snap.own_turn_rate_dps) or _G.turn_rate_dps or 0.0)
                 local eff_baf = (snap and snap.eff_baffle_deg) or 25.0
 
@@ -3074,7 +3738,7 @@ function update(self, dt)
                     local abs_d = math.abs(delta)
                     local hold_t = focused_tr.leg_hold_t or 0.0
                     local notice_ttl = focused_tr.leg_notice_ttl or 0.0
-                    local snr = focused_tr.snr or 0.0
+                    local snr = focused_tr.snr or -99.0
                     local in_baf = (focused_tr.in_baffles == true)
 
                     -- Rotate heading needle, submarine, and rear baffle cone relative to reference heading
@@ -3287,21 +3951,6 @@ function update(self, dt)
         gui.set_text(self.dev_warn_label, "")
     end
 
-    -- Tutorial / level prompt (2x size) and red enemy-detection alert directly below it
-    if is_sub and _G.level_notice and _G.level_notice ~= "" then
-        local notice_txt = tostring(_G.level_notice)
-        gui.set_text(self.level_notice_label, notice_txt)
-        if _G.level_notice_color then
-            gui.set_color(self.level_notice_label, _G.level_notice_color)
-        elseif string.find(notice_txt, "COMPLETE", 1, true) then
-            gui.set_color(self.level_notice_label, vmath.vector4(0.28, 0.96, 0.45, 1.0))
-        else
-            gui.set_color(self.level_notice_label, vmath.vector4(0.95, 0.92, 0.42, 1.0))
-        end
-    else
-        gui.set_text(self.level_notice_label, "")
-    end
-
     -- Base / RTB waypoint HUD bearing indicator (orients player back to HMNB Clyde)
     local bw = _G.base_waypoint
     if is_sub and bw and bw.x ~= nil and bw.z ~= nil and self.base_hud_box then
@@ -3324,6 +3973,34 @@ function update(self, dt)
         gui.set_enabled(self.base_hud_box, true)
     elseif self.base_hud_box then
         gui.set_enabled(self.base_hud_box, false)
+    end
+
+    -- Show Q finish prompt when all main objectives are complete
+    if self.finish_prompt_box then
+        local show_q = (_G.level_complete == true) and not self.debrief_fading and not self.debrief_open
+        gui.set_enabled(self.finish_prompt_box, show_q)
+    end
+
+    -- Fade out into debriefing screen after pressing Q
+    if self.debrief_fading then
+        self.debrief_fade_t = math.min(1.0, (self.debrief_fade_t or 0.0) + dt)
+        gui.set_enabled(self.debrief_fade, true)
+        gui.set_color(self.debrief_fade, vmath.vector4(0.01, 0.03, 0.05, self.debrief_fade_t * 0.94))
+        if self.debrief_fade_t >= 1.0 then
+            self.debrief_fading = false
+            self.debrief_open = true
+            local hull_pct = math.floor((_G.hull_integrity or 100.0) + 0.5)
+            local summary = string.format(
+                "STATUS: MISSION COMPLETE\n\n" ..
+                "All primary objectives achieved.\n" ..
+                "Orders issued: Return to HMNB Clyde.\n\n" ..
+                "Hull Integrity: %d%%\n\n" ..
+                "Click REPLAY MISSION to restart.",
+                hull_pct
+            )
+            gui.set_text(self.debrief_body, summary)
+            gui.set_enabled(self.debrief_panel, true)
+        end
     end
 
     local max_enemy_trk = 0.0
@@ -3380,40 +4057,65 @@ function update(self, dt)
         math.abs(lat), (lat >= 0) and "N" or "S",
         math.abs(lon), (lon >= 0) and "E" or "W"))
 
-    local cav_state = (cav > 0.55) and 2 or ((cav > 0.05) and 1 or 0)
-    local self_noise_high = (is_sub and math.abs(speed_kts) > 14.0)
-    local own_flow = (is_sub and (_G.player_flow_active == true))
-    local own_pumps = (is_sub and (_G.player_pumps_on == true))
-    local own_deg = (is_sub and ((_G.player_degradation or 0.0) >= 0.15))
-    local own_trans = is_sub and _G.player_transient or nil
-    local combined_cav_key = string.format("%d_%s_%s_%s_%s_%s", cav_state, tostring(self_noise_high), tostring(own_flow), tostring(own_pumps), tostring(own_deg), tostring(own_trans))
-    if combined_cav_key ~= self.last_cav_state then
-        self.last_cav_state = combined_cav_key
-        local sn_tag = self_noise_high and " | LOUD" or ""
-        if own_trans then
-            gui.set_text(self.hud_cavitation, "TRANSIENT: " .. own_trans .. sn_tag)
-            gui.set_color(self.hud_cavitation, (own_trans == "PING" or own_trans == "LAUNCH")
-                and vmath.vector4(1.0, 0.34, 0.26, 1.0)
-                or  vmath.vector4(1.0, 0.78, 0.25, 1.0))
-        elseif cav_state == 2 then
-            gui.set_text(self.hud_cavitation, "CAVITATION: HEAVY" .. sn_tag)
-            gui.set_color(self.hud_cavitation, vmath.vector4(1.0, 0.42, 0.32, 1.0))
-        elseif cav_state == 1 then
-            gui.set_text(self.hud_cavitation, "CAVITATION: LIGHT" .. sn_tag)
-            gui.set_color(self.hud_cavitation, vmath.vector4(1.0, 0.82, 0.35, 1.0))
-        elseif own_flow or self_noise_high then
-            gui.set_text(self.hud_cavitation, "ACOUSTICS: FLOW NOISE" .. sn_tag)
-            gui.set_color(self.hud_cavitation, vmath.vector4(1.0, 0.82, 0.35, 1.0))
-        elseif own_pumps then
-            gui.set_text(self.hud_cavitation, "ACOUSTICS: REACTOR PUMPS")
-            gui.set_color(self.hud_cavitation, vmath.vector4(0.95, 0.86, 0.42, 1.0))
-        elseif own_deg then
-            gui.set_text(self.hud_cavitation, "ACOUSTICS: HULL VIBRATION")
-            gui.set_color(self.hud_cavitation, vmath.vector4(1.0, 0.70, 0.30, 1.0))
-        else
-            gui.set_text(self.hud_cavitation, "ACOUSTICS: NAT CIRC (QUIET)")
-            gui.set_color(self.hud_cavitation, vmath.vector4(0.45, 0.85, 0.65, 1.0))
+    if is_sub then
+        local open_silos = _G.player_open_silos or _G.open_silo_count or 0
+        local noise_db = math.floor((_G.player_noise_db or 94.0) + 0.5)
+        local noise_src = _G.player_noise_source or "QUIET"
+        local combined_cav_key = string.format("sub_%s_%d_%d", noise_src, noise_db, open_silos)
+        if combined_cav_key ~= self.last_cav_state then
+            self.last_cav_state = combined_cav_key
+            local sn_tag = string.format(" | %d dB", noise_db)
+            local ACOUSTIC_HUD = {
+                PING        = { text = "ACOUSTICS: ACTIVE PING",       col = vmath.vector4(1.0, 0.28, 0.22, 1.0) },
+                MISSILE     = { text = "ACOUSTICS: MISSILE LAUNCH",    col = vmath.vector4(1.0, 0.30, 0.24, 1.0) },
+                LAUNCH      = { text = "ACOUSTICS: TORP LAUNCH",       col = vmath.vector4(1.0, 0.34, 0.26, 1.0) },
+                CAV_HEAVY   = { text = "ACOUSTICS: HEAVY CAVITATION",  col = vmath.vector4(1.0, 0.38, 0.28, 1.0) },
+                SNORKEL     = { text = "ACOUSTICS: SNORKELING",        col = vmath.vector4(1.0, 0.45, 0.28, 1.0) },
+                CAV         = { text = "ACOUSTICS: CRASHBACK CAV",     col = vmath.vector4(1.0, 0.45, 0.28, 1.0) },
+                CAV_LIGHT   = { text = "ACOUSTICS: LIGHT CAVITATION",  col = vmath.vector4(1.0, 0.68, 0.28, 1.0) },
+                KNUCKLE     = { text = "ACOUSTICS: RUDDER KNUCKLE",    col = vmath.vector4(1.0, 0.68, 0.28, 1.0) },
+                BALLAST     = { text = "ACOUSTICS: BALLAST TANKS",     col = vmath.vector4(1.0, 0.72, 0.28, 1.0) },
+                HATCH       = { text = "ACOUSTICS: HATCH TRANSIENT",   col = vmath.vector4(1.0, 0.74, 0.28, 1.0) },
+                VENT        = { text = "ACOUSTICS: AIR VENT",          col = vmath.vector4(1.0, 0.74, 0.28, 1.0) },
+                CLANK       = { text = "ACOUSTICS: HULL CLANK",        col = vmath.vector4(1.0, 0.74, 0.28, 1.0) },
+                OPEN_SILO   = { text = "ACOUSTICS: OPEN SILO FLOW",    col = vmath.vector4(1.0, 0.64, 0.24, 1.0) },
+                OPEN_TUBE   = { text = "ACOUSTICS: OPEN TUBE FLOW",    col = vmath.vector4(1.0, 0.64, 0.24, 1.0) },
+                OPEN_HATCH  = { text = "ACOUSTICS: OPEN HATCH FLOW",   col = vmath.vector4(1.0, 0.64, 0.24, 1.0) },
+                DEGRADATION = { text = "ACOUSTICS: HULL VIBRATION",    col = vmath.vector4(1.0, 0.70, 0.30, 1.0) },
+                FLOW        = { text = "ACOUSTICS: FLOW NOISE",        col = vmath.vector4(1.0, 0.82, 0.35, 1.0) },
+                TRIM        = { text = "ACOUSTICS: TRIM PUMPS",        col = vmath.vector4(1.0, 0.82, 0.35, 1.0) },
+                PUMP        = { text = "ACOUSTICS: REACTOR PUMPS",     col = vmath.vector4(0.95, 0.86, 0.42, 1.0) },
+                WINCH       = { text = "ACOUSTICS: TOWED WINCH",       col = vmath.vector4(0.95, 0.86, 0.42, 1.0) },
+                QUIET       = { text = "ACOUSTICS: NAT CIRC (QUIET)",  col = vmath.vector4(0.45, 0.85, 0.65, 1.0) },
+            }
+            if noise_src == "QUIET" and open_silos > 0 then
+                gui.set_text(self.hud_cavitation, "ACOUSTICS: NAT CIRC (SILO OPEN)" .. sn_tag)
+                gui.set_color(self.hud_cavitation, vmath.vector4(0.75, 0.88, 0.45, 1.0))
+            else
+                local entry = ACOUSTIC_HUD[noise_src]
+                if entry then
+                    gui.set_text(self.hud_cavitation, entry.text .. sn_tag)
+                    gui.set_color(self.hud_cavitation, entry.col)
+                else
+                    gui.set_text(self.hud_cavitation, "ACOUSTICS: " .. tostring(noise_src) .. sn_tag)
+                    gui.set_color(self.hud_cavitation, vmath.vector4(1.0, 0.78, 0.25, 1.0))
+                end
+            end
         end
+    elseif focus_kind == "torpedo" then
+        if self.last_cav_state ~= "torpedo" then
+            self.last_cav_state = "torpedo"
+            gui.set_text(self.hud_cavitation, "ACOUSTICS: TORPEDO MOTOR | 148 dB")
+            gui.set_color(self.hud_cavitation, vmath.vector4(1.0, 0.42, 0.28, 1.0))
+        end
+    elseif focus_kind == "decoy" then
+        if self.last_cav_state ~= "decoy" then
+            self.last_cav_state = "decoy"
+            gui.set_text(self.hud_cavitation, "ACOUSTICS: DECOY EMITTER | 142 dB")
+            gui.set_color(self.hud_cavitation, vmath.vector4(0.32, 0.92, 1.0, 1.0))
+        end
+    else
+        self.last_cav_state = focus_kind
     end
 end
 
@@ -3442,6 +4144,27 @@ local function flash_label(self, label_node)
 end
 
 function on_input(self, action_id, action)
+    if self.debrief_open then
+        if action_id == hash("touch") and action.pressed and self.debrief_replay_btn and gui.pick_node(self.debrief_replay_btn, action.x, action.y) then
+            self.debrief_open = false
+            self.debrief_fading = false
+            self.debrief_fade_t = 0.0
+            gui.set_enabled(self.debrief_panel, false)
+            gui.set_enabled(self.debrief_fade, false)
+            msg.post("/game_controller", "reset_level")
+        end
+        return true
+    end
+    if (_G.level_complete == true) and not self.debrief_fading and not self.debrief_open then
+        local is_q = (action_id == hash("key_q") and action.pressed)
+            or (action_id == hash("text") and (action.text == "q" or action.text == "Q"))
+        if is_q then
+            self.debrief_fading = true
+            self.debrief_fade_t = 0.0
+            gui.set_enabled(self.finish_prompt_box, false)
+            return true
+        end
+    end
     if settings_ui.on_input(self.settings_ui, action_id, action) then
         return true
     end
@@ -3605,7 +4328,7 @@ function on_input(self, action_id, action)
                 end
                 return true
             end
-            if self.mast_indiv_btns then
+            if self.mast_indiv_btns and (_G.focus_kind == "sub") then
                 for mid, pair in pairs(self.mast_indiv_btns) do
                     if gui.pick_node(pair.btn, action.x, action.y) then
                         flash_label(self, pair.lbl)
@@ -3636,17 +4359,19 @@ function on_input(self, action_id, action)
                         local count = (type(raw_cnt) == "number") and raw_cnt or (raw_cnt == false and 0 or 1)
                         local cd = (_G.silo_cooldown and _G.silo_cooldown[sb.silo_num]) or 0.0
                         if open and count > 0 and cd <= 0.0 then
-                            if (_G.depth_ft or 0.0) > 120.0 then
+                            if (not _G.test_mode) and (_G.depth_ft or 0.0) > 120.0 then
                                 if self.depth_order_msg then
                                     gui.set_text(self.depth_order_msg, "TOO DEEP TO LAUNCH (>120 FT)")
-                                    gui.set_color(self.depth_order_msg, vmath.vector4(1.0, 0.35, 0.25, 1.0))
+                                    self.depth_order_msg_color = vmath.vector4(1.0, 0.35, 0.25, 1.0)
+                                    gui.set_color(self.depth_order_msg, self.depth_order_msg_color)
                                     gui.set_enabled(self.depth_order_msg, true)
                                     self.depth_order_msg_timer = 2.5
                                 end
-                            elseif math.abs((_G.current_spin or 0.0) * 20.0) > 6.6 then
+                            elseif (not _G.test_mode) and math.abs((_G.current_throttle or _G.current_spin or 0.0) * 20.0) >= 6.65 then
                                 if self.depth_order_msg then
                                     gui.set_text(self.depth_order_msg, "TOO FAST TO LAUNCH (>6.6 KTS)")
-                                    gui.set_color(self.depth_order_msg, vmath.vector4(1.0, 0.35, 0.25, 1.0))
+                                    self.depth_order_msg_color = vmath.vector4(1.0, 0.35, 0.25, 1.0)
+                                    gui.set_color(self.depth_order_msg, self.depth_order_msg_color)
                                     gui.set_enabled(self.depth_order_msg, true)
                                     self.depth_order_msg_timer = 2.5
                                 end
@@ -3683,6 +4408,24 @@ function on_input(self, action_id, action)
             elseif (_G.focus_kind == "sub" or _G.focus_kind == nil) and self.match_spd_btn and gui.pick_node(self.match_spd_btn, action.x, action.y) then
                 try_engage_match_speed()
                 return true
+            elseif (_G.emergency_blow_active == true) and (
+                    (self.rpm_track and (gui.pick_node(self.rpm_handle, action.x, action.y) or gui.pick_node(self.rpm_track, action.x, action.y)))
+                    or gui.pick_node(self.handle, action.x, action.y) or gui.pick_node(self.track, action.x, action.y)
+                    or (self.pitch_handle and (gui.pick_node(self.pitch_handle, action.x, action.y) or gui.pick_node(self.pitch_track, action.x, action.y)))
+                    or gui.pick_node(self.depth_handle, action.x, action.y) or gui.pick_node(self.depth_track, action.x, action.y)
+                    or gui.pick_node(self.rudder_handle, action.x, action.y) or gui.pick_node(self.rudder_track, action.x, action.y)
+                ) then
+                return true
+            elseif pitch_controls_locked() and self.pitch_handle and (gui.pick_node(self.pitch_handle, action.x, action.y) or gui.pick_node(self.pitch_track, action.x, action.y)) then
+                if self.depth_order_msg then
+                    local lock_ft = math.floor((_G.planes_min_depth_ft or 60.0) + 0.5)
+                    gui.set_text(self.depth_order_msg, string.format("PLANES LOCKED — BALLAST BELOW %d FT", lock_ft))
+                    self.depth_order_msg_color = vmath.vector4(1.0, 0.78, 0.28, 1.0)
+                    gui.set_color(self.depth_order_msg, self.depth_order_msg_color)
+                    gui.set_enabled(self.depth_order_msg, true)
+                    self.depth_order_msg_timer = 2.2
+                end
+                return true
             elseif (_G.focus_kind == "sub" or _G.focus_kind == nil) and self.rpm_track and (gui.pick_node(self.rpm_handle, action.x, action.y) or gui.pick_node(self.rpm_track, action.x, action.y)) then
                 self.dragging_rpm = true
                 self.match_speed_contact_id = nil
@@ -3708,6 +4451,59 @@ function on_input(self, action_id, action)
                     _G.depth_control_scheme = "ordered_preference"
                 end
                 return true
+            elseif (_G.focus_kind == "sub" or _G.focus_kind == nil) and self.blow_cover_open and not _G.emergency_blow_active and self.blow_cover and gui.pick_node(self.blow_cover, action.x, action.y) then
+                self.blow_cover_open = false
+                apply_blow_cover(self)
+                return true
+            elseif (_G.focus_kind == "sub" or _G.focus_kind == nil) and self.blow_bezel and gui.pick_node(self.blow_bezel, action.x, action.y) then
+                if _G.emergency_blow_active then
+                    return true
+                elseif _G.hp_air_ready ~= true then
+                    return true
+                elseif not self.blow_cover_open then
+                    self.blow_cover_open = true
+                    apply_blow_cover(self)
+                    if self.depth_order_msg then
+                        gui.set_text(self.depth_order_msg, "EMERG BLOW cover opened — press again to blow")
+                        self.depth_order_msg_color = vmath.vector4(1.0, 0.78, 0.28, 1.0)
+                        gui.set_color(self.depth_order_msg, self.depth_order_msg_color)
+                        gui.set_enabled(self.depth_order_msg, true)
+                        self.depth_order_msg_timer = 2.5
+                    end
+                else
+                    _G.emergency_blow_active = true
+                    _G.throttle = 1.35
+                    self.blow_cover_open = false
+                    apply_blow_cover(self)
+                    self.match_speed_contact_id = nil
+                    self.match_speed_last_kts = nil
+                    cancel_slider_drags(self)
+                    self.was_emergency_blow = true
+                    sync_sliders_to_live_status(self)
+                    if self.depth_order_msg then
+                        gui.set_text(self.depth_order_msg, "EMERGENCY BLOW INITIATED!")
+                        self.depth_order_msg_color = vmath.vector4(1.0, 0.28, 0.22, 1.0)
+                        gui.set_color(self.depth_order_msg, self.depth_order_msg_color)
+                        gui.set_enabled(self.depth_order_msg, true)
+                        self.depth_order_msg_timer = 3.0
+                    end
+                end
+                return true
+            elseif (_G.focus_kind == "sub" or _G.focus_kind == nil) and self.surf_depth_btn and gui.pick_node(self.surf_depth_btn, action.x, action.y) then
+                flash_label(self, self.surf_depth_lbl)
+                _G.target_depth_ft = 0.0
+                self.pending_target_depth_ft = 0.0
+                _G.depth_manual_seq = (_G.depth_manual_seq or 0) + 1
+                sync_depth_handle(self)
+                gui.set_text(self.depth_label, "ORD 0 ft")
+                if self.depth_order_msg then
+                    gui.set_text(self.depth_order_msg, "Surface depth ordered")
+                    self.depth_order_msg_color = vmath.vector4(0.75, 0.95, 1.0, 1.0)
+                    gui.set_color(self.depth_order_msg, self.depth_order_msg_color)
+                    gui.set_enabled(self.depth_order_msg, true)
+                    self.depth_order_msg_timer = 2.0
+                end
+                return true
             elseif (_G.focus_kind == "sub" or _G.focus_kind == nil) and self.pd_depth_btn and gui.pick_node(self.pd_depth_btn, action.x, action.y) then
                 flash_label(self, self.pd_depth_lbl)
                 _G.target_depth_ft = 60.0
@@ -3717,7 +4513,8 @@ function on_input(self, action_id, action)
                 gui.set_text(self.depth_label, "ORD 60 ft")
                 if self.depth_order_msg then
                     gui.set_text(self.depth_order_msg, "Periscope depth ordered")
-                    gui.set_color(self.depth_order_msg, vmath.vector4(0.75, 0.95, 1.0, 1.0))
+                    self.depth_order_msg_color = vmath.vector4(0.75, 0.95, 1.0, 1.0)
+                    gui.set_color(self.depth_order_msg, self.depth_order_msg_color)
                     gui.set_enabled(self.depth_order_msg, true)
                     self.depth_order_msg_timer = 2.0
                 end
@@ -3731,7 +4528,8 @@ function on_input(self, action_id, action)
                 gui.set_text(self.depth_label, "ORD 110 ft")
                 if self.depth_order_msg then
                     gui.set_text(self.depth_order_msg, "Launch depth ordered")
-                    gui.set_color(self.depth_order_msg, vmath.vector4(0.75, 0.95, 1.0, 1.0))
+                    self.depth_order_msg_color = vmath.vector4(0.75, 0.95, 1.0, 1.0)
+                    gui.set_color(self.depth_order_msg, self.depth_order_msg_color)
                     gui.set_enabled(self.depth_order_msg, true)
                     self.depth_order_msg_timer = 2.0
                 end
@@ -3891,11 +4689,11 @@ function on_input(self, action_id, action)
                 return true
             elseif self.dragging_pitch then
                 self.dragging_pitch = false
-                if self.pending_ordered_pitch_deg ~= nil then
+                if (not pitch_controls_locked()) and self.pending_ordered_pitch_deg ~= nil then
                     _G.ordered_pitch_deg = self.pending_ordered_pitch_deg
                     _G.pitch_manual_seq = (_G.pitch_manual_seq or 0) + 1
-                    self.pending_ordered_pitch_deg = nil
                 end
+                self.pending_ordered_pitch_deg = nil
                 return true
             elseif self.dragging_depth then
                 self.dragging_depth = false
@@ -3929,6 +4727,11 @@ function on_input(self, action_id, action)
             update_rpm_from_y(self, self.rpm_drag_handle_y, false)
             return true
         elseif self.dragging_pitch then
+            if pitch_controls_locked() then
+                self.dragging_pitch = false
+                self.pending_ordered_pitch_deg = nil
+                return true
+            end
             local track_pos = gui.get_position(self.depth_track)
             update_pitch_from_y(self, (action.y - track_pos.y) + (self.drag_offset or 0.0), false)
             return true

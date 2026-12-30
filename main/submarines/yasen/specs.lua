@@ -20,21 +20,43 @@ local M = {
     ballast_rate_fps = 4.5,
     ballast_noise = 0.45,
     all_stop_threshold = 0.03,
+    -- Dive planes / pitch have authority only at or below periscope depth.
+    -- Above this, the screw sits too close to the surface to pitch without broaching.
+    planes_min_depth_ft = 60.0,
 
-    -- Acoustics / Cavitation & 3-Pillar Radiated Noise Profile
+    -- Acoustics / Cavitation & 3-Pillar Radiated Noise Profile (dB re 1 uPa @ 1 m)
     cav_onset_factor = 0.42,
     acoustics = {
         propulsion = "nuclear",             -- "nuclear" | "diesel_electric"
+        base_broadband_db = 97.0,           -- quiet natural-circulation hull baseline (dB)
         -- Pillar 1: Operational Necessity (Forced Noise)
         flow_onset_kts = 9.0,               -- hull flow noise rises above ~9 kts
-        flow_noise_gain = 0.058,            -- broadband flow noise per kt above onset
+        flow_base_db = 101.0,               -- hydrodynamic flow noise onset reference (dB)
+        flow_rate = 0.75,                   -- excess-speed flow scaling
         reactor_pump_onset_kts = 7.0,       -- natural circulation <= 7 kts; main coolant pumps spin up above
-        reactor_pump_level = 0.26,          -- distinct low-frequency coolant pump hum
-        snorkel_noise_level = 1.20,         -- diesel-electric snorkeling (unused on SSN)
+        reactor_pump_db = 106.0,            -- distinct coolant pump broadband hum (dB)
+        reactor_pump_nb_db = 104.5,         -- coolant pump narrowband tonal line (dB)
+        cav_base_db = 119.0,                -- cavitation onset floor (dB)
+        cav_span_db = 30.0,                 -- cavitation rise up to 149 dB at full cavitation
         -- Pillar 2: Mechanical Degradation (worn bearing / loose tile / shaft rattle)
         degradation_level = 0.0,            -- 0..1 baseline; hull damage automatically increases this
+        -- Pillar 2: Discrete Acoustic Transient Source Levels (dB re 1 uPa @ 1 m)
+        transients = {
+            WINCH   = 105.0,                -- Irtysh-Amfora towed array reel motor
+            TRIM    = 115.0,                -- trim pump impulse
+            FLOW    = 117.0,                -- burst flow noise
+            HATCH   = 120.0,                -- torpedo shutter / VLS hatch
+            CLANK   = 121.0,                -- machinery / hull clank
+            VENT    = 122.0,                -- air vent
+            BALLAST = 125.0,                -- ballast flood / blow
+            KNUCKLE = 128.0,                -- hard rudder wake cavitation knuckle
+            CAV     = 133.0,                -- crashback / emergency screw cavitation
+            LAUNCH  = 145.0,                -- midships torpedo tube launch
+            MISSILE = 150.0,                -- VLS Kalibr/Oniks missile launch
+            PING    = 164.0,                -- MGK-600 active sonar transmit pulse
+        },
         -- Pillar 3: Narrowband Tonals (LOFARgram "Fingerprint": generators, AC, aux machinery)
-        narrowband_level = 0.16,            -- steady machinery tonals detectable via LOFAR integration
+        base_narrowband_db = 95.0,          -- steady machinery tonals detectable via LOFAR integration (dB)
         narrowband_freq_hz = 50.0,          -- 50 Hz shipboard electrical/machinery tonal line
     },
 
@@ -54,11 +76,13 @@ local M = {
         proximity_start_bonus = 0.10,       -- +10% initial bonus at 800 yd
         proximity_bonus_per_ft = 0.01 / 30.0, -- +1% per 30 ft (10 yd) closer
         proximity_min_floor = 0.48,
-        -- Passive waterfall, focus beam, baffles & TMA leg development
-        waterfall_min_snr = 0.20,
-        narrowband_min_snr = 0.30,
-        focus_min_snr = 0.32,
-        focus_beam_gain = 1.45,
+        -- Passive sonar equation DI & detection thresholds (all in dB)
+        array_gain_db = 14.5,               -- MGK-600 Irtysh-Amfora Directivity Index (dB)
+        baffle_loss_db = -18.0,             -- hull-only rear baffle attenuation (dB)
+        waterfall_min_snr_db = 1.0,         -- broadband SNR (dB) to paint trace on waterfall
+        narrowband_min_snr_db = 3.0,        -- narrowband SNR (dB) to integrate LOFAR tonal line
+        focus_min_snr_db = 3.5,             -- SNR (dB, with focus beam DI) to build TMA legs
+        focus_beam_gain_db = 3.5,           -- narrowband focus beamformer gain (dB)
         focus_passive_cap = 0.22,
         focus_rate_per_sec = 0.010,
         bubble_threshold = 0.40,
@@ -71,7 +95,7 @@ local M = {
         doppler_hdg_deg = 20.0,             -- Target heading change that disrupts current leg
         doppler_spd_kts = 4.0,              -- Target speed change that disrupts current leg
         doppler_notice_sec = 3.5,           -- HUD alert duration on Doppler shift
-        blade_rate_min_snr = 0.78,          -- Min broadband SNR (after Leg 1) to read propeller blade rate
+        blade_rate_min_snr_db = 11.0,       -- Min broadband SNR (dB, after Leg 1) to read propeller blade rate
         blade_rate_min_kts = 5.0,           -- Min target speed to count blade rate
         blade_rate_hold_mult = 0.65,        -- Leg hold-time multiplier when blade rate is known
         baffle_half_angle_deg = 28.0,
@@ -84,8 +108,8 @@ local M = {
         retract_time_sec = 18.0,
         max_ops_speed_kts = 15.0,
         baffle_half_angle_deg = 8.0,
-        baffle_attenuation = 0.40,
-        passive_snr_gain = 1.18,
+        baffle_loss_db = -8.0,
+        passive_gain_db = 3.5,
         turn_degrade_dps = 1.5,
         winch_transient = "WINCH",
     },
@@ -108,6 +132,9 @@ local M = {
         digital_receive_beams = 40,                      -- simultaneous digital receive frustums
         sidelobe_range_ratio = 0.24,
     },
+
+    -- Weapons capabilities
+    has_vls = true,
 }
 
 return M

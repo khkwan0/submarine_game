@@ -20,7 +20,22 @@ local PART_MODELS = {
     "wing_stbd#model",
 }
 
+local STOWED_VISIBLE_MODELS = {
+    "casing_port#model",
+    "casing_stbd#model",
+}
+
+local STOWED_HIDDEN_MODELS = {
+    "fuselage#model",
+    "booster#model",
+    "wing_port#model",
+    "wing_stbd#model",
+}
+
 local GRAVITY = 32.174 -- ft/s^2
+local MAX_SMOKE_PUFFS = 360
+local SUN_LEN = math.sqrt(0.35 * 0.35 + 1.0 * 1.0 + 0.45 * 0.45)
+local SUN_DIR = vmath.vector3(0.35 / SUN_LEN, 1.0 / SUN_LEN, 0.45 / SUN_LEN)
 
 local function spawn_plume_puff(self, offset_y, scale_val, dur)
     local p = go.get_world_position(".") + vmath.vector3(
@@ -42,29 +57,348 @@ local function spawn_plume_puff(self, offset_y, scale_val, dur)
     end
 end
 
-local function spawn_plume_puff_at(self, world_pos, scale_val, dur, drift_vel)
-    local p = world_pos + vmath.vector3(
-        (math.random() - 0.5) * 1.2,
-        (math.random() - 0.5) * 1.2,
-        (math.random() - 0.5) * 1.2
-    )
-    local sid = factory.create("#smoke_factory", p, nil, nil, scale_val or 2.0)
-    if sid then
-        local dv = drift_vel or vmath.vector3(
-            (math.random() - 0.5) * 4.5,
-            -1.0 + math.random() * 2.5,
-            (math.random() - 0.5) * 4.5
-        )
-        local target = p + dv
-        local s_end = (scale_val or 2.0) * 1.9
-        local d = dur or 1.8
-        local m_url = msg.url(nil, sid, "model")
-        go.animate(sid, "position", go.PLAYBACK_ONCE_FORWARD, target, go.EASING_OUTQUAD, d)
-        go.animate(m_url, "smoke_color.w", go.PLAYBACK_ONCE_FORWARD, 0.0, go.EASING_INQUAD, d)
-        go.animate(sid, "scale", go.PLAYBACK_ONCE_FORWARD, s_end, go.EASING_OUTQUAD, d, 0.0, function()
-            go.delete(sid)
-        end)
+local function acquire_smoke_puff(self, pos, size)
+    self.smoke_active = self.smoke_active or {}
+    self.smoke_free = self.smoke_free or {}
+
+    local puff = table.remove(self.smoke_free)
+    if puff then
+        go.set_position(pos, puff.id)
+        go.set_scale(size, puff.id)
+        msg.post(puff.model_url, "enable")
+        return puff
     end
+
+    if #self.smoke_active >= MAX_SMOKE_PUFFS then
+        -- Recycle the most faded puff (highest age/max_age) so live opaque puffs never pop out
+        local best_idx = 1
+        local best_t = -1.0
+        for k = 1, #self.smoke_active do
+            local candidate = self.smoke_active[k]
+            local ct = candidate.age / math.max(0.01, candidate.max_age)
+            if ct > best_t then
+                best_t = ct
+                best_idx = k
+            end
+        end
+        puff = self.smoke_active[best_idx]
+        local last = #self.smoke_active
+        self.smoke_active[best_idx] = self.smoke_active[last]
+        self.smoke_active[last] = nil
+        go.set_position(pos, puff.id)
+        go.set_scale(size, puff.id)
+        return puff
+    end
+
+    local sid = factory.create("#smoke_factory", pos, nil, nil, size)
+    if not sid then return nil end
+    return {
+        id = sid,
+        model_url = msg.url(nil, sid, "model"),
+        pos = vmath.vector3(),
+        vel = vmath.vector3(),
+        plume_center = vmath.vector3(),
+        origin_xz = vmath.vector3(),
+        age = 0.0,
+        max_age = 12.0,
+        start_size = size,
+        end_size = size * 2.5,
+        grow_rate = 1.8,
+        expand_rate = 2.6,
+        peak_alpha = 0.88,
+        drag = 1.15,
+        buoyancy = 1.2,
+        seed = 0.0,
+        rot = 0.0,
+        spin = 0.0,
+        macro_bias = 0.90,
+        tint_r = 1.0,
+        tint_g = 0.99,
+        tint_b = 0.96,
+    }
+end
+
+local function release_smoke_puff(self, idx)
+    local puff = self.smoke_active[idx]
+    msg.post(puff.model_url, "disable")
+    local last = #self.smoke_active
+    self.smoke_active[idx] = self.smoke_active[last]
+    self.smoke_active[last] = nil
+    self.smoke_free[#self.smoke_free + 1] = puff
+end
+
+local function spawn_smoke_puff(self, world_pos, vel, start_size, end_size, max_age, opts)
+    opts = opts or {}
+    local p = acquire_smoke_puff(self, world_pos, start_size)
+    if not p then return end
+
+    p.pos.x, p.pos.y, p.pos.z = world_pos.x, world_pos.y, world_pos.z
+    p.vel.x, p.vel.y, p.vel.z = vel.x, vel.y, vel.z
+    local pc = opts.plume_center or world_pos
+    p.plume_center.x, p.plume_center.y, p.plume_center.z = pc.x, pc.y, pc.z
+    local ox = opts.origin_x or pc.x
+    local oz = opts.origin_z or pc.z
+    p.origin_xz.x, p.origin_xz.y, p.origin_xz.z = ox, 0.0, oz
+    p.age = 0.0
+    p.max_age = max_age or 12.0
+    p.start_size = start_size
+    p.end_size = end_size
+    p.grow_rate = opts.grow_rate or 1.75
+    p.expand_rate = opts.expand_rate or 2.6
+    p.peak_alpha = opts.peak_alpha or 0.88
+    p.drag = opts.drag or 1.55
+    p.buoyancy = opts.buoyancy or 1.1
+    -- Keep seed cleanly in [0, 2*pi] so shader noise coordinates stay small and artifact-free
+    p.seed = math.random() * math.pi * 2.0
+    p.rot = math.random() * math.pi * 2.0
+    p.spin = (math.random() - 0.5) * (opts.spin_range or 0.65)
+    p.macro_bias = opts.macro_bias or 0.86
+    local tint = opts.tint
+    p.tint_r = (tint and tint.x) or 1.0
+    p.tint_g = (tint and tint.y) or 0.99
+    p.tint_b = (tint and tint.z) or 0.96
+
+    -- Push initial shader uniforms immediately to avoid a 1-frame uninitialized flash
+    self._smoke_col_v.x = p.tint_r
+    self._smoke_col_v.y = p.tint_g
+    self._smoke_col_v.z = p.tint_b
+    self._smoke_col_v.w = p.peak_alpha * 0.35
+    self._smoke_par_v.x = p.seed
+    self._smoke_par_v.y = p.rot
+    self._smoke_par_v.z = 0.0
+    self._smoke_par_v.w = p.macro_bias
+    go.set(p.model_url, "smoke_color", self._smoke_col_v)
+    go.set(p.model_url, "smoke_params", self._smoke_par_v)
+    go.set(p.model_url, "flame_start", self.flame_start_vec)
+    go.set(p.model_url, "flame_end", self.flame_end_vec)
+
+    self.smoke_active[#self.smoke_active + 1] = p
+end
+
+local function spawn_ignition_burst(self, pos, rot, sc)
+    local aft = vmath.rotate(rot, vmath.vector3(0.0, 0.0, 1.0))
+    local right = vmath.rotate(rot, vmath.vector3(1.0, 0.0, 0.0))
+    local up = vmath.rotate(rot, vmath.vector3(0.0, 1.0, 0.0))
+    local nozzle = pos + aft * (3.15 * sc)
+    local plume_c = nozzle + aft * (5.2 * sc)
+    -- Inherit partial upward climb velocity so the ignition cloud wraps around the missile & flame
+    local climb_carry = self.vel * 0.35
+
+    -- Zone 1: Dense warm-lit inner billows hugging the flame column (seamless cloud heart)
+    for i = 1, 16 do
+        local ang = (i / 16) * math.pi * 2.0 + (math.random() - 0.5) * 0.4
+        local rdir = right * math.cos(ang) + up * math.sin(ang)
+        local rad_off = (1.2 + math.random() * 1.8) * sc
+        local ax_off = (0.8 + math.random() * 6.8) * sc
+        local sp = nozzle + aft * ax_off + rdir * rad_off
+        local vel = climb_carry + aft * (4.5 + math.random() * 8.5) + rdir * (11.0 + math.random() * 14.0)
+        local s0 = (3.8 + math.random() * 2.0) * sc
+        local s1 = (12.5 + math.random() * 5.5) * sc
+        spawn_smoke_puff(self, sp, vel, s0, s1, 10.5 + math.random() * 4.0, {
+            drag = 1.25,
+            buoyancy = 1.4 + math.random() * 1.0,
+            grow_rate = 2.15,
+            expand_rate = (1.8 + math.random() * 1.2) * sc,
+            peak_alpha = 0.86,
+            macro_bias = 0.95,
+            plume_center = plume_c,
+            origin_x = nozzle.x,
+            origin_z = nozzle.z,
+        })
+    end
+
+    -- Zone 2: Aggressive billowing cumulus shoulders expanding wide around the flame & lower missile
+    for i = 1, 30 do
+        local ang = (i / 30) * math.pi * 2.0 + (math.random() - 0.5) * 0.35
+        local rdir = right * math.cos(ang) + up * math.sin(ang)
+        local tier = (i % 4)
+        local ax_off = (-0.9 + tier * 2.5 + (math.random() - 0.35) * 2.0) * sc
+        local rad_off = (2.2 + math.random() * 3.0) * sc
+        local sp = nozzle + aft * ax_off + rdir * rad_off
+        local out_spd = 16.0 + math.random() * 19.0
+        local ax_spd = (1.0 + math.random() * 6.5) - (tier == 0 and 4.5 or 0.0)
+        local vel = climb_carry * 0.9 + rdir * out_spd + aft * ax_spd
+        local s0 = (5.0 + math.random() * 2.6) * sc
+        local s1 = (16.5 + math.random() * 7.5) * sc
+        spawn_smoke_puff(self, sp, vel, s0, s1, 12.5 + math.random() * 5.0, {
+            drag = 1.05,
+            buoyancy = 1.6 + math.random() * 1.3,
+            grow_rate = 1.85,
+            expand_rate = (2.2 + math.random() * 1.4) * sc,
+            peak_alpha = 0.88,
+            macro_bias = 1.02,
+            plume_center = plume_c,
+            origin_x = nozzle.x,
+            origin_z = nozzle.z,
+        })
+    end
+
+    -- Zone 3: Wide aggressively expanding lower exhaust skirt & feathery outer billows
+    for i = 1, 18 do
+        local ang = (i / 18) * math.pi * 2.0 + (math.random() - 0.5) * 0.45
+        local rdir = right * math.cos(ang) + up * math.sin(ang)
+        local ax_off = (5.2 + math.random() * 6.0) * sc
+        local rad_off = (2.2 + math.random() * 4.4) * sc
+        local sp = nozzle + aft * ax_off + rdir * rad_off
+        local vel = climb_carry * 0.5 + aft * (6.5 + math.random() * 10.0) + rdir * (16.0 + math.random() * 20.0)
+        local s0 = (5.8 + math.random() * 2.8) * sc
+        local s1 = (19.0 + math.random() * 8.5) * sc
+        spawn_smoke_puff(self, sp, vel, s0, s1, 13.5 + math.random() * 5.5, {
+            drag = 0.92,
+            buoyancy = 0.9 + math.random() * 1.0,
+            grow_rate = 1.60,
+            expand_rate = (2.5 + math.random() * 1.6) * sc,
+            peak_alpha = 0.82,
+            macro_bias = 0.90,
+            plume_center = plume_c,
+            origin_x = nozzle.x,
+            origin_z = nozzle.z,
+        })
+    end
+end
+
+local function update_smoke_puffs(self, dt)
+    local active = self.smoke_active
+    if not active or #active == 0 then return end
+
+    local fstart = self.flame_start_vec
+    local fend = self.flame_end_vec
+    local col_v = self._smoke_col_v
+    local par_v = self._smoke_par_v
+
+    local i = #active
+    while i >= 1 do
+        local p = active[i]
+        p.age = p.age + dt
+        if p.age >= p.max_age then
+            release_smoke_puff(self, i)
+        else
+            local t = p.age / p.max_age
+            local drag_f = math.exp(-p.drag * dt)
+            -- Thermal buoyancy eases off as the cooling cloud disperses into ambient air
+            local buoy = p.buoyancy * (1.0 - t * 0.75)
+            p.vel.x = p.vel.x * drag_f
+            p.vel.y = p.vel.y * drag_f + buoy * dt
+            p.vel.z = p.vel.z * drag_f
+
+            p.pos.x = p.pos.x + p.vel.x * dt
+            p.pos.y = p.pos.y + p.vel.y * dt
+            p.pos.z = p.pos.z + p.vel.z * dt
+
+            -- Ocean surface deflection: downward rocket blast spreads radially across sea level
+            if p.pos.y < 1.2 then
+                p.pos.y = 1.2
+                if p.vel.y < -0.5 then
+                    local dx = p.pos.x - p.origin_xz.x
+                    local dz = p.pos.z - p.origin_xz.z
+                    local dlen = math.sqrt(dx * dx + dz * dz)
+                    if dlen < 0.05 then
+                        local ang = p.seed
+                        dx, dz, dlen = math.cos(ang), math.sin(ang), 1.0
+                    end
+                    local deflect = -p.vel.y * 0.72
+                    p.vel.x = p.vel.x + (dx / dlen) * deflect
+                    p.vel.z = p.vel.z + (dz / dlen) * deflect
+                end
+                p.vel.y = math.max(0.0, p.vel.y * 0.15)
+            end
+
+            p.rot = p.rot + p.spin * dt
+
+            -- Whole-plume macro 3D shading: upper/sun-facing cloud shell bright, lower/interior shadowed
+            local rx = p.pos.x - p.plume_center.x
+            local ry = p.pos.y - p.plume_center.y
+            local rz = p.pos.z - p.plume_center.z
+            local rlen = math.sqrt(rx * rx + ry * ry + rz * rz)
+            local sun_dot = 0.0
+            if rlen > 0.25 then
+                sun_dot = (rx * SUN_DIR.x + ry * SUN_DIR.y + rz * SUN_DIR.z) / rlen
+            end
+            local outer_f = math.min(1.0, rlen / 12.0)
+            local macro_lit = p.macro_bias * (0.82 + 0.30 * (sun_dot * 0.5 + 0.5) * (0.45 + 0.55 * outer_f))
+
+            -- Fast initial billow expansion PLUS continuous steady expansion all the way to full fade-out
+            local burst_grow = 1.0 - math.exp(-p.grow_rate * p.age)
+            local sz = p.start_size + (p.end_size - p.start_size) * burst_grow + p.expand_rate * p.age
+
+            -- Physical dispersion thinning: stays lush early, then thins smoothly to 0.0 as it over-expands
+            local fade_in = math.min(1.0, t / 0.03)
+            local remain = 1.0 - math.max(0.0, (t - 0.08) / 0.92)
+            local fade_out = remain * remain * (0.40 + 0.60 * remain)
+            local alpha = p.peak_alpha * fade_in * fade_out
+
+            go.set_position(p.pos, p.id)
+            go.set_scale(sz, p.id)
+
+            col_v.x, col_v.y, col_v.z, col_v.w = p.tint_r, p.tint_g, p.tint_b, alpha
+            par_v.x, par_v.y, par_v.z, par_v.w = p.seed, p.rot, t, macro_lit
+            go.set(p.model_url, "smoke_color", col_v)
+            go.set(p.model_url, "smoke_params", par_v)
+            go.set(p.model_url, "flame_start", fstart)
+            go.set(p.model_url, "flame_end", fend)
+        end
+        i = i - 1
+    end
+end
+
+local function cleanup_smoke_puffs(self)
+    for _, p in ipairs(self.smoke_active or {}) do
+        pcall(go.delete, p.id)
+    end
+    for _, p in ipairs(self.smoke_free or {}) do
+        pcall(go.delete, p.id)
+    end
+    self.smoke_active = {}
+    self.smoke_free = {}
+end
+
+local function update_rocket_flame(self, pos, rot, intensity, length_mult, dt)
+    if intensity <= 0.01 then
+        if self.flame_id and self.flame_enabled then
+            msg.post(self.flame_model_url, "disable")
+            self.flame_enabled = false
+        end
+        self.flame_start_vec.w = 0.0
+        return
+    end
+    if not self.flame_id then
+        local fid = factory.create("#flame_factory", pos)
+        if not fid then return end
+        self.flame_id = fid
+        self.flame_model_url = msg.url(nil, fid, "model")
+        self.flame_phase = 0.0
+        self.flame_enabled = true
+    elseif not self.flame_enabled then
+        msg.post(self.flame_model_url, "enable")
+        self.flame_enabled = true
+    end
+
+    self.flame_phase = (self.flame_phase or 0.0) + dt
+    local sc = go.get_world_scale(".").z
+    local lmult = math.max(0.2, length_mult or 1.0)
+    local aft_dir = vmath.rotate(rot, vmath.vector3(0.0, 0.0, 1.0))
+    -- Anchor slightly inside the aft nozzle rim (fuselage tail is z = +3.125)
+    local nozzle_pos = pos + aft_dir * (3.02 * sc)
+    -- Slender elongated rocket spear (~1.5x fuselage length, graceful golden-white taper)
+    local len = (9.6 * sc) * (0.40 + 0.60 * lmult)
+    local rad = (1.28 * sc) * (0.55 + 0.45 * lmult)
+    local flicker = 0.5 + 0.5 * math.sin(self.flame_phase * 47.0) * math.cos(self.flame_phase * 29.0)
+
+    go.set_position(nozzle_pos, self.flame_id)
+    go.set_rotation(rot, self.flame_id)
+    go.set_scale(vmath.vector3(rad, rad, len), self.flame_id)
+    go.set(self.flame_model_url, "flame_params", vmath.vector4(self.flame_phase, intensity, flicker, 0.0))
+
+    -- Publish live flame segment world positions for warm golden smoke illumination
+    local tip_pos = nozzle_pos + aft_dir * (len * 0.90)
+    self.flame_start_vec.x = nozzle_pos.x
+    self.flame_start_vec.y = nozzle_pos.y
+    self.flame_start_vec.z = nozzle_pos.z
+    self.flame_start_vec.w = intensity * 1.15
+    self.flame_end_vec.x = tip_pos.x
+    self.flame_end_vec.y = tip_pos.y
+    self.flame_end_vec.z = tip_pos.z
+    self.flame_end_vec.w = 6.2 * sc
 end
 
 local function update_exhaust_distort(self, pos, rot, intensity, dt)
@@ -87,9 +421,11 @@ local function update_exhaust_distort(self, pos, rot, intensity, dt)
         self.distort_enabled = true
     end
     self.distort_phase = (self.distort_phase or 0.0) + dt * 11.0
-    local aft_offset = vmath.rotate(rot, vmath.vector3(0.0, 0.0, 4.0))
-    local len = 8.0 + intensity * 14.0
-    local rad = 0.8 + intensity * 0.9
+    local sc = go.get_world_scale(".").z
+    local scale_mult = math.max(1.0, sc / 0.85)
+    local aft_offset = vmath.rotate(rot, vmath.vector3(0.0, 0.0, 3.125 * sc + 2.3 * scale_mult))
+    local len = (8.0 + intensity * 14.0) * scale_mult
+    local rad = (0.8 + intensity * 0.9) * scale_mult
     go.set_position(pos + aft_offset, self.distort_id)
     go.set_rotation(rot, self.distort_id)
     go.set_scale(vmath.vector3(rad, rad, len), self.distort_id)
@@ -170,7 +506,7 @@ local function detach_debris(self, child_name, vel, ang_vel)
     })
 end
 
-local function begin_launch(self)
+local function begin_launch(self, defer_transform)
     self.phase = "boost_vertical"
     self.phase_t = 0.0
     self.age = 0.0
@@ -187,9 +523,14 @@ local function begin_launch(self)
     self.cruise_dir = vmath.normalize(vmath.vector3(fwd.x, 0.0, fwd.z))
 
     -- Stand vertically in the silo: +90 deg pitch tilts local -Z (nose) straight UP (+Y)
-    local q_yaw = vmath.quat_rotation_y(self.launch_yaw)
-    local q_pitch_up = vmath.quat_rotation_x(math.pi * 0.5)
-    go.set_rotation(q_yaw * q_pitch_up, ".")
+    -- Skip setting rotation on the unparent frame because go.set_parent(..., nil, true) is deferred.
+    if not defer_transform then
+        local q_yaw = vmath.quat_rotation_y(self.launch_yaw)
+        local q_pitch_up = vmath.quat_rotation_x(math.pi * 0.5)
+        go.set_rotation(q_yaw * q_pitch_up, ".")
+    else
+        self.needs_launch_rot = true
+    end
 
     self.booster_active = true
     self.casing_port_attached = true
@@ -209,6 +550,12 @@ end
 
 function init(self)
     self.debris = {}
+    self.smoke_active = {}
+    self.smoke_free = {}
+    self.flame_start_vec = vmath.vector4(0.0, 0.0, 0.0, 0.0)
+    self.flame_end_vec = vmath.vector4(0.0, 0.0, 0.0, 10.0)
+    self._smoke_col_v = vmath.vector4(1.0, 0.99, 0.96, 0.94)
+    self._smoke_par_v = vmath.vector4(0.0, 0.0, 0.0, 1.0)
     self.plume_timer = 0.0
     self.wings_extended = false
     self.launch_yaw = 0.0
@@ -223,6 +570,9 @@ function init(self)
 
     if self.stowed then
         self.phase = "stowed"
+        for _, url in ipairs(STOWED_HIDDEN_MODELS) do
+            msg.post(url, "disable")
+        end
         return
     end
 
@@ -232,10 +582,14 @@ end
 function on_message(self, message_id, message, sender)
     if message_id == hash("launch") and self.phase == "stowed" then
         self.stowed = false
-        local wp = go.get_world_position(".")
-        go.set_parent(".", nil, true)
-        go.set_position(wp, ".")
-        begin_launch(self)
+        for _, url in ipairs(STOWED_HIDDEN_MODELS) do
+            msg.post(url, "enable")
+        end
+        -- go.set_parent is deferred until end of frame; keep_world_transform=true preserves world pos/rot/scale.
+        -- Do NOT call go.set_position/go.set_rotation until the next frame once detached!
+        go.set_parent(go.get_id(), nil, true)
+        self.just_unparented = true
+        begin_launch(self, true)
     end
 end
 
@@ -243,9 +597,20 @@ function update(self, dt)
     if self.phase == "stowed" then
         local pos = go.get_world_position(".")
         if pos.y < 1.0 then
-            world_object.apply_underwater_uniforms(PART_MODELS)
+            world_object.apply_underwater_uniforms(STOWED_VISIBLE_MODELS)
         end
         return
+    end
+    if self.just_unparented then
+        -- Wait one frame for deferred go.set_parent(".", nil, true) to complete before writing world pos/rot
+        self.just_unparented = false
+        return
+    end
+    if self.needs_launch_rot then
+        self.needs_launch_rot = false
+        local q_yaw = vmath.quat_rotation_y(self.launch_yaw)
+        local q_pitch_up = vmath.quat_rotation_x(math.pi * 0.5)
+        go.set_rotation(q_yaw * q_pitch_up, ".")
     end
     if _G.paused then return end
     self.age = self.age + dt
@@ -264,7 +629,8 @@ function update(self, dt)
         self.plume_timer = self.plume_timer + dt
         if self.plume_timer >= 0.04 then
             self.plume_timer = 0.0
-            spawn_plume_puff(self, -3.6, 0.75, 1.0)
+            local sc = go.get_world_scale(".").z
+            spawn_plume_puff(self, -3.65 * sc - 0.5, 0.75 * math.max(1.0, sc / 0.8), 1.0)
         end
 
         if pos.y >= specs.breach_y then
@@ -295,7 +661,8 @@ function update(self, dt)
         self.plume_timer = self.plume_timer + dt
         if self.plume_timer >= 0.04 then
             self.plume_timer = 0.0
-            spawn_plume_puff(self, -3.6, 0.75, 0.85)
+            local sc = go.get_world_scale(".").z
+            spawn_plume_puff(self, -3.65 * sc - 0.5, 0.75 * math.max(1.0, sc / 0.8), 0.85)
         end
 
         if self.phase_t >= specs.booster_cutoff_delay then
@@ -323,12 +690,14 @@ function update(self, dt)
             self.phase = "casing_split"
             self.phase_t = 0.0
             local right = vmath.rotate(go.get_world_rotation("."), vmath.vector3(1.0, 0.0, 0.0))
+            local sc = go.get_world_scale(".").z
+            local split_spd = 3.5 * math.max(1.0, sc / 0.95)
             if self.casing_port_attached then
                 self.casing_port_attached = false
                 -- Slow, visible split inheriting upward momentum; gravity arcs it down
                 detach_debris(
                     self, "casing_port",
-                    -right * 3.5 + vmath.vector3(0.0, self.vel.y - 2.0, 0.0),
+                    -right * split_spd + vmath.vector3(0.0, self.vel.y - 2.0, 0.0),
                     vmath.vector3(0.15, 0.1, 0.9)
                 )
             end
@@ -336,7 +705,7 @@ function update(self, dt)
                 self.casing_stbd_attached = false
                 detach_debris(
                     self, "casing_stbd",
-                    right * 3.5 + vmath.vector3(0.0, self.vel.y - 2.0, 0.0),
+                    right * split_spd + vmath.vector3(0.0, self.vel.y - 2.0, 0.0),
                     vmath.vector3(-0.15, -0.1, -0.9)
                 )
             end
@@ -352,11 +721,12 @@ function update(self, dt)
             self.phase = "rocket_ignite"
             self.phase_t = 0.0
             self.speed = math.max(0.0, self.vel.y)
-            print("[TOMAHAWK] Sustainer rocket ignited — extending wings 75 deg")
-            -- Large ignition smoke plume burst from the engine nozzle
+            print("[TOMAHAWK] Sustainer rocket ignited")
+            sound.play("#ignition_sound")
+            -- Ignite rocket exhaust flame & spawn multi-zone billowing cauliflower smoke burst
             local q_cur = go.get_world_rotation(".")
-            local fwd_cur = vmath.rotate(q_cur, vmath.vector3(0.0, 0.0, -1.0))
-            local ign_pos = pos - fwd_cur * 3.4
+            local sc = go.get_world_scale(".").z
+            update_rocket_flame(self, pos, q_cur, 1.25, 1.0, 0.016)
             -- Trigger prominent surface water ripples & foam ring at the ignition point
             msg.post("/splash_fx", "splash", {
                 pos = vmath.vector3(pos.x, 0.0, pos.z),
@@ -364,27 +734,18 @@ function update(self, dt)
                 speed = 32.0,
                 kind = "ripple",
             })
-            for i = 1, 40 do
-                local spread = vmath.vector3(
-                    (math.random() - 0.5) * 14.0,
-                    (math.random() - 0.5) * 10.0,
-                    (math.random() - 0.5) * 14.0
-                )
-                local drift = -fwd_cur * (6.0 + math.random() * 18.0) + spread
-                local puff_scale = 3.5 + math.random() * 4.5
-                local puff_dur = 2.6 + math.random() * 2.0
-                spawn_plume_puff_at(self, ign_pos, puff_scale, puff_dur, drift)
-            end
-            if not self.wings_extended then
-                self.wings_extended = true
-                local wdeg = specs.wing_extend_deg or 75.0
-                local wdur = specs.wing_extend_dur or 0.55
-                go.animate("wing_port", "euler.y", go.PLAYBACK_ONCE_FORWARD, -wdeg, go.EASING_OUTCUBIC, wdur)
-                go.animate("wing_stbd", "euler.y", go.PLAYBACK_ONCE_FORWARD,  wdeg, go.EASING_OUTCUBIC, wdur)
-            end
+            spawn_ignition_burst(self, pos, q_cur, sc)
         end
 
     elseif self.phase == "rocket_ignite" then
+        if not self.wings_extended and self.phase_t >= (specs.wing_extend_delay or 1.2) then
+            self.wings_extended = true
+            local wdeg = specs.wing_extend_deg or 75.0
+            local wdur = specs.wing_extend_dur or 1.8
+            print("[TOMAHAWK] Extending wings " .. wdeg .. " deg over " .. wdur .. "s")
+            go.animate("wing_port", "euler.y", go.PLAYBACK_ONCE_FORWARD, -wdeg, go.EASING_INOUTQUAD, wdur)
+            go.animate("wing_stbd", "euler.y", go.PLAYBACK_ONCE_FORWARD,  wdeg, go.EASING_INOUTQUAD, wdur)
+        end
         local total_dur = math.max(1.2, specs.pitch_over_dur)
         local climb_hold = 0.65
         local turn_dur = math.max(0.5, total_dur - climb_hold)
@@ -414,21 +775,69 @@ function update(self, dt)
         pos = pos + self.vel * dt
         go.set_position(pos, ".")
 
-        -- Initial dense smoke trail that eases out into the exhaust distortion area behind the nozzle
-        local smoke_weight = 1.0 - smooth
-        local nozzle_pos = pos - fwd_vec * 3.4
+        -- Blazing white-gold rocket flame during vertical climb & early pitch-over, tapering into cruise distortion
+        local ign_up = math.min(1.0, self.phase_t / 0.09)
+        local burn_fade = 1.0 - math.max(0.0, math.min(1.0, (smooth - 0.28) / 0.72))
+        local burn_curve = burn_fade * burn_fade
+        local flame_int = ign_up * burn_curve * (1.0 + 0.22 * math.exp(-self.phase_t * 4.5))
+        update_rocket_flame(self, pos, q, flame_int, burn_fade, dt)
+
+        -- Continuous dense billowing cauliflower plume connecting the climbing flame to the ignition cloud
+        local smoke_weight = math.max(0.0, 1.0 - smooth * 1.12)
+        local sc = go.get_world_scale(".").z
+        local aft_vec = -fwd_vec
+        local right_vec = vmath.rotate(q, vmath.vector3(1.0, 0.0, 0.0))
+        local up_vec = vmath.rotate(q, vmath.vector3(0.0, 1.0, 0.0))
+        local nozzle_pos = pos + aft_vec * (3.15 * sc)
+
         self.plume_timer = self.plume_timer + dt
-        local smoke_interval = 0.025 + smooth * 0.09
-        if self.plume_timer >= smoke_interval and smoke_weight > 0.08 then
+        local smoke_interval = 0.028 + smooth * 0.072
+        if self.plume_timer >= smoke_interval and smoke_weight > 0.05 then
             self.plume_timer = 0.0
-            local puff_scale = 0.45 + smoke_weight * 0.95
-            local puff_dur = 0.55 + smoke_weight * 1.15
-            local drift = -fwd_vec * (4.0 + smoke_weight * 5.0) + vmath.vector3(
-                (math.random() - 0.5) * 2.4,
-                (math.random() - 0.5) * 2.0,
-                (math.random() - 0.5) * 2.4
-            )
-            spawn_plume_puff_at(self, nozzle_pos, puff_scale, puff_dur, drift)
+            local trail_c = nozzle_pos + aft_vec * (5.2 * sc)
+            local trail_carry = self.vel * (0.28 * smoke_weight)
+            -- Lush continuous inner cloud puff right behind & around the climbing flame
+            local ang = math.random() * math.pi * 2.0
+            local rdir = right_vec * math.cos(ang) + up_vec * math.sin(ang)
+            local core_pos = nozzle_pos + aft_vec * ((1.8 + math.random() * 3.6) * sc) + rdir * ((0.7 + math.random() * 1.3) * sc)
+            local core_vel = trail_carry + aft_vec * (5.5 + smoke_weight * 8.0) + rdir * (9.5 + smoke_weight * 12.0)
+            local core_s0 = (2.8 + smoke_weight * 2.4) * sc
+            local core_s1 = core_s0 * (3.2 + math.random() * 0.8)
+            spawn_smoke_puff(self, core_pos, core_vel, core_s0, core_s1, 7.5 + smoke_weight * 5.5, {
+                drag = 1.18,
+                buoyancy = 1.0 + smoke_weight * 0.8,
+                grow_rate = 2.15,
+                expand_rate = (1.6 + smoke_weight * 1.4) * sc,
+                peak_alpha = 0.78 + smoke_weight * 0.12,
+                macro_bias = 0.96,
+                plume_center = trail_c,
+                origin_x = nozzle_pos.x,
+                origin_z = nozzle_pos.z,
+            })
+
+            -- Wide aggressively expanding cumulus shoulders flanking the climbing flame
+            if smoke_weight > 0.22 then
+                local side_count = (smoke_weight > 0.72) and 2 or 1
+                for k = 1, side_count do
+                    local sang = ang + k * 2.399 + (math.random() - 0.5) * 0.55
+                    local sdir = right_vec * math.cos(sang) + up_vec * math.sin(sang)
+                    local spos = nozzle_pos + aft_vec * ((2.4 + math.random() * 4.6) * sc) + sdir * ((1.6 + math.random() * 2.5) * sc)
+                    local svel = trail_carry + sdir * (14.0 + math.random() * 16.0) * smoke_weight + aft_vec * (4.0 + math.random() * 6.0)
+                    local ss0 = (3.8 + math.random() * 2.4) * sc * (0.45 + 0.55 * smoke_weight)
+                    local ss1 = ss0 * (3.3 + math.random() * 0.8)
+                    spawn_smoke_puff(self, spos, svel, ss0, ss1, 9.0 + smoke_weight * 6.5, {
+                        drag = 1.02,
+                        buoyancy = 1.2 + math.random() * 1.0,
+                        grow_rate = 1.85,
+                        expand_rate = (2.0 + math.random() * 1.3) * sc,
+                        peak_alpha = 0.86,
+                        macro_bias = 1.00,
+                        plume_center = trail_c,
+                        origin_x = nozzle_pos.x,
+                        origin_z = nozzle_pos.z,
+                    })
+                end
+            end
         end
         update_exhaust_distort(self, pos, q, smooth, dt)
         update_shockwave(self, pos, q, self.speed, dt)
@@ -447,10 +856,14 @@ function update(self, dt)
         pos = pos + self.vel * dt
         go.set_position(pos, ".")
 
-        -- Steady exhaust distortion area behind the nozzle + aerodynamic shockwave cone in horizontal flight
+        -- Extinguish ignition flame cleanly; keep steady exhaust distortion + shockwave cone in horizontal flight
+        update_rocket_flame(self, pos, q, 0.0, 0.0, dt)
         update_exhaust_distort(self, pos, q, 1.0, dt)
         update_shockwave(self, pos, q, self.speed, dt)
     end
+
+    -- Step volumetric cauliflower smoke puffs across all post-ignition phases
+    update_smoke_puffs(self, dt)
 
     -- Step detached booster & casing halves under gravity
     for i = #self.debris, 1, -1 do
@@ -479,14 +892,16 @@ function update(self, dt)
     -- Apply shared shader uniforms (surface_y, cam_pos, lighting) on all live parts
     apply_live_part_uniforms(self)
 
-    _G.active_tomahawk = {
-        id = go.get_id(),
-        pos = pos,
-        phase = self.phase,
-        speed_fps = self.speed,
-        speed_kts = self.speed * 0.592484,
-        heading_deg = (-math.deg(self.launch_yaw)) % 360.0,
-    }
+    if not _G.active_tomahawk or _G.active_tomahawk.id == go.get_id() then
+        _G.active_tomahawk = {
+            id = go.get_id(),
+            pos = pos,
+            phase = self.phase,
+            speed_fps = self.speed,
+            speed_kts = self.speed * 0.592484,
+            heading_deg = (-math.deg(self.launch_yaw)) % 360.0,
+        }
+    end
     msg.post("/camera#track", "sync_tomahawk_pos", { id = go.get_id(), pos = pos })
 
     if self.age >= specs.max_lifetime_sec then
@@ -502,6 +917,11 @@ function update(self, dt)
 end
 
 function final(self)
+    if self.flame_id then
+        pcall(go.delete, self.flame_id)
+        self.flame_id = nil
+    end
+    cleanup_smoke_puffs(self)
     if self.distort_id then
         pcall(go.delete, self.distort_id)
         self.distort_id = nil

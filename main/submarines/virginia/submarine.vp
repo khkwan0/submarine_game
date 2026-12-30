@@ -10,6 +10,8 @@ attribute highp vec2 texcoord0;
 attribute highp vec3 normal;
 
 varying highp vec4 var_position;
+varying highp vec3 var_local_pos;
+varying highp vec3 var_local_normal;
 varying highp vec3 var_world_pos;
 varying highp vec3 var_world_normal;
 varying highp vec3 var_normal;
@@ -20,6 +22,8 @@ void main()
 {
     highp vec4 wp = mtx_world * vec4(position.xyz, 1.0);
     highp vec4 p = mtx_worldview * vec4(position.xyz, 1.0);
+    var_local_pos = position.xyz;
+    var_local_normal = normalize(normal);
     var_world_pos = wp.xyz;
     var_world_normal = normalize((mtx_world * vec4(normal, 0.0)).xyz);
     var_light = mtx_view * vec4(light.xyz, 0.0);

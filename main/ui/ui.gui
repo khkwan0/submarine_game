@@ -179,7 +179,7 @@ nodes {
   color { x: 0.85 y: 0.95 z: 1.0 w: 1.0 }
   type: TYPE_TEXT
   blend_mode: BLEND_MODE_ALPHA
-  text: "DIESEL"
+  text: "SNORKEL"
   font: "default"
   id: "mast_lbl_diesel"
   parent: "mast_btn_diesel"
@@ -1370,4 +1370,4 @@ materials {
   material: "/main/ui/prob_bubble.material"
 }
 adjust_reference: ADJUST_REFERENCE_PARENT
-max_nodes: 1024
+max_nodes: 2048

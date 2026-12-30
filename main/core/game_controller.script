@@ -202,6 +202,8 @@ local function step_player_passive_sonar(self, player, dt)
     local layer_ft = _G.layer_depth_ft or 300.0
 
     local observer = {
+        id = player.id or "submarine",
+        role = player.role or "player",
         x = player.x or 0.0,
         y = player.y or -400.0,
         z = player.z or -220.0,
@@ -209,10 +211,16 @@ local function step_player_passive_sonar(self, player, dt)
         speed_kts = player.speed_kts or 0.0,
         cavitation = player.cavitation or 0.0,
         transient = player.transient,
+        open_silos = player.open_silos or _G.open_silo_count or 0,
+        open_shutters = player.open_shutters or _G.open_shutter_count or 0,
+        open_mast_lids = player.open_mast_lids or _G.open_mast_lid_count or 0,
+        raised_masts = player.raised_masts or _G.raised_mast_count or 0,
         turn_rate_dps = _G.turn_rate_dps or 0.0,
         towed_array_state = _G.towed_array_state or player.towed_array_state or "retracted",
     }
-    local own_noise = tma.self_noise(observer.speed_kts, observer.cavitation, observer.transient)
+    local own_self_bb_db = tma.self_noise_db(observer.speed_kts, observer.cavitation, observer.transient, observer)
+    local amb_bb_db = tma.ambient_noise_db(_G.sea_state, math.abs(observer.y), layer_ft, _G.ambient_noise_db)
+    local total_noise_db = tma.sum_db(amb_bb_db, own_self_bb_db)
 
     _G.tma_contacts = _G.tma_contacts or {}
     local traces = {}
@@ -227,7 +235,7 @@ local function step_player_passive_sonar(self, player, dt)
         end
     end
 
-    local wf_min = (sonar_specs and sonar_specs.waterfall_min_snr) or 0.18
+    local wf_min = (sonar_specs and sonar_specs.waterfall_min_snr_db) or 0.0
 
     -- Apply any newly received active pings from non-player sources once into player TMA contacts
     -- One-way intercept sonar gives exact bearing and a rough estimated range ONLY (never heading, speed, or depth)
@@ -282,7 +290,7 @@ local function step_player_passive_sonar(self, player, dt)
             if obj.kind == "DECOY" and obj.faction == "friendly" then
                 -- Own acoustic decoy radiates noise on the waterfall as a known friendly countermeasure (no TMA bubble)
                 local snr, across_layer, in_baffles, true_brg, rel_brg, dist_ft =
-                    tma.passive_acoustic_state(observer, obj, sonar_specs, layer_ft, 1.0, towed_specs)
+                    tma.passive_acoustic_state(observer, obj, sonar_specs, layer_ft, 0.0, towed_specs)
                 if snr >= wf_min then
                     traces[#traces + 1] = {
                         id = oid,
@@ -316,7 +324,7 @@ local function step_player_passive_sonar(self, player, dt)
                 if obj.kind == "DECOY" then
                     -- Hostile decoys start at 0% and linearly ramp up to 90% probability as submarines to non-deployers
                     local d_snr, d_layer, d_baffles, true_brg, rel_brg, dist_ft =
-                        tma.passive_acoustic_state(observer, obj, sonar_specs, layer_ft, 1.0, towed_specs)
+                        tma.passive_acoustic_state(observer, obj, sonar_specs, layer_ft, 0.0, towed_specs)
                     local is_new = (not temp_c.active)
                     temp_c.active = true
                     if is_new then
@@ -329,7 +337,7 @@ local function step_player_passive_sonar(self, player, dt)
                     temp_c.bearing_deg = true_brg
                     temp_c.rel_bearing_deg = rel_brg
                     temp_c.range_ft = dist_ft
-                    temp_c.snr = math.max(d_snr, 0.85)
+                    temp_c.snr = math.max(d_snr, 14.0)
                     temp_c.holding_track = true
                     temp_c.last_transient = "SUB"
                     snr, across_layer, in_baffles = temp_c.snr, d_layer, d_baffles
@@ -343,7 +351,7 @@ local function step_player_passive_sonar(self, player, dt)
                     if obj.kind == "SUB" then
                         local target_baf_deg = tma.effective_baffle_half_angle(obj, tspecs and tspecs.sonar, tspecs and tspecs.towed_array)
                         local brg_from_target = (-math.deg(math.atan2(observer.x - (obj.x or 0.0), observer.z - (obj.z or 0.0)))) % 360.0
-                        local _, behind_target_baffles = tma.baffle_factor(obj.heading_deg or 0.0, brg_from_target, target_baf_deg)
+                        local _, behind_target_baffles = tma.baffle_loss_db(obj.heading_deg or 0.0, brg_from_target, target_baf_deg)
                         in_target_baffles = (behind_target_baffles == true)
 
                         local true_dx = (obj.x or 0.0) - observer.x
@@ -398,7 +406,7 @@ local function step_player_passive_sonar(self, player, dt)
                             is_narrowband_line = temp_c.is_narrowband_line == true,
                             tonal_integration = temp_c.tonal_integration or 0.0,
                             tonal_freq_hz = temp_c.tonal_freq_hz,
-                            nb_snr = temp_c.nb_snr or 0.0,
+                            nb_snr = temp_c.nb_snr or -99.0,
                             leg_ref_hdg = temp_c.leg_ref_hdg,
                             leg_count = temp_c.leg_count or 0,
                             leg_turn_deg = temp_c.leg_turn_deg or 0.0,
@@ -450,7 +458,7 @@ local function step_player_passive_sonar(self, player, dt)
                         kind = "SUB",
                         bearing_deg = brg,
                         rel_bearing_deg = rel,
-                        snr = 1.5,
+                        snr = 25.0,
                         confidence = tc and tc.confidence or 0.75,
                         stage = tc and tc.stage or "solution",
                         color_kind = "active",
@@ -493,7 +501,15 @@ local function step_player_passive_sonar(self, player, dt)
     local own_bd = tma.target_acoustic_breakdown(player, own_acoustics)
     _G.player_pumps_on = own_bd.pumps_on == true
     _G.player_flow_active = own_bd.flow_active == true
+    _G.player_hatch_flow_active = own_bd.hatch_flow_active == true
+    _G.player_open_silos = own_bd.open_silos or 0
+    _G.player_open_shutters = own_bd.open_shutters or 0
     _G.player_degradation = own_bd.degradation or 0.0
+    _G.player_noise_db = own_bd.broadband_db
+    _G.player_noise_source = own_bd.dominant_source or "QUIET"
+    _G.player_noise_source_db = own_bd.dominant_db or own_bd.broadband_db
+    _G.player_ambient_db = amb_bb_db
+    _G.player_self_noise_db = own_self_bb_db
     _G.waterfall_snapshot = {
         own_hdg_deg = observer.heading_deg,
         own_turn_rate_dps = observer.turn_rate_dps or 0.0,
@@ -501,17 +517,25 @@ local function step_player_passive_sonar(self, player, dt)
         own_speed_kts = observer.speed_kts,
         own_pumps_on = own_bd.pumps_on == true,
         own_flow_active = own_bd.flow_active == true,
+        own_hatch_flow_active = own_bd.hatch_flow_active == true,
+        own_open_silos = own_bd.open_silos or 0,
+        own_open_shutters = own_bd.open_shutters or 0,
         own_degradation = own_bd.degradation or 0.0,
+        own_noise_source = own_bd.dominant_source or "QUIET",
         layer_depth_ft = layer_ft,
         below_layer = (math.abs(observer.y) >= layer_ft),
-        self_noise = own_noise,
+        sea_state = _G.sea_state or 2,
+        ambient_noise_db = amb_bb_db,
+        self_noise_db = own_self_bb_db,
+        total_noise_db = total_noise_db,
         own_transient = observer.transient,
         focused_id = self.focused_contact_id,
         eff_baffle_deg = eff_baf_deg,
         leg_turn_deg = (sonar_specs and sonar_specs.leg_turn_deg) or 25.0,
         leg_hold_sec = (sonar_specs and sonar_specs.leg_hold_sec) or 4.0,
         leg_max_turn_rate_dps = (sonar_specs and sonar_specs.leg_max_turn_rate_dps) or 0.8,
-        focus_min_snr = (sonar_specs and sonar_specs.focus_min_snr) or 0.30,
+        waterfall_min_snr_db = wf_min,
+        focus_min_snr_db = (sonar_specs and sonar_specs.focus_min_snr_db) or 2.5,
         traces = traces,
     }
 
@@ -572,6 +596,10 @@ function update(self, dt)
         player.heading_deg = _G.heading_deg or player.heading_deg
         player.turn_rate_dps = _G.turn_rate_dps or 0.0
         player.pitch_deg = _G.pitch_deg or 0.0
+        player.open_silos = _G.open_silo_count or 0
+        player.open_shutters = _G.open_shutter_count or 0
+        player.open_mast_lids = _G.open_mast_lid_count or 0
+        player.raised_masts = _G.raised_mast_count or 0
         if player.destroyed then
             player.hull = 0.0
             player.speed_kts = 0.0
@@ -714,6 +742,14 @@ function update(self, dt)
         end,
         set_objective = function(obj_id, status)
             level_loader.set_objective_status(self.level_state, obj_id, status)
+            local main_objs = self.level_state and self.level_state.objectives and self.level_state.objectives.main
+            if main_objs and #main_objs > 0 then
+                local all_done = true
+                for _, o in ipairs(main_objs) do
+                    if o.status ~= "complete" then all_done = false break end
+                end
+                _G.level_complete = all_done
+            end
         end,
     }
     level_loader.update(self.level_state, dt, ev_ctx)
@@ -952,6 +988,21 @@ function on_message(self, message_id, message, sender)
         _G.enemy_cavitation = 0.0
         _G.player_transient = nil
         _G.enemy_transient = nil
+        _G.player_pumps_on = false
+        _G.player_flow_active = false
+        _G.player_hatch_flow_active = false
+        _G.player_open_silos = 0
+        _G.player_open_shutters = 0
+        _G.open_silo_count = 0
+        _G.open_shutter_count = 0
+        _G.open_mast_lid_count = 0
+        _G.raised_mast_count = 0
+        _G.player_degradation = 0.0
+        _G.player_noise_db = nil
+        _G.player_noise_source = "QUIET"
+        _G.player_noise_source_db = nil
+        _G.player_ambient_db = nil
+        _G.player_self_noise_db = nil
         _G.towed_array_state = "retracted"
         _G.towed_array_progress = 0.0
         _G.turn_rate_dps = 0.0
@@ -976,6 +1027,7 @@ function on_message(self, message_id, message, sender)
         _G.level_notice = nil
         _G.level_notice_color = nil
         _G.base_waypoint = nil
+        _G.level_complete = false
         _G.enemy_posture = nil
         local mod = self.current_level_mod or LEVEL_MAP[self.initial_level] or "main.levels.level_01"
         load_level(self, mod)

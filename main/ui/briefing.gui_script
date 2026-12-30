@@ -368,7 +368,7 @@ function on_input(self, action_id, action)
 			self.engaging = true
 			self.intel:cancel()
 			sound.stop("#teletype")
-			local intel_node = safe_get_node("intel_text")
+			local intel_node = safe_get_node("intel_textbox")
 			if intel_node then gui.set_text(intel_node, "") end
 
 			local fade_duration = 1.0
@@ -391,9 +391,20 @@ end
 
 function on_message(self, message_id, message, sender)
 	if message_id == hash("proxy_loaded") then
+		if self.intel then
+			self.intel:cancel()
+		end
+		sound.stop("#teletype")
 		msg.post(sender, "init")
 		msg.post(sender, "enable")
 		msg.post("main:/ui#gui", "enable")
 		msg.post("#briefing", "disable")
 	end
+end
+
+function final(self)
+	if self.intel then
+		self.intel:cancel()
+	end
+	sound.stop("#teletype")
 end

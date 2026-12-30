@@ -6,7 +6,6 @@ varying highp vec3 var_normal;
 varying highp vec4 var_light;
 
 uniform highp sampler2D tex0;
-uniform highp vec4 base_color;
 uniform highp vec4 ambient_light;
 uniform highp vec4 time;
 uniform highp vec4 cam_pos;
@@ -121,5 +120,6 @@ void main()
         final_color = mix(final_color, outline_color, max(outline, 0.18) * k);
     }
 
-    gl_FragColor = vec4(final_color, base_color.a);
+    highp float vol_depth = clamp(dist_raw / 600.0, 0.005, 0.98);
+    gl_FragColor = vec4(final_color, vol_depth);
 }

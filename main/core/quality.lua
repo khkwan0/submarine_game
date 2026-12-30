@@ -12,6 +12,7 @@ M.PRESETS = {
         snow_density = 0.28, -- ~250 specks
         snow_max_dist = 80.0,
         caustics_detail = 0.0, -- skips caustic shader math
+        default_aa = 0,
     },
     {
         name = "MEDIUM",
@@ -24,6 +25,7 @@ M.PRESETS = {
         snow_density = 0.55, -- ~500 specks
         snow_max_dist = 105.0,
         caustics_detail = 0.75,
+        default_aa = 1,
     },
     {
         name = "HIGH",
@@ -36,6 +38,7 @@ M.PRESETS = {
         snow_density = 0.80, -- ~720 specks
         snow_max_dist = 125.0,
         caustics_detail = 1.0,
+        default_aa = 2,
     },
     {
         name = "ULTRA",
@@ -48,6 +51,7 @@ M.PRESETS = {
         snow_density = 1.0, -- all 900 specks
         snow_max_dist = 150.0,
         caustics_detail = 1.35,
+        default_aa = 3,
     },
 }
 

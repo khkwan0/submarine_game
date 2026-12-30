@@ -44,6 +44,9 @@ function M.load(level_module)
         _G.sea_floor_ft = def.environment.sea_floor_ft
     end
     _G.layer_depth_ft = (def.environment and def.environment.layer_depth_ft) or 300.0
+    _G.sea_state = (def.environment and def.environment.sea_state) or 2
+    _G.ambient_noise_db = def.environment and def.environment.ambient_noise_db or nil
+    _G.layer_loss_db = def.environment and def.environment.layer_loss_db or nil
 
     return state
 end

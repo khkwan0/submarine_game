@@ -102,3 +102,15 @@ key_trigger {
   input: KEY_E
   action: "match_speed"
 }
+key_trigger {
+  input: KEY_UP
+  action: "menu_up"
+}
+key_trigger {
+  input: KEY_DOWN
+  action: "menu_down"
+}
+key_trigger {
+  input: KEY_ENTER
+  action: "menu_confirm"
+}

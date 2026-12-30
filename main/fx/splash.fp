@@ -18,9 +18,9 @@ void main()
     highp float puff = (1.0 - smoothstep(0.15, wobble, r));
     puff = puff * puff;
 
-    // Bright sunlit crest on upper-right side of spray cloud, cool sea-foam shadow below
+    // Bright overcast crest on upper-right side of spray cloud, cool sea-foam shadow below
     highp float shade = clamp(0.72 + 0.28 * (c.y * 0.75 + c.x * 0.35), 0.45, 1.0);
-    highp vec3 col = mix(vec3(0.55, 0.74, 0.84), splash_color.rgb, shade);
+    highp vec3 col = mix(vec3(0.62, 0.70, 0.72), splash_color.rgb, shade);
 
     // Gentle distance fade only very far away so big breaches stay visible across the ocean
     highp float far_fade = 1.0 - smoothstep(550.0, 950.0, var_depth);

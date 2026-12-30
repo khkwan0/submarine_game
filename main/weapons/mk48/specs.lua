@@ -3,6 +3,13 @@ local M = {
     class = "mk48",
     name = "Mk 48 ADCAP",
 
+    -- Radiated acoustic Source Levels (dB re 1 uPa @ 1 m)
+    acoustics = {
+        broadband_db = 148.0,
+        narrowband_db = 136.0,
+        narrowband_freq_hz = 120.0,
+    },
+
     -- Propulsion profiles (Otto Fuel II speed vs endurance & radiated noise tradeoff)
     default_speed_profile = "cruise", -- "quiet" | "cruise" | "sprint"
     profiles = {

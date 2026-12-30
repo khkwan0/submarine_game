@@ -40,5 +40,7 @@ max_component_count = 128
 
 [graphics]
 max_draw_calls = 4096
+max_characters = 32768
+max_font_batches = 512
 texture_profiles = /main/ui/briefing.texture_profiles
 

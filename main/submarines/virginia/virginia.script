@@ -44,10 +44,64 @@ local DECAL_MODELS = {
 
 local SHUTTERS = {}
 for i, t in ipairs(specs.tubes or {}) do
-    SHUTTERS[i] = { url = "/shutter_" .. t.id, dir = t.dir, muzzle = t.muzzle, yaw_offset = t.yaw_offset, is_open = false, wire_attached = false }
+    SHUTTERS[i] = { url = "/shutter_" .. t.id, dir = t.dir, muzzle = t.muzzle, yaw_offset = t.yaw_offset, is_open = false, animating_open = false, wire_attached = false }
 end
 local SHUTTER_OPEN_DEG = specs.shutter_open_deg or 28.0
 local SHUTTER_INWARD_X = 0.25
+
+local SILO_LID_MAX_DEPTH_FT = 120.0
+local SILO_LID_MAX_SPEED_KTS = 6.65
+local SILO_LID_AUTO_CLOSE_GRACE_SEC = 4.0
+
+local function update_shutter_count()
+    local cnt = 0
+    for _, s in ipairs(SHUTTERS) do
+        if s.is_open or s.animating_open then
+            cnt = cnt + 1
+        end
+    end
+    _G.open_shutter_count = cnt
+    local entry = world_object.get_entry("submarine")
+    if entry then
+        entry.open_shutters = cnt
+    end
+    return cnt
+end
+
+local function update_silo_count(self)
+    local cnt = 0
+    if self.fwd_tube_lid_open then cnt = cnt + 1 end
+    if self.big_tube_mid_lid_open then cnt = cnt + 1 end
+    for i = 3, 6 do
+        if self["silo_" .. tostring(i) .. "_open"] then cnt = cnt + 1 end
+    end
+    _G.open_silo_count = cnt
+    local entry = world_object.get_entry("submarine")
+    if entry then
+        entry.open_silos = cnt
+    end
+    return cnt
+end
+
+local function check_silo_lid_limits()
+    if _G.test_mode then
+        return true, nil
+    end
+    local depth_ft = _G.depth_ft or 0.0
+    local speed_kts = math.abs((_G.current_throttle or _G.current_spin or 0.0) * 20.0)
+    if depth_ft > SILO_LID_MAX_DEPTH_FT then
+        return false, string.format("TOO DEEP (>%d FT)", SILO_LID_MAX_DEPTH_FT)
+    end
+    if speed_kts >= SILO_LID_MAX_SPEED_KTS then
+        return false, string.format("TOO FAST (>%.1f KTS)", SILO_LID_MAX_SPEED_KTS)
+    end
+    return true, nil
+end
+
+local function notify_silo_warning(text)
+    _G.silo_notice_msg = text
+    _G.silo_notice_seq = (_G.silo_notice_seq or 0) + 1
+end
 
 local function shutter_inward_x(shutter)
     return (string.find(shutter.url, "port", 1, true) and 1.0 or -1.0) * SHUTTER_INWARD_X
@@ -63,15 +117,21 @@ local function compute_tube_launch(shutter)
     return spawn_pos, launch_yaw
 end
 
-local function close_shutter(shutter, delay)
+local function close_shutter(shutter, delay, emit_hatch)
     if not shutter then return end
+    local was_open = shutter.is_open or shutter.animating_open
     shutter.wire_attached = false
+    shutter.animating_open = false
+    if was_open and emit_hatch ~= false then
+        msg.post("/submarine", "emit_transient", { kind = "HATCH", duration = 1.8 })
+    end
     go.cancel_animations(shutter.url, "euler.z")
     go.cancel_animations(shutter.url, "position.x")
     msg.post(shutter.url .. "#model", "enable")
     go.animate(shutter.url, "euler.z", go.PLAYBACK_ONCE_FORWARD, 0.0, go.EASING_INOUTCUBIC, 0.65, delay or 0.15, function()
         go.animate(shutter.url, "position.x", go.PLAYBACK_ONCE_FORWARD, 0.0, go.EASING_INOUTCUBIC, 0.22, 0.0, function()
             shutter.is_open = false
+            update_shutter_count()
         end)
     end)
 end
@@ -83,6 +143,9 @@ local function open_and_fire(shutter, keep_open_for_wire, on_open)
         if on_open then on_open() end
         return
     end
+    shutter.animating_open = true
+    update_shutter_count()
+    msg.post("/submarine", "emit_transient", { kind = "HATCH", duration = 1.8 })
     local target = shutter.dir * SHUTTER_OPEN_DEG
     local inward_x = shutter_inward_x(shutter)
     go.cancel_animations(shutter.url, "euler.z")
@@ -91,12 +154,14 @@ local function open_and_fire(shutter, keep_open_for_wire, on_open)
         go.animate(shutter.url, "euler.z", go.PLAYBACK_ONCE_FORWARD, target, go.EASING_OUTCUBIC, 0.45, 0.0, function()
             msg.post(shutter.url .. "#model", "disable")
             shutter.is_open = true
+            shutter.animating_open = false
+            update_shutter_count()
             if keep_open_for_wire then
                 shutter.wire_attached = true
             end
             if on_open then on_open() end
             if not shutter.wire_attached then
-                close_shutter(shutter, 1.0)
+                close_shutter(shutter, 1.0, false)
             end
         end)
     end)
@@ -167,23 +232,28 @@ local function publish_active_sonar(self)
 end
 
 local SILO_RIM_LOCAL = {
-    [1] = vmath.vector3(0.0, 3.64, -57.67),
-    [2] = vmath.vector3(0.0, 4.04, -48.36),
-    [3] = vmath.vector3(0.0, 4.62, -21.08),
-    [4] = vmath.vector3(0.0, 4.62, -15.01),
-    [5] = vmath.vector3(0.0, 4.62,  -8.95),
-    [6] = vmath.vector3(0.0, 4.62,  -2.88),
+    [1] = vmath.vector3(0.0, 3.64, -57.6696),
+    [2] = vmath.vector3(0.0, 4.04, -48.3614),
+    [3] = vmath.vector3(0.0, 4.62, -21.0780),
+    [4] = vmath.vector3(0.0, 4.62, -15.0126),
+    [5] = vmath.vector3(0.0, 4.62,  -8.9472),
+    [6] = vmath.vector3(0.0, 4.62,  -2.8818),
 }
 
--- VPM silo capacities (front 2 have 6 tubes, aft 4 have 7 tubes) & refire delay
+-- VPM silo capacities (front 2 have 6 outer tubes, aft 4 have 6 outer + 1 center = 7 tubes) & refire delay
 local SILO_CAPACITY = { 6, 6, 7, 7, 7, 7 }
 local SILO_MISSILE_TYPE = { "TLAM", "TLAM", "TLAM", "TLAM", "TLAM", "TLAM" }
 local SILO_REFIRE_DELAY = 2.5
 
--- 7-tube VPM revolver hole offsets (1 center + 6 outer ring) in silo-local XZ
-local SILO_TUBE_RADIUS = 1.45
-local SILO_MISSILE_SCALE = 0.55
-local SILO_TUBE_OFFSETS = { vmath.vector3(0.0, 0.0, 0.0) }
+-- Exact sub-tube plate top Y (sub-local) & 6-outer + 1-center hole layout from vasub_body.glb
+-- Sub-tube inner radius is 0.4413 sub-local (0.8826 ft at 2x sub scale; 0.8784 ft inscribed 32-gon wall);
+-- casing outer radius is 0.5643. Scale 1.48 yields 0.835 ft radius (~95.1% of tube wall) so casing & missile
+-- fill the tube snugly while leaving 0.043 ft clearance against tube-wall Z-fighting.
+local SILO_TUBE_TOP_Y = { 3.204, 3.337, 3.826, 3.826, 3.826, 3.826 }
+local SILO_TUBE_RADIUS = 1.5818
+local SILO_MISSILE_SCALE = 1.48
+local TOMAHAWK_CASING_HALF_LEN = 3.6451
+local SILO_TUBE_OFFSETS = {}
 for i = 0, 5 do
     local a = (i / 6.0) * math.pi * 2.0
     table.insert(SILO_TUBE_OFFSETS, vmath.vector3(
@@ -191,6 +261,21 @@ for i = 0, 5 do
         0.0,
         math.sin(a) * SILO_TUBE_RADIUS
     ))
+end
+-- Index 7 is the center tube (present only on aft 7-tube silos 3-6)
+table.insert(SILO_TUBE_OFFSETS, vmath.vector3(0.0, 0.0, 0.0))
+
+local function compute_silo_missile_local_pos(silo_idx, tube_idx, sub_scale_y)
+    local center_local = SILO_RIM_LOCAL[silo_idx]
+    local hole_offset = SILO_TUBE_OFFSETS[tube_idx]
+    local tube_top_y = SILO_TUBE_TOP_Y[silo_idx] or (center_local.y - 0.8)
+    local half_len_local = (TOMAHAWK_CASING_HALF_LEN * SILO_MISSILE_SCALE) / math.max(0.001, sub_scale_y or 2.0)
+    local center_y = tube_top_y + 0.05 - half_len_local
+    return vmath.vector3(
+        center_local.x + hole_offset.x,
+        center_y,
+        center_local.z + hole_offset.z
+    )
 end
 
 function init(self)
@@ -211,9 +296,12 @@ function init(self)
     self.stowed_spawned = false
     self.silo_remaining = { 6, 6, 7, 7, 7, 7 }
     self.silo_cooldown = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 }
+    self.silo_exceed_timer = 0.0
     _G.silo_loaded = { 6, 6, 7, 7, 7, 7 }
     _G.silo_missile_type = { "TLAM", "TLAM", "TLAM", "TLAM", "TLAM", "TLAM" }
     _G.silo_cooldown = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 }
+    _G.open_silo_count = 0
+    _G.open_shutter_count = 0
 end
 
 function update(self, dt)
@@ -253,46 +341,35 @@ function update(self, dt)
         end
     end
 
-    -- Pre-spawn stowed Tomahawks in each VLS silo (6 in front 2, 7 in aft 4)
+    -- Pre-spawn stowed Tomahawks parented directly to /submarine (6 in front 2, 7 in aft 4)
+    -- Parenting with keep_world_transform=false locks them dead-centerline in each sub-tube with zero movement lag.
     if not self.stowed_spawned then
-        self.stowed_spawned = true
-        local sub_pos = go.get_world_position(".")
-        local sub_rot = go.get_world_rotation(".")
-        local sub_scale = go.get_world_scale(".")
-        local axial_rot = sub_rot * vmath.quat_rotation_x(math.pi * 0.5)
+        local sub_id = go.get_id()
+        local sub_scale = go.get_world_scale()
+        local local_rot = vmath.quat_rotation_x(math.pi * 0.5)
+        local s = SILO_MISSILE_SCALE / math.max(0.001, sub_scale.y)
+        local local_scale = vmath.vector3(s, s, s)
         for idx = 1, 6 do
             local center_local = SILO_RIM_LOCAL[idx]
             local cap = SILO_CAPACITY[idx] or #SILO_TUBE_OFFSETS
             if center_local then
                 self.stowed_tomahawks[idx] = {}
                 for tube_idx = 1, cap do
-                    local hole_offset = SILO_TUBE_OFFSETS[tube_idx]
-                    local local_pos = center_local + hole_offset + vmath.vector3(0.0, -1.6, 0.0)
-                    local wp = sub_pos + vmath.rotate(sub_rot, vmath.mul_per_elem(local_pos, sub_scale))
+                    local local_pos = compute_silo_missile_local_pos(idx, tube_idx, sub_scale.y)
                     local ids = collectionfactory.create(
-                        "#tomahawk_factory", wp, axial_rot,
+                        "#tomahawk_factory", local_pos, local_rot,
                         { [hash("/tomahawk")] = { stowed = true } },
-                        SILO_MISSILE_SCALE
+                        local_scale
                     )
                     local root_id = ids and ids[hash("/tomahawk")]
                     if root_id then
+                        go.set_parent(root_id, sub_id, false)
                         self.stowed_tomahawks[idx][tube_idx] = { id = root_id, local_pos = local_pos }
                     end
                 end
             end
         end
-    elseif self.stowed_tomahawks then
-        local sub_pos = go.get_world_position(".")
-        local sub_rot = go.get_world_rotation(".")
-        local sub_scale = go.get_world_scale(".")
-        local axial_rot = sub_rot * vmath.quat_rotation_x(math.pi * 0.5)
-        for _, silo in pairs(self.stowed_tomahawks) do
-            for _, t in pairs(silo) do
-                local wp = sub_pos + vmath.rotate(sub_rot, vmath.mul_per_elem(t.local_pos, sub_scale))
-                go.set_position(wp, t.id)
-                go.set_rotation(axial_rot, t.id)
-            end
-        end
+        self.stowed_spawned = true
     end
 
     -- Step Virginia-class towed sonar array deployment/retraction state machine
@@ -318,6 +395,53 @@ function update(self, dt)
             entry.towed_array_state = self.towed_array_state
             entry.towed_array_progress = self.towed_array_progress
         end
+    end
+
+    -- Enforce safe speed/depth envelope for open VLS/VPM silo lids (bypassed in TEST mode)
+    local open_silos = update_silo_count(self)
+    update_shutter_count()
+    if open_silos > 0 and not _G.paused and not world_object.is_destroyed("submarine") then
+        local ok, reason = check_silo_lid_limits()
+        if not ok then
+            if (self.silo_exceed_timer or 0.0) == 0.0 then
+                notify_silo_warning("SILO LID OPEN (" .. tostring(reason) .. ") - AUTO-CLOSING")
+            end
+            self.silo_exceed_timer = (self.silo_exceed_timer or 0.0) + dt
+            if self.silo_exceed_timer >= SILO_LID_AUTO_CLOSE_GRACE_SEC then
+                self.silo_exceed_timer = 0.0
+                if self.fwd_tube_lid_open then
+                    self.fwd_tube_lid_open = false
+                    _G.fwd_tube_lid_open = false
+                    go.cancel_animations("/fwd_big_tube_lid", "euler.z")
+                    go.animate("/fwd_big_tube_lid", "euler.z", go.PLAYBACK_ONCE_FORWARD, 0.0, go.EASING_INOUTQUAD, 1.2)
+                end
+                if self.big_tube_mid_lid_open then
+                    self.big_tube_mid_lid_open = false
+                    _G.big_tube_mid_lid_open = false
+                    go.cancel_animations("/big_tube_fwd_mid_lid", "euler.z")
+                    go.animate("/big_tube_fwd_mid_lid", "euler.z", go.PLAYBACK_ONCE_FORWARD, 0.0, go.EASING_INOUTQUAD, 1.2)
+                end
+                for idx = 3, 6 do
+                    local key = "silo_" .. tostring(idx) .. "_open"
+                    if self[key] then
+                        self[key] = false
+                        _G[key] = false
+                        local go_id = "/silo_" .. tostring(idx) .. "_lid"
+                        go.cancel_animations(go_id, "euler.z")
+                        go.animate(go_id, "euler.z", go.PLAYBACK_ONCE_FORWARD, 0.0, go.EASING_INOUTQUAD, 1.2)
+                    end
+                end
+                self.big_tube_aft_lids_open = false
+                _G.big_tube_aft_lids_open = false
+                update_silo_count(self)
+                msg.post("/submarine", "emit_transient", { kind = "HATCH", duration = 2.2 })
+                notify_silo_warning("SILO AUTO-CLOSE: " .. tostring(reason))
+            end
+        else
+            self.silo_exceed_timer = 0.0
+        end
+    else
+        self.silo_exceed_timer = 0.0
     end
 end
 
@@ -354,25 +478,51 @@ end
 
 function on_message(self, message_id, message, sender)
     if message_id == hash("toggle_fwd_tube_lid") then
-        self.fwd_tube_lid_open = not self.fwd_tube_lid_open
+        local want_open = not self.fwd_tube_lid_open
+        if want_open then
+            local ok, reason = check_silo_lid_limits()
+            if not ok then
+                notify_silo_warning("SILO LID BLOCKED: " .. tostring(reason))
+                return
+            end
+        end
+        self.fwd_tube_lid_open = want_open
         _G.fwd_tube_lid_open = self.fwd_tube_lid_open
+        update_silo_count(self)
         go.cancel_animations("/fwd_big_tube_lid", "euler.z")
         local target_deg = self.fwd_tube_lid_open and 105.0 or 0.0
         go.animate("/fwd_big_tube_lid", "euler.z", go.PLAYBACK_ONCE_FORWARD, target_deg, go.EASING_INOUTQUAD, 1.2)
+        msg.post("/submarine", "emit_transient", { kind = "HATCH", duration = 2.2 })
         spawn_silo_rim_bubbles(1)
     elseif message_id == hash("toggle_big_tube_mid_lid") then
-        self.big_tube_mid_lid_open = not self.big_tube_mid_lid_open
+        local want_open = not self.big_tube_mid_lid_open
+        if want_open then
+            local ok, reason = check_silo_lid_limits()
+            if not ok then
+                notify_silo_warning("SILO LID BLOCKED: " .. tostring(reason))
+                return
+            end
+        end
+        self.big_tube_mid_lid_open = want_open
         _G.big_tube_mid_lid_open = self.big_tube_mid_lid_open
+        update_silo_count(self)
         go.cancel_animations("/big_tube_fwd_mid_lid", "euler.z")
         local target_deg = self.big_tube_mid_lid_open and 105.0 or 0.0
         go.animate("/big_tube_fwd_mid_lid", "euler.z", go.PLAYBACK_ONCE_FORWARD, target_deg, go.EASING_INOUTQUAD, 1.2)
+        msg.post("/submarine", "emit_transient", { kind = "HATCH", duration = 2.2 })
         spawn_silo_rim_bubbles(2)
     elseif message_id == hash("fire_silo") and message and message.index then
         local idx = message.index
         local rem = (self.silo_remaining and self.silo_remaining[idx]) or 0
         local cd = (self.silo_cooldown and self.silo_cooldown[idx]) or 0.0
-        if rem <= 0 or cd > 0.0 or math.abs((_G.current_spin or 0.0) * 20.0) > 6.6 then
+        if rem <= 0 or cd > 0.0 then
             return
+        end
+        if not _G.test_mode then
+            local ok = check_silo_lid_limits()
+            if not ok then
+                return
+            end
         end
         local cap = SILO_CAPACITY[idx] or #SILO_TUBE_OFFSETS
         self.silo_next_tube = self.silo_next_tube or {}
@@ -385,7 +535,7 @@ function on_message(self, message_id, message, sender)
         _G.silo_cooldown = _G.silo_cooldown or {}
         _G.silo_cooldown[idx] = SILO_REFIRE_DELAY
         print(string.format("[VIRGINIA] VLS Silo S%d tube %d fired (%d remaining)", idx, tube_idx, self.silo_remaining[idx]))
-        msg.post("/submarine", "emit_transient", { kind = "LAUNCH", duration = 4.0 })
+        msg.post("/submarine", "emit_transient", { kind = "MISSILE", duration = 4.0 })
         spawn_silo_rim_bubbles(idx)
         local center_local = SILO_RIM_LOCAL[idx]
         if center_local then
@@ -397,27 +547,45 @@ function on_message(self, message_id, message, sender)
                 local sub_pos = go.get_world_position(".")
                 local sub_rot = go.get_world_rotation(".")
                 local sub_scale = go.get_world_scale(".")
-                local hole_offset = SILO_TUBE_OFFSETS[tube_idx]
-                local local_pos = center_local + hole_offset + vmath.vector3(0.0, -1.6, 0.0)
+                local local_pos = compute_silo_missile_local_pos(idx, tube_idx, sub_scale.y)
                 local spawn_pos = sub_pos + vmath.rotate(sub_rot, vmath.mul_per_elem(local_pos, sub_scale))
                 local axial_rot = sub_rot * vmath.quat_rotation_x(math.pi * 0.5)
-                collectionfactory.create("#tomahawk_factory", spawn_pos, axial_rot, nil, SILO_MISSILE_SCALE)
+                local world_scale = vmath.vector3(SILO_MISSILE_SCALE, SILO_MISSILE_SCALE, SILO_MISSILE_SCALE)
+                collectionfactory.create("#tomahawk_factory", spawn_pos, axial_rot, nil, world_scale)
             end
         end
     elseif message_id == hash("toggle_silo") and message and message.index then
         local idx = message.index
         if idx >= 3 and idx <= 6 then
             local key = "silo_" .. tostring(idx) .. "_open"
-            self[key] = not self[key]
+            local want_open = not self[key]
+            if want_open then
+                local ok, reason = check_silo_lid_limits()
+                if not ok then
+                    notify_silo_warning("SILO LID BLOCKED: " .. tostring(reason))
+                    return
+                end
+            end
+            self[key] = want_open
             _G[key] = self[key]
+            update_silo_count(self)
             local go_id = "/silo_" .. tostring(idx) .. "_lid"
             go.cancel_animations(go_id, "euler.z")
             local target_deg = self[key] and 105.0 or 0.0
             go.animate(go_id, "euler.z", go.PLAYBACK_ONCE_FORWARD, target_deg, go.EASING_INOUTQUAD, 1.2)
+            msg.post("/submarine", "emit_transient", { kind = "HATCH", duration = 2.2 })
             spawn_silo_rim_bubbles(idx)
         end
     elseif message_id == hash("toggle_big_tube_aft_lids") then
-        self.big_tube_aft_lids_open = not self.big_tube_aft_lids_open
+        local want_open = not self.big_tube_aft_lids_open
+        if want_open then
+            local ok, reason = check_silo_lid_limits()
+            if not ok then
+                notify_silo_warning("SILO LID BLOCKED: " .. tostring(reason))
+                return
+            end
+        end
+        self.big_tube_aft_lids_open = want_open
         _G.big_tube_aft_lids_open = self.big_tube_aft_lids_open
         local target_deg = self.big_tube_aft_lids_open and 105.0 or 0.0
         for idx = 3, 6 do
@@ -429,6 +597,8 @@ function on_message(self, message_id, message, sender)
             go.animate(go_id, "euler.z", go.PLAYBACK_ONCE_FORWARD, target_deg, go.EASING_INOUTQUAD, 1.2)
             spawn_silo_rim_bubbles(idx)
         end
+        update_silo_count(self)
+        msg.post("/submarine", "emit_transient", { kind = "HATCH", duration = 2.2 })
     elseif message_id == hash("toggle_towed_array") then
         if not (specs.towed_array and specs.towed_array.enabled) then return end
         if world_object.is_destroyed("submarine") then return end
@@ -535,8 +705,29 @@ function on_message(self, message_id, message, sender)
         self.sonar_auto_slew = true
         self.sonar_preview_enabled = false
         for _, shutter in ipairs(SHUTTERS) do
-            close_shutter(shutter)
+            close_shutter(shutter, 0.0, false)
         end
+        self.fwd_tube_lid_open = false
+        _G.fwd_tube_lid_open = false
+        go.cancel_animations("/fwd_big_tube_lid", "euler.z")
+        go.set("/fwd_big_tube_lid", "euler.z", 0.0)
+        self.big_tube_mid_lid_open = false
+        _G.big_tube_mid_lid_open = false
+        go.cancel_animations("/big_tube_fwd_mid_lid", "euler.z")
+        go.set("/big_tube_fwd_mid_lid", "euler.z", 0.0)
+        self.big_tube_aft_lids_open = false
+        _G.big_tube_aft_lids_open = false
+        for idx = 3, 6 do
+            local key = "silo_" .. tostring(idx) .. "_open"
+            self[key] = false
+            _G[key] = false
+            local go_id = "/silo_" .. tostring(idx) .. "_lid"
+            go.cancel_animations(go_id, "euler.z")
+            go.set(go_id, "euler.z", 0.0)
+        end
+        self.silo_exceed_timer = 0.0
+        update_silo_count(self)
+        update_shutter_count()
         publish_active_sonar(self)
     elseif message_id == hash("tube_wire_released") then
         local tube_idx = message and message.tube

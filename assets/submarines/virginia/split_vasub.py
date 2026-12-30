@@ -190,3 +190,104 @@ for entry in parts:
     fname, names, off = entry[0], entry[1], entry[2]
     flip = entry[3] if len(entry) > 3 else False
     write_glb(fname, names, off, flip_normals=flip)
+
+
+def write_split_silo_lids():
+    """Split combined aft silo lid mesh (big_tube_lids.002) into 4 individual silo lids (3-6)."""
+    node_name = "big_tube_lids.002"
+    if node_name not in by_name:
+        print(f"Skipping silo 3-6 lid split ({node_name} not found)")
+        return
+    ni = by_name[node_name]
+    n = g["nodes"][ni]
+    if n.get("mesh") is None:
+        return
+    pivot = (-2.4457173347473145, 4.61805029972345, -21.07796859741211)
+    wm = world_mat(ni)
+    prim = g["meshes"][n["mesh"]]["primitives"][0]
+    pos_all = [(p[0] - pivot[0], p[1] - pivot[1], p[2] - pivot[2])
+               for p in (apply_pt(wm, v) for v in read_accessor(prim["attributes"]["POSITION"]))]
+    nrm_all = [apply_vec(wm, v) for v in read_accessor(prim["attributes"]["NORMAL"])] if "NORMAL" in prim["attributes"] else None
+    uv_all = read_accessor(prim["attributes"]["TEXCOORD_0"]) if "TEXCOORD_0" in prim["attributes"] else None
+    ind_all = [v[0] for v in read_accessor(prim["indices"])]
+
+    # 4 aft silo lids sit at z_local centers ~0.0, 6.065, 12.131, 18.196 (each radius ~2.446)
+    z_bands = [
+        ("vasub_silo_3_lid.glb", "silo_3_lid", -3.0,  3.0),
+        ("vasub_silo_4_lid.glb", "silo_4_lid",  3.0,  9.1),
+        ("vasub_silo_5_lid.glb", "silo_5_lid",  9.1, 15.1),
+        ("vasub_silo_6_lid.glb", "silo_6_lid", 15.1, 22.0),
+    ]
+    for fname, mname, z_lo, z_hi in z_bands:
+        tris = []
+        for k in range(0, len(ind_all), 3):
+            i0, i1, i2 = ind_all[k], ind_all[k + 1], ind_all[k + 2]
+            zc = (pos_all[i0][2] + pos_all[i1][2] + pos_all[i2][2]) / 3.0
+            if z_lo <= zc < z_hi:
+                tris.append((i0, i1, i2))
+        remap, new_pos, new_nrm, new_uv, new_ind = {}, [], [], [], []
+        for i0, i1, i2 in tris:
+            for idx in (i0, i1, i2):
+                if idx not in remap:
+                    remap[idx] = len(new_pos)
+                    new_pos.append(pos_all[idx])
+                    if nrm_all is not None:
+                        new_nrm.append(nrm_all[idx])
+                    if uv_all is not None:
+                        new_uv.append(uv_all[idx])
+                new_ind.append(remap[idx])
+
+        buf, bvs, accs = bytearray(), [], []
+        def add_bv(data, target=None):
+            while len(buf) % 4 != 0:
+                buf.append(0)
+            off = len(buf)
+            buf.extend(data)
+            bv = {"buffer": 0, "byteOffset": off, "byteLength": len(data)}
+            if target:
+                bv["target"] = target
+            bvs.append(bv)
+            return len(bvs) - 1
+
+        attrs = {}
+        bv_p = add_bv(b"".join(struct.pack("<fff", *p) for p in new_pos), 34962)
+        accs.append({"bufferView": bv_p, "componentType": 5126, "count": len(new_pos), "type": "VEC3",
+                     "min": [min(p[c] for p in new_pos) for c in range(3)],
+                     "max": [max(p[c] for p in new_pos) for c in range(3)]})
+        attrs["POSITION"] = len(accs) - 1
+        if nrm_all is not None:
+            bv_n = add_bv(b"".join(struct.pack("<fff", *v) for v in new_nrm), 34962)
+            accs.append({"bufferView": bv_n, "componentType": 5126, "count": len(new_nrm), "type": "VEC3"})
+            attrs["NORMAL"] = len(accs) - 1
+        if uv_all is not None:
+            bv_u = add_bv(b"".join(struct.pack("<ff", v[0], v[1]) for v in new_uv), 34962)
+            accs.append({"bufferView": bv_u, "componentType": 5126, "count": len(new_uv), "type": "VEC2"})
+            attrs["TEXCOORD_0"] = len(accs) - 1
+        bv_i = add_bv(b"".join(struct.pack("<I", x) for x in new_ind), 34963)
+        accs.append({"bufferView": bv_i, "componentType": 5125, "count": len(new_ind), "type": "SCALAR"})
+        p_out = {"attributes": attrs, "indices": len(accs) - 1}
+        gltf = {
+            "asset": {"version": "2.0", "generator": "split_vasub.py"},
+            "scene": 0, "scenes": [{"nodes": [0]}],
+            "nodes": [{"name": mname, "mesh": 0}],
+            "meshes": [{"name": mname, "primitives": [p_out]}],
+            "accessors": accs, "bufferViews": bvs,
+            "buffers": [{"byteLength": len(buf)}],
+        }
+        jb = json.dumps(gltf, separators=(",", ":")).encode("utf-8")
+        while len(jb) % 4 != 0:
+            jb += b" "
+        while len(buf) % 4 != 0:
+            buf.append(0)
+        total = 12 + 8 + len(jb) + 8 + len(buf)
+        out_path = os.path.join(DIR, fname)
+        with open(out_path, "wb") as out:
+            out.write(struct.pack("<III", 0x46546C67, 2, total))
+            out.write(struct.pack("<II", len(jb), 0x4E4F534A))
+            out.write(jb)
+            out.write(struct.pack("<II", len(buf), 0x004E4942))
+            out.write(buf)
+        print(f"Wrote {fname} ({total} bytes, {len(new_pos)} verts)")
+
+
+write_split_silo_lids()

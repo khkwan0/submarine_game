@@ -1,6 +1,30 @@
--- Universal Target Motion Analysis (TMA), passive acoustics & 3-stage contact tracker
+-- Universal Target Motion Analysis (TMA), dB passive sonar equation & 3-stage contact tracker
 -- Used identically by player sensors (via game_controller) and AI submarines (symmetric rules).
+--
+-- All underwater acoustic levels use standard decibel units:
+--   SL  : Target Source Level (dB re 1 uPa @ 1 m) — power-summed 3-pillar radiated noise
+--   TL  : Transmission Loss (dB) — spherical-to-cylindrical spreading + frequency-dependent absorption + thermocline loss
+--   NL  : Noise Level (dB re 1 uPa) — power-sum of Sea-State Ambient Noise + Own-Ship Self-Noise
+--   DI  : Directivity Index (dB) — hull array gain + towed array gain + focus beam gain + rear baffle loss
+--   SNR : Signal-to-Noise Ratio (dB) = SL - TL - NL + DI
 local M = {}
+
+local LN10 = math.log(10.0)
+local FT_TO_M = 0.3048
+
+local function log10(x)
+    return math.log(math.max(1e-12, x)) / LN10
+end
+
+-- Incoherent acoustic power summation of two decibel levels: 10*log10(10^(a/10) + 10^(b/10))
+function M.sum_db(a, b)
+    if not a then return b or -999.0 end
+    if not b then return a end
+    local hi = math.max(a, b)
+    local lo = math.min(a, b)
+    if hi - lo > 60.0 then return hi end
+    return hi + 10.0 * log10(1.0 + 10.0 ^ ((lo - hi) / 10.0))
+end
 
 local SENSOR_BASE_UNCERTAINTY_FT = {
     active    = 200.0,   -- two-way active echo: crisp range + bearing + depth, exposes pinger
@@ -11,31 +35,44 @@ local SENSOR_BASE_UNCERTAINTY_FT = {
     visual    = 150.0,
 }
 
-local TRANSIENT_NOISE_SPIKE = {
-    WINCH   = 0.06,
-    TRIM    = 0.28,
-    FLOW    = 0.35,
-    CLANK   = 0.45,
-    VENT    = 0.48,
-    HATCH   = 0.50,
-    BALLAST = 0.55,
-    KNUCKLE = 0.65,
-    LAUNCH  = 1.25,
-    SNORKEL = 1.15,
-    PING    = 1.20,
+-- Discrete acoustic transient Source Levels (dB re 1 uPa @ 1 m)
+local TRANSIENT_SOURCE_DB = {
+    WINCH   = 104.0,     -- towed array reel motor
+    TRIM    = 114.0,     -- trim pump impulse
+    FLOW    = 116.0,     -- burst flow noise
+    CLANK   = 120.0,     -- machinery / hull clank
+    VENT    = 121.0,     -- air vent
+    HATCH   = 122.0,     -- hatch slam
+    BALLAST = 124.0,     -- ballast flood / blow
+    KNUCKLE = 127.0,     -- hard rudder wake cavitation knuckle
+    CAV     = 132.0,     -- crashback / emergency screw cavitation
+    SNORKEL = 138.0,     -- diesel-electric snorkel
+    LAUNCH  = 144.0,     -- torpedo tube water-ram launch
+    MISSILE = 148.0,     -- VLS Tomahawk missile launch
+    PING    = 165.0,     -- active sonar transmit pulse (in-band broadband equivalent)
 }
 
--- Default per-vessel 3-pillar acoustic profile (overridden by specs.acoustics)
+function M.transient_source_db(kind)
+    return (kind and TRANSIENT_SOURCE_DB[kind]) or 0.0
+end
+
+-- Default per-vessel 3-pillar acoustic profile in dB re 1 uPa @ 1 m (overridden by specs.acoustics)
 local DEFAULT_ACOUSTICS = {
     propulsion = "nuclear",          -- "nuclear" | "diesel_electric"
-    flow_onset_kts = 9.5,            -- hull flow noise rises above 8-12 kts
-    flow_noise_gain = 0.055,         -- broadband flow noise per kt above onset
-    reactor_pump_onset_kts = 7.5,    -- natural circulation below; main coolant pumps spin up above
-    reactor_pump_level = 0.24,       -- distinct low-frequency hum when coolant pumps run
-    snorkel_noise_level = 1.20,      -- diesel-electric snorkeling near surface
+    base_broadband_db = 95.0,        -- quiet natural-circulation hull baseline (dB)
+    flow_onset_kts = 10.0,           -- hull flow noise begins rising above this speed
+    flow_base_db = 100.0,            -- flow noise reference level just above onset (dB)
+    flow_rate = 0.70,                -- excess-speed flow scaling coefficient
+    reactor_pump_onset_kts = 8.0,    -- natural circulation below; main coolant pumps spin up above
+    reactor_pump_db = 105.0,         -- coolant pump broadband hum (dB)
+    reactor_pump_nb_db = 103.0,      -- coolant pump narrowband tonal line (dB)
+    cav_base_db = 118.0,             -- cavitation onset floor (dB)
+    cav_span_db = 30.0,              -- additional cavitation dB at cav == 1.0 (up to 148 dB)
+    snorkel_db = 138.0,              -- diesel-electric snorkeling broadband (dB)
+    snorkel_nb_db = 130.0,           -- diesel-electric snorkeling narrowband tonal (dB)
     degradation_level = 0.0,         -- 0..1 worn bearing / loose tile / shaft rattle
-    narrowband_level = 0.15,         -- steady machinery tonals (generators, AC, aux)
-    narrowband_freq_hz = 60.0,       -- characteristic tonal line frequency
+    base_narrowband_db = 94.0,       -- steady machinery tonals (generators, AC, aux) (dB)
+    narrowband_freq_hz = 60.0,       -- characteristic tonal line frequency (Hz)
 }
 
 -- Constant decibel cost of discrete acoustic cues (scaled by each vessel's sonar_array_mult)
@@ -57,13 +94,16 @@ local DEFAULT_SONAR = {
     proximity_start_bonus = 0.15,          -- +15% initial bonus at threshold
     proximity_bonus_per_ft = 0.01 / 30.0,  -- +1% per 30 ft (10 yd) closer
     proximity_min_floor = 0.55,
-    waterfall_min_snr = 0.18,
-    narrowband_min_snr = 0.28,
-    focus_min_snr = 0.28,
-    focus_beam_gain = 1.55,
+    -- Passive sonar equation Directivity Index & Detection Thresholds (all in dB)
+    array_gain_db = 15.0,                  -- hull sonar array Directivity Index (DI, dB)
+    baffle_loss_db = -18.0,                -- hull rear baffle attenuation (dB)
+    waterfall_min_snr_db = 0.0,            -- broadband SNR (dB) to paint trace on waterfall
+    narrowband_min_snr_db = 2.0,           -- narrowband SNR (dB) to integrate LOFAR tonal line
+    focus_min_snr_db = 2.5,                -- SNR (dB, with focus beam DI) to build TMA legs
+    focus_beam_gain_db = 4.0,              -- narrowband beamformer focus gain (dB)
     focus_passive_cap = 0.24,
     focus_rate_per_sec = 0.012,
-    bubble_threshold = 0.20,
+    bubble_threshold = 0.35,
     solution_threshold = 0.65,
     class_reveal_threshold = 0.65,
     leg_turn_deg = 25.0,
@@ -73,7 +113,7 @@ local DEFAULT_SONAR = {
     doppler_hdg_deg = 20.0,
     doppler_spd_kts = 4.0,
     doppler_notice_sec = 3.5,
-    blade_rate_min_snr = 0.75,
+    blade_rate_min_snr_db = 10.0,          -- strong broadband SNR (dB) after Leg 1 for turns-for-knots
     blade_rate_min_kts = 5.0,
     blade_rate_hold_mult = 0.65,
     baffle_half_angle_deg = 25.0,
@@ -87,18 +127,132 @@ function M.angle_diff_deg(a, b)
     return angle_diff_deg(a, b)
 end
 
--- Ownship self-noise: quiet in natural circulation (<= 14 kts / Ahead 2/3), mild rise 14-17 kts, degrades steeply > 17 kts
-function M.self_noise(speed_kts, cavitation, own_transient)
-    local spd = math.abs(speed_kts or 0.0)
-    local cav = math.max(0.0, cavitation or 0.0)
-    local trans_pen = (own_transient ~= nil) and 0.22 or 0.0
-    local flow_mild = math.max(0.0, spd - 14.0) * 0.015
-    local flow_heavy = math.max(0.0, spd - 17.0) * 0.045
-    return 0.09 + flow_mild + flow_heavy + cav * 0.65 + trans_pen
+-- Ambient Ocean Noise Level (NL_amb, dB re 1 uPa) from sea state (Wenz curve approximation) and depth.
+-- Returns broadband ambient (dB) and narrowband FFT-bin ambient (dB).
+--   sea_state 0..6 -> 46..76 dB broadband baseline (SS2 default = 56 dB)
+--   Above thermocline: surface wave noise adds up to +2.5 dB near surface
+--   Below thermocline: deep water attenuates surface wave noise by up to -2.0 dB
+function M.ambient_noise_db(sea_state, observer_depth_ft, layer_depth_ft, base_ambient_db)
+    local ss = math.max(0.0, math.min(6.0, sea_state or _G.sea_state or 2.0))
+    local base = base_ambient_db or _G.ambient_noise_db or (46.0 + ss * 5.0)
+    local od = math.abs(observer_depth_ft or 400.0)
+    local layer = math.max(50.0, layer_depth_ft or _G.layer_depth_ft or 300.0)
+    local depth_adj
+    if od < layer then
+        depth_adj = 2.5 * (1.0 - od / layer)
+    else
+        depth_adj = -2.0 * math.min(1.0, (od - layer) / 300.0)
+    end
+    local amb_bb = base + depth_adj
+    local amb_nb = amb_bb - 6.0 -- narrowband FFT bin rejects broadband ocean static
+    return amb_bb, amb_nb
 end
 
--- Compute 3-pillar acoustic breakdown for a target:
---   Pillar 1: Operational Necessity (transit flow noise, cavitation, reactor coolant pumps, snorkeling, maneuvers)
+-- Compute combined acoustic/hydrodynamic opening load for a vessel (VLS silos, torpedo shutters, sail mast lids)
+function M.open_hatch_load(obj)
+    if type(obj) == "number" then
+        return math.max(0.0, obj), 0, 0, 0
+    end
+    local open_silos = (obj and obj.open_silos) or 0
+    local open_shutters = (obj and obj.open_shutters) or 0
+    local open_mast_lids = (obj and obj.open_mast_lids) or 0
+    local raised_masts = (obj and obj.raised_masts) or 0
+    local is_player = obj and (obj.id == "submarine" or obj.role == "player" or obj.id == "player" or obj.is_player)
+    if is_player then
+        if open_silos == 0 then
+            if (_G.open_silo_count or 0) > 0 then
+                open_silos = _G.open_silo_count
+            else
+                if _G.fwd_tube_lid_open then open_silos = open_silos + 1 end
+                if _G.big_tube_mid_lid_open then open_silos = open_silos + 1 end
+                for i = 3, 6 do
+                    if _G["silo_" .. tostring(i) .. "_open"] then open_silos = open_silos + 1 end
+                end
+            end
+        end
+        if open_shutters == 0 and (_G.open_shutter_count or 0) > 0 then
+            open_shutters = _G.open_shutter_count
+        end
+        if open_mast_lids == 0 and (_G.open_mast_lid_count or 0) > 0 then
+            open_mast_lids = _G.open_mast_lid_count
+        end
+        if raised_masts == 0 and (_G.raised_mast_count or 0) > 0 then
+            raised_masts = _G.raised_mast_count
+        end
+    end
+    local load = open_silos * 1.0 + open_shutters * 0.35 + open_mast_lids * 0.05 + raised_masts * 0.25
+    return load, open_silos, open_shutters, open_mast_lids, raised_masts
+end
+
+-- Own-ship sonar dome self-noise (NL_self, dB re 1 uPa).
+-- Below 14 kts (Ahead 2/3), self-noise stays below SS2 ambient (ambient-limited listening).
+-- Above 14 kts, hydrodynamic flow across the dome, open hull hatches, cavitation, and transients deafen own sonar.
+-- Returns broadband self-noise (dB) and narrowband self-noise (dB).
+function M.self_noise_db(speed_kts, cavitation, own_transient, hatch_load_or_obs)
+    local spd = math.abs(speed_kts or 0.0)
+    local cav = math.max(0.0, cavitation or 0.0)
+    local bb
+    if spd <= 10.0 then
+        bb = 48.0
+    elseif spd <= 14.0 then
+        bb = 48.0 + (spd - 10.0) * 1.5 -- 48..54 dB (stays ambient-limited at SS2)
+    else
+        bb = 54.0 + 30.0 * log10(1.0 + (spd - 14.0) * 0.35) -- Std 17kt: 63.4, Full 20kt: 68.7, Flank 27kt: 76.3 dB
+    end
+    local hatch_load = M.open_hatch_load(hatch_load_or_obs)
+    if hatch_load > 0.0 and spd > 2.0 then
+        -- Turbulent wake from open VLS doors / shutters washes aft over hull & flank arrays
+        local hatch_self = 54.0 + 20.0 * log10(1.0 + hatch_load * (spd - 2.0) * 0.65)
+        bb = M.sum_db(bb, hatch_self)
+    end
+    if cav > 0.001 then
+        local cav_mask = 66.0 + 22.0 * (cav ^ 0.55) -- up to 88 dB under heavy cavitation
+        bb = M.sum_db(bb, cav_mask)
+    end
+    if own_transient ~= nil then
+        local trans_mask = (own_transient == "PING" or own_transient == "LAUNCH" or own_transient == "MISSILE") and 76.0 or 66.0
+        bb = M.sum_db(bb, trans_mask)
+    end
+    local nb = bb - 4.0
+    return bb, nb
+end
+
+-- Underwater Transmission Loss (TL, dB):
+--   1. Spherical spreading (20*log10(r_m)) out to duct transition range r_t, then cylindrical (10*log10(r_m/r_t))
+--   2. Frequency-dependent absorption (alpha * r_km): low-frequency narrowband tonals attenuate far less than broadband
+--   3. Thermocline layer loss (+9.0 dB broadband / +6.5 dB narrowband when crossing layer_depth_ft)
+function M.transmission_loss_db(range_ft, target_depth_ft, observer_depth_ft, layer_depth_ft, sea_floor_ft, is_narrowband, layer_loss_db)
+    local r_m = math.max(1.0, (range_ft or 10000.0) * FT_TO_M)
+    local floor_m = math.max(100.0, (sea_floor_ft or _G.sea_floor_ft or 2400.0) * FT_TO_M)
+    local r_trans = math.max(150.0, math.min(600.0, floor_m * 0.42))
+    local tl_spread
+    if r_m <= r_trans then
+        tl_spread = 20.0 * log10(r_m)
+    else
+        tl_spread = 20.0 * log10(r_trans) + 10.0 * log10(r_m / r_trans)
+    end
+    local alpha_db_per_km = is_narrowband and 0.12 or 0.85
+    local tl_abs = alpha_db_per_km * (r_m * 0.001)
+
+    local layer = layer_depth_ft or _G.layer_depth_ft or 300.0
+    local td = math.abs(target_depth_ft or 400.0)
+    local od = math.abs(observer_depth_ft or 400.0)
+    local crosses_layer = (td < layer and od > layer) or (td > layer and od < layer)
+    local tl_layer = 0.0
+    if crosses_layer then
+        local default_loss = is_narrowband and 6.5 or 9.0
+        local custom_loss = layer_loss_db or _G.layer_loss_db
+        if custom_loss then
+            tl_layer = is_narrowband and (custom_loss * 0.72) or custom_loss
+        else
+            tl_layer = default_loss
+        end
+    end
+    return tl_spread + tl_abs + tl_layer, crosses_layer
+end
+
+-- Compute 3-pillar acoustic Source Level breakdown (dB re 1 uPa @ 1 m) for any world object:
+--   Pillar 1: Operational Necessity (hull flow noise, cavitation, reactor coolant pumps, snorkeling, open silos, maneuvers)
 --   Pillar 2: Mechanical Degradation (worn bearing / hull damage) & Human/Machinery Transients
 --   Pillar 3: Narrowband Tonals (steady pure frequencies from generators, AC, coolant pumps)
 function M.target_acoustic_breakdown(target, target_acoustics)
@@ -106,99 +260,174 @@ function M.target_acoustic_breakdown(target, target_acoustics)
     local kind = target and target.kind or "SUB"
     if kind == "TORP" then
         return {
-            broadband = 1.65, narrowband = 0.90,
-            flow_noise = 0.0, flow_active = false,
+            broadband_db = 148.0, narrowband_db = 136.0,
+            flow_db = 0.0, flow_active = false,
             pumps_on = false, snorkeling = false,
             degradation = 0.0, freq_hz = 120.0,
         }
     elseif kind == "DECOY" then
         return {
-            broadband = 1.35, narrowband = 0.75,
-            flow_noise = 0.0, flow_active = false,
+            broadband_db = 142.0, narrowband_db = 132.0,
+            flow_db = 0.0, flow_active = false,
             pumps_on = false, snorkeling = false,
             degradation = 0.0, freq_hz = 60.0,
         }
     end
+
     local spd = math.abs((target and target.speed_kts) or 0.0)
     local cav = math.max(0.0, (target and target.cavitation) or 0.0)
     local trans = target and target.transient or nil
-    local spike = (trans and TRANSIENT_NOISE_SPIKE[trans]) or 0.0
 
-    -- Pillar 1: Operational Necessity
-    local flow_onset = a.flow_onset_kts or DEFAULT_ACOUSTICS.flow_onset_kts
-    local flow_gain = a.flow_noise_gain or DEFAULT_ACOUSTICS.flow_noise_gain
-    local flow_noise = math.max(0.0, spd - flow_onset) * flow_gain
-    -- Open VLS/VPM silo lids break streamlining and create speed-scaled cavity flow noise
-    local open_silos = (target and target.open_silos) or 0
-    if open_silos == 0 and target and (target.id == "player" or target.is_player) then
-        if _G.fwd_tube_lid_open then open_silos = open_silos + 1 end
-        if _G.big_tube_mid_lid_open then open_silos = open_silos + 1 end
-        for i = 3, 6 do
-            if _G["silo_" .. tostring(i) .. "_open"] then open_silos = open_silos + 1 end
+    local bb_db = a.base_broadband_db or DEFAULT_ACOUSTICS.base_broadband_db
+    local nb_db = a.base_narrowband_db or DEFAULT_ACOUSTICS.base_narrowband_db
+
+    -- Track the single loudest acoustic contributor (in dB) for HUD diagnosis & telemetry
+    local dominant_source = "QUIET"
+    local dominant_db = bb_db
+    local function consider(src_kind, src_db)
+        if src_db and src_db > dominant_db then
+            dominant_source = src_kind
+            dominant_db = src_db
         end
     end
-    if open_silos > 0 and spd > 2.0 then
-        flow_noise = flow_noise + open_silos * (spd - 2.0) * 0.045
-    end
-    local flow_active = (spd >= flow_onset + 1.5) or (open_silos > 0 and spd > 4.0)
 
+    -- Pillar 1: Operational Necessity — hydrodynamic hull flow noise
+    local flow_onset = a.flow_onset_kts or DEFAULT_ACOUSTICS.flow_onset_kts
+    local flow_base = a.flow_base_db or DEFAULT_ACOUSTICS.flow_base_db
+    local flow_rate = a.flow_rate or DEFAULT_ACOUSTICS.flow_rate
+    local flow_db = 0.0
+    if spd > flow_onset then
+        local excess = spd - flow_onset
+        flow_db = flow_base + 28.0 * log10(1.0 + excess * flow_rate)
+        bb_db = M.sum_db(bb_db, flow_db)
+        consider("FLOW", flow_db)
+    end
+
+    -- Open VLS/VPM silo lids, torpedo shutters, and mast lids break hull streamlining,
+    -- radiating speed-scaled broadband cavity flow noise and low-frequency cavity drumming (Rossiter resonance)
+    local hatch_load, open_silos, open_shutters, open_mast_lids, raised_masts = M.open_hatch_load(target)
+    if hatch_load > 0.0 and spd > 2.0 then
+        local cavity_db = 100.0 + 20.0 * log10(hatch_load * (spd - 2.0))
+        flow_db = (flow_db > 0.0) and M.sum_db(flow_db, cavity_db) or cavity_db
+        bb_db = M.sum_db(bb_db, cavity_db)
+        local hatch_src = (open_silos > 0) and "OPEN_SILO"
+            or ((open_shutters > 0) and "OPEN_TUBE"
+            or ((raised_masts > 0) and "MAST" or "OPEN_HATCH"))
+        consider(hatch_src, cavity_db)
+    end
+    local cav_nb_load = 0.0
+    if open_silos > 0 and spd > 2.5 then
+        cav_nb_load = cav_nb_load + open_silos * (spd - 2.5)
+    end
+    if open_shutters > 0 and spd > 4.0 then
+        cav_nb_load = cav_nb_load + open_shutters * 0.35 * (spd - 4.0)
+    end
+    if raised_masts > 0 and spd > 3.5 then
+        -- Vortex shedding / singing off raised sail masts
+        cav_nb_load = cav_nb_load + raised_masts * 0.25 * (spd - 3.5)
+    end
+    if cav_nb_load > 0.0 then
+        local cavity_nb_db = 96.0 + 16.0 * log10(cav_nb_load)
+        nb_db = M.sum_db(nb_db, cavity_nb_db)
+    end
+    local hatch_flow_active = (open_silos > 0 and spd > 3.0)
+        or (open_shutters > 0 and spd > 5.0)
+        or (raised_masts > 0 and spd > 4.0)
+        or (open_mast_lids > 0 and spd > 8.0)
+    local flow_active = (spd >= flow_onset + 1.5) or hatch_flow_active
+
+    -- Pillar 1: Reactor coolant pumps (nuclear)
     local prop = a.propulsion or DEFAULT_ACOUSTICS.propulsion
     local pump_onset = a.reactor_pump_onset_kts or DEFAULT_ACOUSTICS.reactor_pump_onset_kts
     local pumps_on = (prop == "nuclear") and (spd > pump_onset)
-    local pump_lvl = pumps_on and (a.reactor_pump_level or DEFAULT_ACOUSTICS.reactor_pump_level) or 0.0
+    if pumps_on then
+        local pump_bb = a.reactor_pump_db or DEFAULT_ACOUSTICS.reactor_pump_db
+        bb_db = M.sum_db(bb_db, pump_bb)
+        nb_db = M.sum_db(nb_db, a.reactor_pump_nb_db or DEFAULT_ACOUSTICS.reactor_pump_nb_db)
+        consider("PUMP", pump_bb)
+    end
 
+    -- Pillar 1: Propeller / pump-jet cavitation
+    if cav > 0.001 then
+        local cav_base = a.cav_base_db or DEFAULT_ACOUSTICS.cav_base_db
+        local cav_span = a.cav_span_db or DEFAULT_ACOUSTICS.cav_span_db
+        local cav_db = cav_base + cav_span * (cav ^ 0.55)
+        bb_db = M.sum_db(bb_db, cav_db)
+        consider((cav > 0.55) and "CAV_HEAVY" or "CAV_LIGHT", cav_db)
+    end
+
+    -- Pillar 1: Diesel-electric snorkeling
     local snorkeling = (target and target.snorkeling == true)
-    local snorkel_lvl = snorkeling and (a.snorkel_noise_level or DEFAULT_ACOUSTICS.snorkel_noise_level) or 0.0
+    if snorkeling then
+        local snk_bb = a.snorkel_db or DEFAULT_ACOUSTICS.snorkel_db
+        bb_db = M.sum_db(bb_db, snk_bb)
+        nb_db = M.sum_db(nb_db, a.snorkel_nb_db or DEFAULT_ACOUSTICS.snorkel_nb_db)
+        consider("SNORKEL", snk_bb)
+    end
 
     -- Pillar 2: Mechanical Degradation (base wear + hull damage vibration)
     local base_deg = math.max(0.0, a.degradation_level or 0.0) + math.max(0.0, (target and target.degradation_level) or 0.0)
     local hull = (target and target.hull) or 100.0
     local hull_deg = (hull < 100.0) and math.min(1.0, (100.0 - math.max(0.0, hull)) / 100.0) or 0.0
     local degradation = math.min(1.0, base_deg + hull_deg)
+    if degradation > 0.01 then
+        local deg_bb = 96.0 + 26.0 * degradation
+        bb_db = M.sum_db(bb_db, deg_bb)
+        nb_db = M.sum_db(nb_db, 98.0 + 22.0 * degradation)
+        if degradation >= 0.15 then
+            consider("DEGRADATION", deg_bb)
+        end
+    end
 
-    -- Pillar 3: Narrowband Tonals (steady machinery fingerprint)
-    local base_nb = a.narrowband_level or DEFAULT_ACOUSTICS.narrowband_level
-    local nb_total = base_nb + pump_lvl * 1.15 + degradation * 0.55 + (snorkeling and 0.65 or 0.0)
-
-    -- Broadband total
-    local bb_total = 0.10 + flow_noise + cav * 1.15 + pump_lvl * 0.50 + snorkel_lvl + degradation * 0.35 + spike
+    -- Pillar 2: Discrete transients
+    if trans and TRANSIENT_SOURCE_DB[trans] then
+        local trans_db = TRANSIENT_SOURCE_DB[trans]
+        bb_db = M.sum_db(bb_db, trans_db)
+        consider(trans, trans_db)
+    end
 
     return {
-        broadband = bb_total,
-        narrowband = nb_total,
-        flow_noise = flow_noise,
+        broadband_db = bb_db,
+        narrowband_db = nb_db,
+        flow_db = flow_db,
         flow_active = flow_active,
+        hatch_flow_active = hatch_flow_active,
+        open_silos = open_silos,
+        open_shutters = open_shutters,
+        open_mast_lids = open_mast_lids,
         pumps_on = pumps_on,
         snorkeling = snorkeling,
         degradation = degradation,
+        dominant_source = dominant_source,
+        dominant_db = dominant_db,
         freq_hz = a.narrowband_freq_hz or DEFAULT_ACOUSTICS.narrowband_freq_hz,
     }
 end
 
--- Target radiated acoustic level (broadband compatibility wrapper)
-function M.target_noise(speed_kts, cavitation, transient, kind, target_acoustics)
+-- Target radiated acoustic broadband Source Level (dB re 1 uPa @ 1 m)
+function M.target_noise_db(speed_kts, cavitation, transient, kind, target_acoustics)
     local bd = M.target_acoustic_breakdown({
         speed_kts = speed_kts,
         cavitation = cavitation,
         transient = transient,
         kind = kind,
     }, target_acoustics)
-    return bd.broadband
+    return bd.broadband_db
 end
 
--- Rear baffle blind cone attenuation (astern +/- baffle_half_deg -> floor_mult sensitivity)
-function M.baffle_factor(observer_hdg_deg, true_bearing_deg, baffle_half_deg, floor_mult)
+-- Rear baffle blind cone attenuation in dB (astern +/- baffle_half_deg -> max_loss_db, e.g. -18 dB hull / -7 dB towed)
+function M.baffle_loss_db(observer_hdg_deg, true_bearing_deg, baffle_half_deg, max_loss_db)
     local half = baffle_half_deg or DEFAULT_SONAR.baffle_half_angle_deg
-    local floor = floor_mult or 0.15
+    local loss = max_loss_db or DEFAULT_SONAR.baffle_loss_db
     local rel = angle_diff_deg(true_bearing_deg or 0.0, observer_hdg_deg or 0.0)
     local aft_angle = 180.0 - math.abs(rel)
     if aft_angle <= half then
-        return floor, true, rel
+        return loss, true, rel
     elseif aft_angle < half + 10.0 then
         local k = (aft_angle - half) / 10.0
-        return floor + (1.0 - floor) * k, false, rel
+        return loss * (1.0 - k), false, rel
     end
-    return 1.0, false, rel
+    return 0.0, false, rel
 end
 
 -- Live towed sonar array effectiveness [0..1] based on deployment state, turn rate, and flow noise
@@ -230,36 +459,13 @@ function M.effective_baffle_half_angle(observer, sonar_specs, towed_specs)
     return hull_baf, 0.0
 end
 
--- Compute passive SNR factoring range, thermocline layer, rear baffles, self-noise, and narrowband focus beam
-function M.passive_snr(range_ft, target_noise, self_noise, target_depth_ft, observer_depth_ft, layer_depth_ft, baffle_mult, focus_mult)
-    local r = math.max(100.0, range_ft or 10000.0)
-    local layer = layer_depth_ft or 300.0
-    local td = math.abs(target_depth_ft or 400.0)
-    local od = math.abs(observer_depth_ft or 400.0)
-    local crosses_layer = (td < layer and od > layer) or (td > layer and od < layer)
-    local layer_mult = crosses_layer and 0.42 or 1.0
-    local range_atten = 6000.0 / (r + 1200.0)
-    local b_mult = baffle_mult or 1.0
-    local f_mult = focus_mult or 1.0
-    local denom = math.max(0.10, (self_noise or 0.10) * 1.8 + 0.12)
-    local snr = ((target_noise or 0.30) * layer_mult * b_mult * f_mult * range_atten) / denom
-    return math.max(0.0, snr), crosses_layer
-end
-
--- Compute narrowband LOFARgram SNR (low-frequency steady tonals cut through broadband ocean static)
-function M.narrowband_snr(range_ft, nb_noise, self_noise, target_depth_ft, observer_depth_ft, layer_depth_ft, baffle_mult, focus_mult)
-    local r = math.max(100.0, range_ft or 10000.0)
-    local layer = layer_depth_ft or 300.0
-    local td = math.abs(target_depth_ft or 400.0)
-    local od = math.abs(observer_depth_ft or 400.0)
-    local crosses_layer = (td < layer and od > layer) or (td > layer and od < layer)
-    local layer_mult = crosses_layer and 0.48 or 1.0
-    local range_atten = 5400.0 / (r + 1400.0)
-    local b_mult = baffle_mult or 1.0
-    local f_mult = focus_mult or 1.0
-    local denom = math.max(0.11, (self_noise or 0.10) * 1.75 + 0.11)
-    local snr = ((nb_noise or 0.15) * layer_mult * b_mult * f_mult * range_atten) / denom
-    return math.max(0.0, snr), crosses_layer
+-- Passive Sonar Equation: SNR (dB) = SL - TL - NL + DI
+function M.passive_snr_db(range_ft, source_level_db, total_noise_db, directivity_db, target_depth_ft, observer_depth_ft, layer_depth_ft, is_narrowband, sea_floor_ft, layer_loss_db)
+    local tl_db, crosses_layer = M.transmission_loss_db(
+        range_ft, target_depth_ft, observer_depth_ft, layer_depth_ft, sea_floor_ft, is_narrowband, layer_loss_db
+    )
+    local snr_db = (source_level_db or 95.0) - tl_db - (total_noise_db or 56.0) + (directivity_db or 15.0)
+    return snr_db, crosses_layer, tl_db
 end
 
 function M.new_contact(id, label)
@@ -267,7 +473,7 @@ function M.new_contact(id, label)
         id = id,
         label = label or id,
         active = false,
-        stage = "waterfall",      -- "waterfall" (<20%) | "bubble" (20-64%) | "solution" (65%+)
+        stage = "waterfall",      -- "waterfall" (<35%) | "bubble" (35-64%) | "solution" (65%+)
         datum_x = 0.0,
         datum_y = 0.0,
         datum_z = 0.0,
@@ -283,7 +489,7 @@ function M.new_contact(id, label)
         growth_fps = 210.0,       -- bubble expansion / decay rate while coasting (~3.5%/sec)
         max_uncertainty_ft = 6000.0,
         min_confidence = 0.01,
-        -- Live acoustic / waterfall telemetry (bearing-only on initial passive contact)
+        -- Live acoustic / waterfall telemetry (bearing-only on initial passive contact; SNR in dB)
         bearing_deg = 0.0,
         prev_bearing_deg = nil,
         bearing_rate_dps = 0.0,
@@ -302,8 +508,9 @@ function M.new_contact(id, label)
         active_speed_known = false,
         active_depth_known = false,
         blade_rate_kts = nil,
-        snr = 0.0,
-        nb_snr = 0.0,
+        snr = -99.0,              -- effective passive SNR (dB)
+        bb_snr = -99.0,           -- broadband passive SNR (dB)
+        nb_snr = -99.0,           -- narrowband LOFAR SNR (dB)
         tonal_integration = 0.0,  -- [0..1] LOFARgram narrowband integration progress
         tonal_freq_hz = nil,
         detection_pillar = nil,   -- "operational" | "transient" | "degradation" | "narrowband" | "active"
@@ -388,8 +595,8 @@ function M.refresh_known_fields(c, sonar_specs)
 end
 
 -- Compute linear proximity probability bonus when within sonar proximity threshold:
--- At range_ft == proximity_range_ft: returns proximity_start_bonus (default 25% at 1,000 yd / 3,000 ft).
--- For every 40 yd (120 ft) closer: adds +1% (proximity_bonus_per_ft = 0.01 / 120.0).
+-- At range_ft == proximity_range_ft: returns proximity_start_bonus (default 15% at 1,000 yd / 3,000 ft).
+-- For every 10 yd (30 ft) closer: adds +1% (proximity_bonus_per_ft = 0.01 / 30.0).
 -- Beyond proximity_range_ft: returns 0.0.
 function M.proximity_bonus(range_ft, sonar_specs)
     if _G.level_rules and _G.level_rules.enable_proximity_bonus == false then
@@ -487,8 +694,10 @@ function M.update_fix(c, x, y, z, heading_rad, speed_fps, sensor_kind, quality, 
     end
 end
 
--- Evaluate passive acoustic telemetry (broadband SNR, narrowband SNR, thermocline, baffles, bearings, range)
-function M.passive_acoustic_state(observer, target, sonar_specs, layer_depth_ft, focus_mult, towed_specs, target_acoustics)
+-- Evaluate passive acoustic telemetry via the full dB Passive Sonar Equation:
+--   SNR_bb (dB) = SL_bb - TL_bb - NL_bb + DI
+--   SNR_nb (dB) = SL_nb - TL_nb - NL_nb + DI
+function M.passive_acoustic_state(observer, target, sonar_specs, layer_depth_ft, focus_gain_db, towed_specs, target_acoustics, env)
     local s = sonar_specs or DEFAULT_SONAR
     local dx = (target.x or 0.0) - (observer.x or 0.0)
     local dy = (target.y or -400.0) - (observer.y or -400.0)
@@ -497,36 +706,55 @@ function M.passive_acoustic_state(observer, target, sonar_specs, layer_depth_ft,
     local true_brg = (-math.deg(math.atan2(dx, dz))) % 360.0
 
     local eff_baf, towed_eff = M.effective_baffle_half_angle(observer, s, towed_specs)
-    local baf_floor = 0.15
-    local towed_gain = 1.0
+    local hull_baf_loss = s.baffle_loss_db or DEFAULT_SONAR.baffle_loss_db
+    local baf_loss_max = hull_baf_loss
+    local towed_gain_db = 0.0
     if towed_eff > 0.0 and towed_specs then
-        baf_floor = 0.15 + ((towed_specs.baffle_attenuation or 0.45) - 0.15) * towed_eff
-        towed_gain = 1.0 + ((towed_specs.passive_snr_gain or 1.20) - 1.0) * towed_eff
+        local towed_baf_loss = towed_specs.baffle_loss_db or -7.0
+        baf_loss_max = hull_baf_loss + (towed_baf_loss - hull_baf_loss) * towed_eff
+        towed_gain_db = (towed_specs.passive_gain_db or 4.0) * towed_eff
     end
 
-    local baffle_mult, in_baffles, rel_brg = M.baffle_factor(observer.heading_deg or 0.0, true_brg, eff_baf, baf_floor)
-    local own_n = M.self_noise(observer.speed_kts, observer.cavitation, observer.transient)
-    local bd = M.target_acoustic_breakdown(target, target_acoustics)
+    local baf_db, in_baffles, rel_brg = M.baffle_loss_db(observer.heading_deg or 0.0, true_brg, eff_baf, baf_loss_max)
     local obs_depth = math.abs(observer.y or -400.0)
     local tgt_depth = math.abs(target.y or -400.0)
-    local gain = (focus_mult or 1.0) * towed_gain
-    local snr, across_layer = M.passive_snr(dist_ft, bd.broadband, own_n, tgt_depth, obs_depth, layer_depth_ft, baffle_mult, gain)
-    local nb_snr = M.narrowband_snr(dist_ft, bd.narrowband, own_n, tgt_depth, obs_depth, layer_depth_ft, baffle_mult, gain)
-    return snr, across_layer, in_baffles, true_brg, rel_brg, dist_ft, nb_snr, bd
+    local sea_state = env and env.sea_state or _G.sea_state
+    local base_amb = env and env.ambient_noise_db or _G.ambient_noise_db
+    local sea_floor = env and env.sea_floor_ft or _G.sea_floor_ft
+    local layer_loss = env and env.layer_loss_db or _G.layer_loss_db
+
+    local amb_bb_db, amb_nb_db = M.ambient_noise_db(sea_state, obs_depth, layer_depth_ft, base_amb)
+    local self_bb_db, self_nb_db = M.self_noise_db(observer.speed_kts, observer.cavitation, observer.transient, observer)
+    local nl_bb_db = M.sum_db(amb_bb_db, self_bb_db)
+    local nl_nb_db = M.sum_db(amb_nb_db, self_nb_db)
+
+    local array_di = s.array_gain_db or DEFAULT_SONAR.array_gain_db
+    local di_db = array_di + towed_gain_db + (focus_gain_db or 0.0) + baf_db
+
+    local bd = M.target_acoustic_breakdown(target, target_acoustics)
+    local snr_bb_db, across_layer, tl_bb_db = M.passive_snr_db(
+        dist_ft, bd.broadband_db, nl_bb_db, di_db, tgt_depth, obs_depth, layer_depth_ft, false, sea_floor, layer_loss
+    )
+    local snr_nb_db = M.passive_snr_db(
+        dist_ft, bd.narrowband_db, nl_nb_db, di_db, tgt_depth, obs_depth, layer_depth_ft, true, sea_floor, layer_loss
+    )
+    return snr_bb_db, across_layer, in_baffles, true_brg, rel_brg, dist_ft, snr_nb_db, bd, nl_bb_db, tl_bb_db
 end
 
 -- Evaluate 3-pillar passive acoustics, LOFARgram narrowband integration, focus beam, and 3-Leg TMA
 -- observer: { x, y, z, heading_deg, speed_kts, cavitation, transient, turn_rate_dps, towed_array_state }
 -- target:   { id, x, y, z, heading_deg, speed_kts, cavitation, transient, kind, hull, snorkeling, degradation_level }
-function M.step_passive_contact(c, observer, target, sonar_specs, layer_depth_ft, is_focused, dt, towed_specs, target_acoustics)
+function M.step_passive_contact(c, observer, target, sonar_specs, layer_depth_ft, is_focused, dt, towed_specs, target_acoustics, env)
     local s = sonar_specs or DEFAULT_SONAR
-    local focus_mult = is_focused and (s.focus_beam_gain or DEFAULT_SONAR.focus_beam_gain) or 1.0
-    local snr, across_layer, in_baffles, true_brg, rel_brg, dist_ft, nb_snr, bd =
-        M.passive_acoustic_state(observer, target, s, layer_depth_ft, focus_mult, towed_specs, target_acoustics)
+    local focus_gain_db = is_focused and (s.focus_beam_gain_db or DEFAULT_SONAR.focus_beam_gain_db) or 0.0
+    local snr_bb_db, across_layer, in_baffles, true_brg, rel_brg, dist_ft, snr_nb_db, bd =
+        M.passive_acoustic_state(observer, target, s, layer_depth_ft, focus_gain_db, towed_specs, target_acoustics, env)
 
-    local eff_snr = math.max(snr, nb_snr * 0.85)
-    c.snr = eff_snr
-    c.nb_snr = nb_snr
+    -- Effective SNR (dB) merges broadband and narrowband (offset slightly so broadband transients dominate display)
+    local eff_snr_db = math.max(snr_bb_db, snr_nb_db - 1.5)
+    c.snr = eff_snr_db
+    c.bb_snr = snr_bb_db
+    c.nb_snr = snr_nb_db
     c.tonal_freq_hz = bd and bd.freq_hz or nil
     c.across_layer = across_layer
     c.in_baffles = in_baffles
@@ -539,9 +767,9 @@ function M.step_passive_contact(c, observer, target, sonar_specs, layer_depth_ft
     c.leg_notice_ttl = math.max(0.0, (c.leg_notice_ttl or 0.0) - dt)
     c.doppler_notice_ttl = math.max(0.0, (c.doppler_notice_ttl or 0.0) - dt)
 
-    local wf_min = s.waterfall_min_snr or DEFAULT_SONAR.waterfall_min_snr
-    local nb_min = s.narrowband_min_snr or DEFAULT_SONAR.narrowband_min_snr
-    local focus_min = s.focus_min_snr or DEFAULT_SONAR.focus_min_snr
+    local wf_min = s.waterfall_min_snr_db or DEFAULT_SONAR.waterfall_min_snr_db
+    local nb_min = s.narrowband_min_snr_db or DEFAULT_SONAR.narrowband_min_snr_db
+    local focus_min = s.focus_min_snr_db or DEFAULT_SONAR.focus_min_snr_db
     local max_conf = s.max_confidence or DEFAULT_SONAR.max_confidence
     local tgt_spd_kts = math.abs(target.speed_kts or 0.0)
     local tgt_spd_fps = tgt_spd_kts * 1.68781
@@ -551,13 +779,14 @@ function M.step_passive_contact(c, observer, target, sonar_specs, layer_depth_ft
     local prox_floor = (not in_baffles) and M.proximity_floor(dist_ft, s) or 0.0
 
     -- Pillar 3: Narrowband LOFARgram integration (pulls steady machinery tonals out of broadband ocean static)
-    if not in_baffles and nb_snr >= nb_min then
-        local int_rate = math.max(0.015, (nb_snr - nb_min * 0.80) * 0.12)
+    if not in_baffles and snr_nb_db >= nb_min then
+        local excess_nb = snr_nb_db - nb_min
+        local int_rate = math.max(0.025, math.min(0.25, 0.045 + excess_nb * 0.015))
         c.tonal_integration = math.min(1.0, (c.tonal_integration or 0.0) + int_rate * dt)
     else
         c.tonal_integration = math.max(0.0, (c.tonal_integration or 0.0) - 0.12 * dt)
     end
-    local tonal_ready = (not in_baffles) and (nb_snr >= nb_min) and ((c.tonal_integration or 0.0) >= 0.50)
+    local tonal_ready = (not in_baffles) and (snr_nb_db >= nb_min) and ((c.tonal_integration or 0.0) >= 0.50)
 
     -- Classify active acoustic cue across all 3 pillars:
     --   1. Operational Necessity: TORP, SNORKEL, CAV, FLOW, PUMP, BALLAST, KNUCKLE, TRIM
@@ -572,19 +801,19 @@ function M.step_passive_contact(c, observer, target, sonar_specs, layer_depth_ft
         cue_kind, cue_pillar, cue_is_steady = "SNORKEL", "operational", true
     elseif target.transient then
         cue_kind = target.transient
-        if cue_kind == "BALLAST" or cue_kind == "KNUCKLE" or cue_kind == "FLOW" or cue_kind == "TRIM" or cue_kind == "LAUNCH" or cue_kind == "PING" then
+        if cue_kind == "BALLAST" or cue_kind == "KNUCKLE" or cue_kind == "FLOW" or cue_kind == "TRIM" or cue_kind == "LAUNCH" or cue_kind == "MISSILE" or cue_kind == "PING" or cue_kind == "CAV" then
             cue_pillar = "operational"
         else
             cue_pillar = "transient"
         end
     elseif (target.cavitation or 0.0) > 0.05 then
         cue_kind, cue_pillar, cue_is_steady = "CAV", "operational", true
-    elseif bd.flow_active and snr >= wf_min then
+    elseif bd.flow_active and snr_bb_db >= wf_min then
         cue_kind, cue_pillar, cue_is_steady = "FLOW", "operational", true
-    elseif bd.pumps_on and (nb_snr >= nb_min * 1.15 or snr >= wf_min) then
+    elseif bd.pumps_on and (snr_nb_db >= nb_min or snr_bb_db >= wf_min) then
         cue_kind, cue_pillar, cue_is_steady = "PUMP", "operational", true
         c.is_narrowband_line = true
-    elseif (bd.degradation or 0.0) >= 0.15 and (snr >= wf_min or nb_snr >= nb_min) then
+    elseif (bd.degradation or 0.0) >= 0.15 and (snr_bb_db >= wf_min or snr_nb_db >= nb_min) then
         cue_kind, cue_pillar, cue_is_steady = "BEARING", "degradation", true
         c.is_narrowband_line = true
     elseif tonal_ready then
@@ -593,8 +822,8 @@ function M.step_passive_contact(c, observer, target, sonar_specs, layer_depth_ft
     end
 
     local cue_audible = (cue_kind ~= nil) and not in_baffles and (
-        (cue_kind == "TONAL" or cue_kind == "PUMP" or cue_kind == "BEARING") and (nb_snr >= nb_min or snr >= wf_min)
-        or (snr >= wf_min)
+        (cue_kind == "TONAL" or cue_kind == "PUMP" or cue_kind == "BEARING") and (snr_nb_db >= nb_min or snr_bb_db >= wf_min)
+        or (snr_bb_db >= wf_min)
     )
 
     if cue_audible then
@@ -634,7 +863,9 @@ function M.step_passive_contact(c, observer, target, sonar_specs, layer_depth_ft
             -- Continuous narrowband / operational / degradation signal: smoothly establishes & holds Stage 1 waterfall bearing line
             local bubble_t = s.bubble_threshold or DEFAULT_SONAR.bubble_threshold
             local steady_cap = (cue_kind == "TONAL") and 0.14 or math.min(bubble_t - 0.05, 0.18)
-            local steady_rate = (cue_kind == "TONAL") and (0.012 * math.min(1.5, nb_snr * 2.0)) or (0.022 * math.min(1.6, eff_snr * 1.4))
+            local nb_scale = math.max(0.4, math.min(1.5, 0.65 + math.max(0.0, snr_nb_db - nb_min) * 0.08))
+            local eff_scale = math.max(0.4, math.min(1.6, 0.65 + math.max(0.0, eff_snr_db - wf_min) * 0.08))
+            local steady_rate = (cue_kind == "TONAL") and (0.012 * nb_scale) or (0.022 * eff_scale)
             local was_active = c.active
             c.active = true
             if is_focused or not was_active then
@@ -667,7 +898,7 @@ function M.step_passive_contact(c, observer, target, sonar_specs, layer_depth_ft
             end
         elseif is_new_event then
             -- Discrete transient or sudden operational loud noise (CAV / SNORKEL / KNUCKLE / BALLAST / CLANK / HATCH / VENT / TORP)
-            local q = math.max(0.25, math.min(1.0, eff_snr * 0.65))
+            local q = math.max(0.25, math.min(1.0, 0.35 + math.max(0.0, eff_snr_db - wf_min) * 0.04))
             M.update_fix(c, target.x, target.y or -400.0, target.z, tgt_hdg_rad, tgt_spd_fps, "passive", q, s, dt)
             c.active_mistake_kind = cue_kind
             c.transient_flash = 1.0
@@ -704,7 +935,7 @@ function M.step_passive_contact(c, observer, target, sonar_specs, layer_depth_ft
                 c.mistake_clear_t = 0.0
             end
         end
-        if prox_floor > 0.0 and c.active and eff_snr >= wf_min and not in_baffles then
+        if prox_floor > 0.0 and c.active and eff_snr_db >= wf_min and not in_baffles then
             c.holding_track = true
         end
     end
@@ -712,7 +943,7 @@ function M.step_passive_contact(c, observer, target, sonar_specs, layer_depth_ft
     -- Active development: focused narrowband beam + 3-Leg TMA (Leg 1 baseline, Leg 2 parallax, Leg 3 confirmation)
     local base_hold = s.leg_hold_sec or DEFAULT_SONAR.leg_hold_sec
     c.eff_leg_hold_sec = base_hold
-    if c.active and is_focused and eff_snr >= focus_min and not in_baffles then
+    if c.active and is_focused and eff_snr_db >= focus_min and not in_baffles then
         if c.prev_bearing_deg ~= nil and dt > 0.001 then
             local raw_rate = angle_diff_deg(true_brg, c.prev_bearing_deg) / dt
             c.bearing_rate_dps = (c.bearing_rate_dps or 0.0) * 0.85 + raw_rate * 0.15
@@ -727,11 +958,11 @@ function M.step_passive_contact(c, observer, target, sonar_specs, layer_depth_ft
         c.est_heading_rad = tgt_hdg_rad
         c.est_speed_fps = tgt_spd_fps
 
-        -- 1. Acoustic Shortcut: Blade Rate (Turns for Knots) requires Leg 1 baseline + strong broadband propeller SNR
-        local br_min_snr = s.blade_rate_min_snr or DEFAULT_SONAR.blade_rate_min_snr
+        -- 1. Acoustic Shortcut: Blade Rate (Turns for Knots) requires Leg 1 baseline + strong broadband propeller SNR (dB)
+        local br_min_snr = s.blade_rate_min_snr_db or DEFAULT_SONAR.blade_rate_min_snr_db
         local br_min_kts = s.blade_rate_min_kts or DEFAULT_SONAR.blade_rate_min_kts
         local br_mult = s.blade_rate_hold_mult or DEFAULT_SONAR.blade_rate_hold_mult
-        if (c.leg_count or 0) >= 1 and snr >= br_min_snr and tgt_spd_kts >= br_min_kts then
+        if (c.leg_count or 0) >= 1 and snr_bb_db >= br_min_snr and tgt_spd_kts >= br_min_kts then
             c.blade_rate_kts = tgt_spd_kts
         end
         local need_hold = (c.blade_rate_kts ~= nil) and (base_hold * br_mult) or base_hold
@@ -741,7 +972,8 @@ function M.step_passive_contact(c, observer, target, sonar_specs, layer_depth_ft
         local cap = s.focus_passive_cap or DEFAULT_SONAR.focus_passive_cap
         local cur_t = math.max(c.confidence or 0.0, c.target_confidence or 0.0)
         if cur_t < cap then
-            local rate = (s.focus_rate_per_sec or DEFAULT_SONAR.focus_rate_per_sec) * math.min(1.6, eff_snr)
+            local excess = math.max(0.0, eff_snr_db - focus_min)
+            local rate = (s.focus_rate_per_sec or DEFAULT_SONAR.focus_rate_per_sec) * math.max(0.5, math.min(1.6, 0.70 + excess * 0.07))
             c.target_confidence = math.min(cap, cur_t + rate * dt)
         end
 
@@ -789,7 +1021,8 @@ function M.step_passive_contact(c, observer, target, sonar_specs, layer_depth_ft
                 c.leg_hold_t = (c.leg_hold_t or 0.0) + dt
                 if c.leg_hold_t >= need_hold then
                     local base_gain = s.leg_gain or DEFAULT_SONAR.leg_gain
-                    local snr_scale = math.max(0.75, math.min(1.25, eff_snr))
+                    local excess = math.max(0.0, eff_snr_db - focus_min)
+                    local snr_scale = math.max(0.80, math.min(1.25, 0.85 + excess * 0.03))
                     local gain = base_gain * snr_scale
                     local prev_t = math.max(c.confidence or 0.0, c.target_confidence or 0.0)
                     c.leg_count = (c.leg_count or 0) + 1
@@ -868,7 +1101,7 @@ function M.step_passive_contact(c, observer, target, sonar_specs, layer_depth_ft
         c.range_ft = nil
         c.range_err_ft = nil
     end
-    return eff_snr, across_layer, in_baffles, nb_snr
+    return eff_snr_db, across_layer, in_baffles, snr_nb_db
 end
 
 -- Coast contact forward on its motion model while easing/decaying probability
