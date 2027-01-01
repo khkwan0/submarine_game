@@ -8,7 +8,7 @@ Defold 3D submarine simulation (1 Defold unit = 1 ft, sea level = `y: 0`).
 - `assets/submarines/<class>/`, `assets/ships/<class>/`, `assets/weapons/<class>/` — raw `.blend` / `.glb` files, split per-part `.glb` meshes, and persistent `split_<class>.py` import scripts.
 - `tools/` — shared offline asset/build utilities (e.g., `tools/split_glb.py`).
 - `main/submarines/<class>/`, `main/ships/<class>/`, `main/weapons/<class>/` — class `.model` files, `specs.lua`, collection/factory, and class scripts.
-- `main/core/` — class-agnostic engine scripts (`game_controller.script`, `registry.lua`, `world_object.lua`, `tma.lua`, `sonar_frustum.lua`, `sub_names.lua`, `player.script`, `underwater.script`, `underwater.render_script`, `camera_track.script`).
+- `main/core/` — class-agnostic engine scripts (`game_controller.script`, `registry.lua`, `world_object.lua`, `tma.lua`, `sonar_frustum.lua`, `sub_names.lua`, `surface_wake.lua`, `player.script`, `underwater.script`, `underwater.render_script`, `camera_track.script`).
 - `main/fx/` — shared 3D visual/acoustic effects.
 - `main/levels/` — data-driven level definitions and `level_loader.lua`.
 - `main/ui/` — HUD, fire control, briefing, and settings.
@@ -32,21 +32,25 @@ Defold 3D submarine simulation (1 Defold unit = 1 ft, sea level = `y: 0`).
 8. **Do not be sycophantic**: give honest technical feedback and disagree when a proposed approach has flaws or better alternatives.
 
 ## Cross-Cutting Runtime Rules
-- Moving vessels and fast projectiles must not be followed via world-space camera lerping. Smooth only the relative orbit offset in `camera_track.script` and post `"sync_sub_pos"` / `"sync_tomahawk_pos"` at the end of the target's `update()`.
+- **Camera-target frame sync (prevents jitter/flicker on every new focusable object)**: Moving vessels, aircraft, and fast projectiles must not be followed via world-space camera lerping. In `camera_track.script`, smooth only the relative orbit offset (`*_cam_offset`, never fall through to the world-space `else` lerp branch) and handle the target's sync message (`"sync_sub_pos"`, `"sync_ford_pos"`, `"sync_reg_pos"`, `"sync_tomahawk_pos"`). The target's script must post that sync message at the end of `update()` with its final position.
 - `go.set_parent(child_id, nil, true)` is deferred until end of frame. Skip 1 frame (`just_detached = true`) before integrating world `pos`/`rot`/`scale` on a detached child.
 - `_G.test_mode` bypasses gameplay depth/speed limits for testing.
 - Passive sonar, TMA, baffles, decoys, and waterfall math live in `main/core/tma.lua` and run in `game_controller.script`. Do not duplicate SNR/TMA math in `ui.gui_script`.
+- Shadow receiver rows `_G.shadow_r0..r2` must match the projection Defold feeds shaders. On Vulkan, Metal, DirectX, and WebGPU, Defold remaps clip Z with `z' = 0.5*z + 0.5*w`; `underwater.render_script` packs that adjusted depth row. OpenGL keeps the raw projection. `render.set_projection` still takes the unadjusted light matrix. Bind the shadow map with `render.enable_texture("shadow_map", ...)`, not a texture unit: Ford, Seahawk, and weapon materials keep `tex0` for their palette and sample the deck/water shadow from the `shadow_map` sampler.
 
 ## Domain Skills
 Read the matching skill before editing that area:
 - Sonar, TMA, acoustics, pings, decoys, waterfall/HUD contact display: `.agents/skills/sonar-tma/SKILL.md`
 - Depth/pitch, rudder, emergency blow: `.agents/skills/player-controls/SKILL.md`
 - Virginia model, silos, shaders, decoy launch: `.agents/skills/virginia-model/SKILL.md`
+- MH-60 Seahawk Blender lineage, fuselage/cabin scripts: `.agents/skills/mh60-model/SKILL.md`
 - HUD buttons, settings menu, focus-aware panels: `.agents/skills/gui-style/SKILL.md`
 - New vessel class: `.agents/skills/add-vessel/SKILL.md`
 - GLB import/re-import: `.agents/skills/import-model/SKILL.md`
 - Level authoring: `.agents/skills/author-level/SKILL.md`
 - Audio assets: `.agents/skills/audio/SKILL.md`
+- Surface wakes: `main/core/surface_wake.lua` collects `specs.wake` from registry objects near the surface and drives `water_surface` hull slots plus world-locked foam stamps. New vessels that travel on the surface need a `wake` block in `specs.lua`.
+- Shaders and materials: `.agents/skills/shader/SKILL.md`
 
 ## Verification
 - Syntax-check modified Lua, `.script`, and `.gui_script` files with `luac5.1 -p <file...>`.

@@ -98,8 +98,14 @@ end
 function M.sync(self, state)
     local entry = M.get_entry(self)
     if not entry then return end
+    if entry.go_id == nil then
+        entry.go_id = go.get_id()
+    end
     local p = go.get_world_position()
     entry.x, entry.y, entry.z = p.x, p.y, p.z
+    if _G.free_look and _G.free_look_lock_id == self.obj_id then
+        msg.post("/camera", "sync_reg_pos", { id = self.obj_id, pos = p })
+    end
     if state then
         if state.heading_deg ~= nil then entry.heading_deg = state.heading_deg end
         if state.speed_kts ~= nil then entry.speed_kts = state.speed_kts end
@@ -151,12 +157,18 @@ end
 function M.apply_underwater_uniforms(part_models, decal_models)
     local u = _G.underwater_uniforms
     if not u then return end
+    local sr0, sr1, sr2 = _G.shadow_r0, _G.shadow_r1, _G.shadow_r2
     if part_models then
         for _, url in ipairs(part_models) do
             go.set(url, "time", u.time)
             go.set(url, "cam_pos", u.cam_pos)
             go.set(url, "depth_light", u.depth_light)
             go.set(url, "ping_wave", u.ping_wave)
+            if sr0 then
+                pcall(go.set, url, "shadow_r0", sr0)
+                pcall(go.set, url, "shadow_r1", sr1)
+                pcall(go.set, url, "shadow_r2", sr2)
+            end
         end
     end
     if decal_models then

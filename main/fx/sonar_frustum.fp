@@ -14,7 +14,7 @@ void main()
     }
 
     highp float cam_dist = length(var_position);
-    highp float dist_fade = smoothstep(2450.0, 420.0, cam_dist);
+    highp float dist_fade = smoothstep(24500.0, 4200.0, cam_dist);
 
     highp float rx_n = clamp(frustum_params.z, 1.0, 64.0);
     highp float is_far = step(0.999, var_uv.y);

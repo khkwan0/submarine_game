@@ -1,0 +1,114 @@
+name: "mh60_seahawk"
+scale_along_z: 0
+embedded_instances {
+  id: "mh60_seahawk"
+  children: "body"
+  children: "decals"
+  children: "main_rotor"
+  children: "tail_rotor"
+  data: "components {\n"
+  "  id: \"script\"\n"
+  "  component: \"/main/aircraft/mh60_seahawk/mh60_seahawk.script\"\n"
+  "}\n"
+  ""
+  position {
+    x: 0.0
+    y: 0.0
+    z: 0.0
+  }
+  rotation {
+    x: 0.0
+    y: 0.0
+    z: 0.0
+    w: 1.0
+  }
+  scale3 {
+    x: 3.28084
+    y: 3.28084
+    z: 3.28084
+  }
+}
+embedded_instances {
+  id: "body"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/aircraft/mh60_seahawk/mh60_body.model\"\n"
+  "}\n"
+  ""
+  position {
+    x: 0.0
+    y: 0.0
+    z: 0.0
+  }
+  rotation {
+    x: 0.0
+    y: 0.0
+    z: 0.0
+    w: 1.0
+  }
+}
+embedded_instances {
+  id: "decals"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/aircraft/mh60_seahawk/mh60_decals.model\"\n"
+  "}\n"
+  ""
+  position {
+    x: 0.0
+    y: 0.0
+    z: 0.0
+  }
+  rotation {
+    x: 0.0
+    y: 0.0
+    z: 0.0
+    w: 1.0
+  }
+}
+embedded_instances {
+  id: "main_rotor"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/aircraft/mh60_seahawk/mh60_main_rotor.model\"\n"
+  "}\n"
+  "components {\n"
+  "  id: \"script\"\n"
+  "  component: \"/main/aircraft/mh60_seahawk/main_rotor.script\"\n"
+  "}\n"
+  ""
+  position {
+    x: 0.000000
+    y: 1.434571
+    z: -0.000022
+  }
+  rotation {
+    x: 0.000000
+    y: 0.000000
+    z: 0.000000
+    w: 1.000000
+  }
+}
+embedded_instances {
+  id: "tail_rotor"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/aircraft/mh60_seahawk/mh60_tail_rotor.model\"\n"
+  "}\n"
+  "components {\n"
+  "  id: \"script\"\n"
+  "  component: \"/main/aircraft/mh60_seahawk/tail_rotor.script\"\n"
+  "}\n"
+  ""
+  position {
+    x: 0.402183
+    y: 2.063632
+    z: 9.938277
+  }
+  rotation {
+    x: 0.000000
+    y: 0.000000
+    z: 0.173648
+    w: 0.984808
+  }
+}

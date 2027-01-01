@@ -23,8 +23,10 @@ Review the session's edits for changes to:
   - `sonar-tma` — acoustics, TMA, baffles, pings, decoy contact behavior
   - `player-controls` — depth/pitch, rudder, emergency blow
   - `virginia-model` — Virginia parts, silos, shaders, decoy launch
+  - `mh60-model` — MH-60 Seahawk `.blend` lineage, fuselage/cabin scripts, modeling invariants
   - `gui-style` — HUD widgets, settings menu, focus-aware panels
-  - `add-vessel`, `import-model`, `author-level`, `audio` — their existing procedures
+  - `add-vessel`, `import-model`, `author-level`, `audio`, `shader` — their existing procedures
+  - Surface-wake collection and `specs.wake` fields live with `add-vessel`; `main/core/surface_wake.lua` is the runtime owner.
 - If `AGENTS.md` needs awareness of a domain rule, add a one-line pointer to the skill. Do not paste the full domain write-up back into `AGENTS.md`.
 
 ## 3. Update The Home File

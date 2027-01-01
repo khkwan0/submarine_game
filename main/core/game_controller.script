@@ -15,13 +15,16 @@ local LEVEL_MAP = {
 
 -- Static require table for vessel specs (Defold bundler constraint)
 local CLASS_SPECS = {
-    virginia = require("main.submarines.virginia.specs"),
-    yasen    = require("main.submarines.yasen.specs"),
+    virginia     = require("main.submarines.virginia.specs"),
+    yasen        = require("main.submarines.yasen.specs"),
+    ford         = require("main.ships.ford.specs"),
+    mh60_seahawk = require("main.aircraft.mh60_seahawk.specs"),
 }
 
 -- Data-driven factory registry: add new vessel classes here without changing spawner logic
 local CLASS_FACTORIES = {
-    yasen = { factory = "#yasen_factory", root = hash("/yasen") },
+    yasen        = { factory = "#yasen_factory", root = hash("/yasen") },
+    mh60_seahawk = { factory = "#mh60_seahawk_factory", root = hash("/mh60_seahawk") },
 }
 
 -- Data-driven weapon factory registry (torpedoes, future VLS missiles, etc.)
@@ -38,6 +41,19 @@ local WEAPON_FACTORIES = {
 local function format_contact_label(eid, obj, conf, class_reveal_threshold, signature_identified, used_names)
     if obj and obj.kind == "TORP" then
         return "TORP"
+    end
+    if obj and obj.kind == "SHIP" then
+        local reveal_t = class_reveal_threshold or 0.65
+        if obj.faction == "friendly" and obj.name then
+            return obj.name
+        end
+        if signature_identified or (conf or 0.0) >= 0.999 then
+            return obj.name or "SURFACE"
+        end
+        if (conf or 0.0) >= reveal_t and obj.class then
+            return string.upper(obj.class) .. " CLASS"
+        end
+        return "SURFACE"
     end
     local reveal_t = class_reveal_threshold or 0.65
     if signature_identified or (conf or 0.0) >= 0.999 then
@@ -105,11 +121,12 @@ local function spawn_level_object(self, obj)
     local first_t = (obj.faction == "hostile" and (obj.role or "ai") == "ai")
         and roll_first_transient_sec(_G.level_rules.enemy_first_transient_sec)
         or nil
+    local cspec = CLASS_SPECS[obj.class]
     local entry = registry.register(obj.id, {
         id = obj.id,
         class = obj.class,
         name = obj.name,
-        kind = (obj.class == "ford") and "SHIP" or "SUB",
+        kind = (cspec and cspec.kind) or ((obj.class == "ford") and "SHIP" or "SUB"),
         faction = obj.faction or "neutral",
         role = obj.role or "ai",
         posture = obj.posture or "patrol",
@@ -141,9 +158,12 @@ local function spawn_level_object(self, obj)
             if root_id then
                 msg.post(root_id, "spawn_init", {
                     id = obj.id,
+                    faction = obj.faction,
                     instances = ids,
                     first_transient_sec = first_t,
                     posture = obj.posture or "patrol",
+                    heading_deg = obj.heading_deg,
+                    rotor_power = obj.rotor_power,
                 })
             end
         end
@@ -225,11 +245,15 @@ local function step_player_passive_sonar(self, player, dt)
     _G.tma_contacts = _G.tma_contacts or {}
     local traces = {}
 
-    -- Clear focus if focused contact is gone or destroyed
+    -- Clear focus if focused contact is gone or destroyed.
+    -- Friendly ships/decoys paint waterfall traces without a TMA record, so keep those focused while live.
     if self.focused_contact_id then
         local fc = _G.tma_contacts[self.focused_contact_id]
         local reg_f = registry.get(self.focused_contact_id)
-        if not fc or not fc.active or (reg_f and reg_f.destroyed) then
+        local friendly_trace = reg_f and not reg_f.destroyed
+            and reg_f.faction == "friendly"
+            and (reg_f.kind == "SHIP" or reg_f.kind == "DECOY")
+        if (reg_f and reg_f.destroyed) or ((not friendly_trace) and (not fc or not fc.active)) then
             self.focused_contact_id = nil
             _G.focused_contact_id = nil
         end
@@ -286,16 +310,18 @@ local function step_player_passive_sonar(self, player, dt)
     end
 
     for oid, obj in pairs(registry.all()) do
-        if oid ~= "submarine" and not obj.destroyed and (obj.faction == "hostile" or obj.kind == "DECOY" or (obj.kind == "TORP" and obj.faction == "hostile")) then
-            if obj.kind == "DECOY" and obj.faction == "friendly" then
-                -- Own acoustic decoy radiates noise on the waterfall as a known friendly countermeasure (no TMA bubble)
-                local snr, across_layer, in_baffles, true_brg, rel_brg, dist_ft =
-                    tma.passive_acoustic_state(observer, obj, sonar_specs, layer_ft, 0.0, towed_specs)
+        if oid ~= "submarine" and not obj.destroyed and (obj.faction == "hostile" or obj.kind == "DECOY" or obj.kind == "SHIP" or (obj.kind == "TORP" and obj.faction == "hostile")) then
+            if (obj.kind == "DECOY" or obj.kind == "SHIP") and obj.faction == "friendly" then
+                -- Own-force decoys and surface ships radiate on the waterfall as known friendly contacts (no TMA bubble)
+                local tspecs = CLASS_SPECS[obj.class or ""]
+                local tgt_acoustics = tspecs and tspecs.acoustics or nil
+                local snr, across_layer, in_baffles, true_brg, rel_brg, dist_ft, _, bd =
+                    tma.passive_acoustic_state(observer, obj, sonar_specs, layer_ft, 0.0, towed_specs, tgt_acoustics)
                 if snr >= wf_min then
                     traces[#traces + 1] = {
                         id = oid,
-                        label = obj.name or "DECOY",
-                        kind = "DECOY",
+                        label = obj.name or ((obj.kind == "SHIP") and "SHIP" or "DECOY"),
+                        kind = obj.kind,
                         faction = "friendly",
                         bearing_deg = true_brg,
                         rel_bearing_deg = rel_brg,
@@ -306,10 +332,10 @@ local function step_player_passive_sonar(self, player, dt)
                         color_kind = "friendly",
                         across_layer = across_layer,
                         in_baffles = in_baffles,
-                        focused = false,
+                        focused = (self.focused_contact_id == oid),
                         holding_track = true,
-                        transient = "DECOY",
-                        transient_flash = 0.25,
+                        transient = (obj.kind == "SHIP") and ((bd and bd.dominant_source) or "FLOW") or "DECOY",
+                        transient_flash = (obj.kind == "SHIP") and 0.45 or 0.25,
                         range_ft = dist_ft,
                         remaining_sec = obj.remaining_sec,
                     }
@@ -494,6 +520,22 @@ local function step_player_passive_sonar(self, player, dt)
         if fa ~= fb then return fa < fb end
         return tostring(a.id) < tostring(b.id)
     end)
+
+    -- Drop friendly-trace focus once that contact is no longer painted
+    if self.focused_contact_id then
+        local focused_painted = false
+        for i = 1, #traces do
+            if traces[i].id == self.focused_contact_id then
+                focused_painted = true
+                break
+            end
+        end
+        local fc = _G.tma_contacts[self.focused_contact_id]
+        if not focused_painted and not (fc and fc.active) then
+            self.focused_contact_id = nil
+            _G.focused_contact_id = nil
+        end
+    end
 
     local eff_baf_deg = tma.effective_baffle_half_angle(observer, sonar_specs, towed_specs)
     local own_acoustics = pspecs and pspecs.acoustics or nil

@@ -95,15 +95,15 @@ function update(self, dt)
 end
 
 function on_input(self, action_id, action)
-    if action_id == hash("pause") and action.pressed then
+    if action_id == hash("pause") and action.pressed and not _G.free_look then
         _G.paused = not _G.paused
     elseif action_id == hash("show_outline") then
         if action.pressed then
             _G.show_outline = 1.0
-            camera.set_far_z("/camera#camera", 6000.0)
+            camera.set_far_z("/camera#camera", 60000.0)
         elseif action.released then
             _G.show_outline = 0.0
-            camera.set_far_z("/camera#camera", 2500.0)
+            camera.set_far_z("/camera#camera", 25000.0)
         end
     elseif action_id == hash("fine_tune") then
         if action.pressed then

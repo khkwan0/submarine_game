@@ -11,20 +11,18 @@ void main()
         discard;
     }
 
-    // Soft billowing sea-spray puff with organic turbulent edges
+    // Tight droplet / torn spray sheet, not a soft bubble puff.
     highp float r = sqrt(r2);
     highp float ang = atan(c.y, c.x);
-    highp float wobble = 0.84 + 0.16 * sin(ang * 3.0 + r * 4.0) * cos(ang * 2.0 - r * 3.0);
-    highp float puff = (1.0 - smoothstep(0.15, wobble, r));
-    puff = puff * puff;
+    highp float tear = 0.78 + 0.14 * sin(ang * 4.0 + r * 5.0) + 0.08 * cos(ang * 2.0 - r * 3.0);
+    highp float body = 1.0 - smoothstep(0.08, tear, r);
+    body = body * body;
 
-    // Bright overcast crest on upper-right side of spray cloud, cool sea-foam shadow below
-    highp float shade = clamp(0.72 + 0.28 * (c.y * 0.75 + c.x * 0.35), 0.45, 1.0);
-    highp vec3 col = mix(vec3(0.62, 0.70, 0.72), splash_color.rgb, shade);
+    highp float shade = clamp(0.78 + 0.22 * (c.y * 0.7 + c.x * 0.25), 0.55, 1.0);
+    highp vec3 col = mix(vec3(0.74, 0.82, 0.84), splash_color.rgb, shade);
 
-    // Gentle distance fade only very far away so big breaches stay visible across the ocean
-    highp float far_fade = 1.0 - smoothstep(550.0, 950.0, var_depth);
-    highp float alpha = clamp(puff * splash_color.a * far_fade, 0.0, 0.92);
+    highp float far_fade = 1.0 - smoothstep(620.0, 1050.0, var_depth);
+    highp float alpha = clamp(body * splash_color.a * far_fade, 0.0, 0.94);
 
     gl_FragColor = vec4(col, alpha);
 }

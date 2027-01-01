@@ -14,10 +14,15 @@ embedded_instances {
   "  id: \"mk48_factory\"\n"
   "  component: \"/main/weapons/mk48/torpedo.collectionfactory\"\n"
   "}\n"
+  "components {\n"
+  "  id: \"mh60_seahawk_factory\"\n"
+  "  component: \"/main/aircraft/mh60_seahawk/mh60_seahawk.collectionfactory\"\n"
+  "}\n"
   ""
 }
 embedded_instances {
   id: "submarine"
+  children: "big_tube_fwd_mid_lid"
   children: "bow_plane"
   children: "decoy_lid_p1"
   children: "decoy_lid_p2"
@@ -40,11 +45,6 @@ embedded_instances {
   children: "ewm_mast_port"
   children: "ewm_mast_stbd"
   children: "fwd_big_tube_lid"
-  children: "big_tube_fwd_mid_lid"
-  children: "silo_3_lid"
-  children: "silo_4_lid"
-  children: "silo_5_lid"
-  children: "silo_6_lid"
   children: "mast"
   children: "photonics_lid"
   children: "photonics_mast"
@@ -62,6 +62,10 @@ embedded_instances {
   children: "shutter_port_upper"
   children: "shutter_stbd_lower"
   children: "shutter_stbd_upper"
+  children: "silo_3_lid"
+  children: "silo_4_lid"
+  children: "silo_5_lid"
+  children: "silo_6_lid"
   children: "stern_planes"
   children: "sub_decals"
   data: "components {\n"
@@ -168,7 +172,7 @@ embedded_instances {
   "}\n"
   ""
   position {
-    z: -40.9683151
+    z: -40.968315
   }
 }
 embedded_instances {
@@ -314,7 +318,7 @@ embedded_instances {
   position {
     x: -2.4457173
     y: 4.0431547
-    z: -48.3614235
+    z: -48.361423
   }
 }
 embedded_instances {
@@ -326,8 +330,8 @@ embedded_instances {
   ""
   position {
     x: -2.4457173
-    y: 4.6180503
-    z: -21.0779686
+    y: 4.61805
+    z: -21.077969
   }
 }
 embedded_instances {
@@ -339,8 +343,8 @@ embedded_instances {
   ""
   position {
     x: -2.4457173
-    y: 4.6180503
-    z: -21.0779686
+    y: 4.61805
+    z: -21.077969
   }
 }
 embedded_instances {
@@ -352,8 +356,8 @@ embedded_instances {
   ""
   position {
     x: -2.4457173
-    y: 4.6180503
-    z: -21.0779686
+    y: 4.61805
+    z: -21.077969
   }
 }
 embedded_instances {
@@ -365,8 +369,8 @@ embedded_instances {
   ""
   position {
     x: -2.4457173
-    y: 4.6180503
-    z: -21.0779686
+    y: 4.61805
+    z: -21.077969
   }
 }
 embedded_instances {
@@ -430,6 +434,14 @@ embedded_instances {
   ""
 }
 embedded_instances {
+  id: "seahawk_ui"
+  data: "components {\n"
+  "  id: \"gui\"\n"
+  "  component: \"/main/ui/seahawk.gui\"\n"
+  "}\n"
+  ""
+}
+embedded_instances {
   id: "marine_snow"
   data: "components {\n"
   "  id: \"model\"\n"
@@ -453,7 +465,7 @@ embedded_instances {
   "  data: \"aspect_ratio: 1.0\\n"
   "fov: 0.7854\\n"
   "near_z: 1.0\\n"
-  "far_z: 2500.0\\n"
+  "far_z: 25000.0\\n"
   "auto_aspect_ratio: 1\\n"
   "\"\n"
   "}\n"
@@ -729,12 +741,389 @@ embedded_instances {
 }
 embedded_instances {
   id: "ford"
+  children: "ford_elevator_1"
+  children: "ford_elevator_2"
+  children: "ford_elevator_3"
+  children: "ford_prop_port_in"
+  children: "ford_prop_port_out"
+  children: "ford_prop_stbd_in"
+  children: "ford_prop_stbd_out"
+  children: "ford_rudder_port"
+  children: "ford_rudder_stbd"
+  children: "ford_deck_marks"
+  children: "ford_side_decals"
+  children: "deck_crew_yellow_1"
+  children: "deck_crew_yellow_2"
+  children: "deck_crew_green_1"
+  children: "deck_crew_blue_1"
+  children: "deck_crew_red_1"
+  children: "deck_crew_purple_1"
+  children: "deck_crew_brown_1"
+  children: "deck_crew_white_1"
   data: "components {\n"
   "  id: \"model\"\n"
   "  component: \"/main/ships/ford/ford.model\"\n"
   "}\n"
+  "components {\n"
+  "  id: \"script\"\n"
+  "  component: \"/main/ships/ford/ford.script\"\n"
+  "}\n"
   ""
   position {
-    z: -3220.0
+    z: -220.0
+  }
+  scale3 {
+    x: 3.28084
+    y: 3.28084
+    z: 3.28084
+  }
+}
+embedded_instances {
+  id: "ford_elevator_1"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/ships/ford/elevator_1.model\"\n"
+  "}\n"
+  ""
+  position {
+    x: 28.395
+    y: 19.8
+    z: -41.0
+  }
+}
+embedded_instances {
+  id: "ford_elevator_2"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/ships/ford/elevator_2.model\"\n"
+  "}\n"
+  ""
+  position {
+    x: 28.395
+    y: 19.8
+    z: 5.0
+  }
+}
+embedded_instances {
+  id: "ford_elevator_3"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/ships/ford/elevator_3.model\"\n"
+  "}\n"
+  ""
+  position {
+    x: -27.145
+    y: 19.8
+    z: 105.0
+  }
+}
+embedded_instances {
+  id: "ford_prop_port_out"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/ships/ford/prop_port_out.model\"\n"
+  "}\n"
+  ""
+  position {
+    x: -11.6
+    y: -9.0
+    z: 142.0
+  }
+}
+embedded_instances {
+  id: "ford_prop_port_in"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/ships/ford/prop_port_in.model\"\n"
+  "}\n"
+  ""
+  position {
+    x: -5.8
+    y: -9.0
+    z: 149.5
+  }
+}
+embedded_instances {
+  id: "ford_prop_stbd_in"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/ships/ford/prop_stbd_in.model\"\n"
+  "}\n"
+  ""
+  position {
+    x: 5.8
+    y: -9.0
+    z: 149.5
+  }
+}
+embedded_instances {
+  id: "ford_prop_stbd_out"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/ships/ford/prop_stbd_out.model\"\n"
+  "}\n"
+  ""
+  position {
+    x: 11.6
+    y: -9.0
+    z: 142.0
+  }
+}
+embedded_instances {
+  id: "ford_rudder_port"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/ships/ford/rudder_port.model\"\n"
+  "}\n"
+  ""
+  position {
+    x: -6.2
+    y: -1.5
+    z: 156.5
+  }
+}
+embedded_instances {
+  id: "ford_rudder_stbd"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/ships/ford/rudder_stbd.model\"\n"
+  "}\n"
+  ""
+  position {
+    x: 6.2
+    y: -1.5
+    z: 156.5
+  }
+}
+embedded_instances {
+  id: "ford_deck_marks"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/ships/ford/deck_marks.model\"\n"
+  "}\n"
+  ""
+}
+embedded_instances {
+  id: "ford_side_decals"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/ships/ford/side_decals.model\"\n"
+  "}\n"
+  ""
+}
+embedded_instances {
+  id: "deck_crew_yellow_1"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/crew/deck_crew/deck_crew_yellow.model\"\n"
+  "}\n"
+  "components {\n"
+  "  id: \"script\"\n"
+  "  component: \"/main/crew/deck_crew/deck_crew.script\"\n"
+  "  properties {\n"
+  "    id: \"anim\"\n"
+  "    value: \"signal_come_ahead\"\n"
+  "    type: PROPERTY_TYPE_HASH\n"
+  "  }\n"
+  "}\n"
+  ""
+  position {
+    x: 11.0
+    y: 19.8
+    z: -72.0
+  }
+  scale3 {
+    x: 0.3048
+    y: 0.3048
+    z: 0.3048
+  }
+}
+embedded_instances {
+  id: "deck_crew_yellow_2"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/crew/deck_crew/deck_crew_yellow.model\"\n"
+  "}\n"
+  "components {\n"
+  "  id: \"script\"\n"
+  "  component: \"/main/crew/deck_crew/deck_crew.script\"\n"
+  "  properties {\n"
+  "    id: \"anim\"\n"
+  "    value: \"signal_launch\"\n"
+  "    type: PROPERTY_TYPE_HASH\n"
+  "  }\n"
+  "}\n"
+  ""
+  position {
+    x: -11.0
+    y: 19.8
+    z: -76.0
+  }
+  scale3 {
+    x: 0.3048
+    y: 0.3048
+    z: 0.3048
+  }
+}
+embedded_instances {
+  id: "deck_crew_green_1"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/crew/deck_crew/deck_crew_green.model\"\n"
+  "}\n"
+  "components {\n"
+  "  id: \"script\"\n"
+  "  component: \"/main/crew/deck_crew/deck_crew.script\"\n"
+  "  properties {\n"
+  "    id: \"anim\"\n"
+  "    value: \"signal_stop\"\n"
+  "    type: PROPERTY_TYPE_HASH\n"
+  "  }\n"
+  "}\n"
+  ""
+  position {
+    x: 19.0
+    y: 19.8
+    z: -68.0
+  }
+  scale3 {
+    x: 0.3048
+    y: 0.3048
+    z: 0.3048
+  }
+}
+embedded_instances {
+  id: "deck_crew_blue_1"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/crew/deck_crew/deck_crew_blue.model\"\n"
+  "}\n"
+  "components {\n"
+  "  id: \"script\"\n"
+  "  component: \"/main/crew/deck_crew/deck_crew.script\"\n"
+  "  properties {\n"
+  "    id: \"anim\"\n"
+  "    value: \"kneel_chocks\"\n"
+  "    type: PROPERTY_TYPE_HASH\n"
+  "  }\n"
+  "}\n"
+  ""
+  position {
+    x: 15.0
+    y: 19.8
+    z: -64.0
+  }
+  scale3 {
+    x: 0.3048
+    y: 0.3048
+    z: 0.3048
+  }
+}
+embedded_instances {
+  id: "deck_crew_red_1"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/crew/deck_crew/deck_crew_red.model\"\n"
+  "}\n"
+  "components {\n"
+  "  id: \"script\"\n"
+  "  component: \"/main/crew/deck_crew/deck_crew.script\"\n"
+  "  properties {\n"
+  "    id: \"anim\"\n"
+  "    value: \"idle\"\n"
+  "    type: PROPERTY_TYPE_HASH\n"
+  "  }\n"
+  "}\n"
+  ""
+  position {
+    x: 20.0
+    y: 19.8
+    z: -58.0
+  }
+  scale3 {
+    x: 0.3048
+    y: 0.3048
+    z: 0.3048
+  }
+}
+embedded_instances {
+  id: "deck_crew_purple_1"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/crew/deck_crew/deck_crew_purple.model\"\n"
+  "}\n"
+  "components {\n"
+  "  id: \"script\"\n"
+  "  component: \"/main/crew/deck_crew/deck_crew.script\"\n"
+  "  properties {\n"
+  "    id: \"anim\"\n"
+  "    value: \"walk\"\n"
+  "    type: PROPERTY_TYPE_HASH\n"
+  "  }\n"
+  "}\n"
+  ""
+  position {
+    x: 6.0
+    y: 19.8
+    z: -60.0
+  }
+  scale3 {
+    x: 0.3048
+    y: 0.3048
+    z: 0.3048
+  }
+}
+embedded_instances {
+  id: "deck_crew_brown_1"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/crew/deck_crew/deck_crew_brown.model\"\n"
+  "}\n"
+  "components {\n"
+  "  id: \"script\"\n"
+  "  component: \"/main/crew/deck_crew/deck_crew.script\"\n"
+  "  properties {\n"
+  "    id: \"anim\"\n"
+  "    value: \"signal_turn_left\"\n"
+  "    type: PROPERTY_TYPE_HASH\n"
+  "  }\n"
+  "}\n"
+  ""
+  position {
+    x: -6.0
+    y: 19.8
+    z: -66.0
+  }
+  scale3 {
+    x: 0.3048
+    y: 0.3048
+    z: 0.3048
+  }
+}
+embedded_instances {
+  id: "deck_crew_white_1"
+  data: "components {\n"
+  "  id: \"model\"\n"
+  "  component: \"/main/crew/deck_crew/deck_crew_white.model\"\n"
+  "}\n"
+  "components {\n"
+  "  id: \"script\"\n"
+  "  component: \"/main/crew/deck_crew/deck_crew.script\"\n"
+  "  properties {\n"
+  "    id: \"anim\"\n"
+  "    value: \"signal_turn_right\"\n"
+  "    type: PROPERTY_TYPE_HASH\n"
+  "  }\n"
+  "}\n"
+  ""
+  position {
+    x: -17.0
+    y: 19.8
+    z: -68.0
+  }
+  scale3 {
+    x: 0.3048
+    y: 0.3048
+    z: 0.3048
   }
 }

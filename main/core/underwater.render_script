@@ -6,6 +6,26 @@ local SUN_WX = 0.35 / SUN_LEN
 local SUN_WY = 1.0 / SUN_LEN
 local SUN_WZ = 0.45 / SUN_LEN
 
+local SHADOW_SIZE = 4096
+local SHADOW_EXTENT = 650.0
+local SHADOW_DIST = 750.0
+local SHADOW_TEXEL = (SHADOW_EXTENT * 2.0) / SHADOW_SIZE
+local SHADOW_CLEAR = vmath.vector4(1.0, 1.0, 1.0, 1.0)
+
+-- Defold feeds shaders an NDC-adjusted projection on Vulkan/Metal/DX/WebGPU:
+-- clip z' = 0.5*z + 0.5*w. OpenGL keeps the raw [-1, 1] projection.
+-- Receiver shadow_r2 must use the same clip-z the shadow vertex shader writes.
+local function shadow_lookup_uses_adjusted_ndc()
+    local ok, info = pcall(function()
+        return graphics.get_adapter_info()
+    end)
+    if ok and type(info) == "table" then
+        local family = info.family
+        return family ~= "opengl" and family ~= "opengles"
+    end
+    return true
+end
+
 function init(self)
     self.sky_pred = render.predicate({"sky"})
     self.model_pred = render.predicate({"model"})
@@ -44,6 +64,71 @@ function init(self)
     self.rt_h = 0
     self.scene_rt = nil
     self.lit_rt = nil
+
+    self.shadow_rt = render.render_target("shadow_rt", {
+        [graphics.BUFFER_TYPE_COLOR0_BIT] = {
+            format = graphics.TEXTURE_FORMAT_RGBA,
+            width = SHADOW_SIZE,
+            height = SHADOW_SIZE,
+            min_filter = graphics.TEXTURE_FILTER_NEAREST,
+            mag_filter = graphics.TEXTURE_FILTER_NEAREST,
+            u_wrap = graphics.TEXTURE_WRAP_CLAMP_TO_EDGE,
+            v_wrap = graphics.TEXTURE_WRAP_CLAMP_TO_EDGE,
+        },
+        [graphics.BUFFER_TYPE_DEPTH_BIT] = {
+            format = graphics.TEXTURE_FORMAT_DEPTH,
+            width = SHADOW_SIZE,
+            height = SHADOW_SIZE,
+        },
+    })
+    self.light_view = vmath.matrix4()
+    self.light_proj = vmath.matrix4()
+    self.shadow_vp = vmath.matrix4()
+    self.shadow_adjusted_ndc = shadow_lookup_uses_adjusted_ndc()
+end
+
+local function update_shadow_matrix(self)
+    local cx, cz = 0.0, 0.0
+    if _G.cam_target_x and _G.cam_target_z then
+        cx = _G.cam_target_x
+        cz = _G.cam_target_z
+    elseif self.has_camera then
+        local inv_view = vmath.inv(self.view)
+        local c_pos = inv_view * vmath.vector4(0, 0, 0, 1)
+        cx = c_pos.x
+        cz = c_pos.z
+    end
+    local target = vmath.vector3(cx, 0.0, cz)
+    local eye = vmath.vector3(
+        cx + SUN_WX * SHADOW_DIST,
+        SUN_WY * SHADOW_DIST,
+        cz + SUN_WZ * SHADOW_DIST
+    )
+    local light_view = vmath.matrix4_look_at(eye, target, vmath.vector3(0.0, 1.0, 0.0))
+    -- Snap orthographic bounds in light-view XY (not world XZ) to eliminate shadow texel swimming
+    local origin_ls = light_view * vmath.vector4(0.0, 0.0, 0.0, 1.0)
+    local snap_x = origin_ls.x - math.floor(origin_ls.x / SHADOW_TEXEL + 0.5) * SHADOW_TEXEL
+    local snap_y = origin_ls.y - math.floor(origin_ls.y / SHADOW_TEXEL + 0.5) * SHADOW_TEXEL
+    local light_proj = vmath.matrix4_orthographic(
+        -SHADOW_EXTENT + snap_x, SHADOW_EXTENT + snap_x,
+        -SHADOW_EXTENT + snap_y, SHADOW_EXTENT + snap_y,
+        0.0, SHADOW_DIST * 2.5
+    )
+    self.light_view = light_view
+    self.light_proj = light_proj
+    self.shadow_vp = light_proj * light_view
+    local c0 = self.shadow_vp * vmath.vector4(1, 0, 0, 0)
+    local c1 = self.shadow_vp * vmath.vector4(0, 1, 0, 0)
+    local c2 = self.shadow_vp * vmath.vector4(0, 0, 1, 0)
+    local c3 = self.shadow_vp * vmath.vector4(0, 0, 0, 1)
+    local r2 = vmath.vector4(c0.z, c1.z, c2.z, c3.z)
+    if self.shadow_adjusted_ndc then
+        local r3 = vmath.vector4(c0.w, c1.w, c2.w, c3.w)
+        r2 = r2 * 0.5 + r3 * 0.5
+    end
+    _G.shadow_r0 = vmath.vector4(c0.x, c1.x, c2.x, c3.x)
+    _G.shadow_r1 = vmath.vector4(c0.y, c1.y, c2.y, c3.y)
+    _G.shadow_r2 = r2
 end
 
 local function ensure_scene_rt(self, w, h)
@@ -134,6 +219,24 @@ function update(self)
 
     local vm = volumetric.current()
 
+    -- 0. Directional shadow map pass (uses the exact light matrix already pushed via go.set this frame)
+    if not _G.shadow_r0 then
+        update_shadow_matrix(self)
+    end
+    render.set_render_target(self.shadow_rt)
+    render.set_viewport(0, 0, SHADOW_SIZE, SHADOW_SIZE)
+    render.set_view(self.light_view)
+    render.set_projection(self.light_proj)
+    render.set_color_mask(true, true, true, true)
+    render.set_depth_mask(true)
+    render.clear({[graphics.BUFFER_TYPE_COLOR0_BIT] = SHADOW_CLEAR, [graphics.BUFFER_TYPE_DEPTH_BIT] = 1})
+    render.enable_state(graphics.STATE_DEPTH_TEST)
+    render.disable_state(graphics.STATE_CULL_FACE)
+    render.disable_state(graphics.STATE_BLEND)
+    render.enable_material("shadow")
+    render.draw(self.model_pred)
+    render.disable_material()
+
     render.set_render_target(self.scene_rt)
     render.set_color_mask(true, true, true, true)
     render.set_depth_mask(true)
@@ -160,11 +263,15 @@ function update(self)
     render.enable_state(graphics.STATE_DEPTH_TEST)
     render.enable_state(graphics.STATE_CULL_FACE)
     render.disable_state(graphics.STATE_BLEND)
+    -- Bind by sampler name. Ford/Seahawk materials already own tex0, and a unit bind
+    -- can miss the deck receiver if the model rebinds its own texture slots.
+    render.enable_texture("shadow_map", self.shadow_rt, graphics.BUFFER_TYPE_COLOR0_BIT)
     if (_G.show_outline or 0.0) > 0.5 then
         render.draw(self.model_pred)
     else
         render.draw(self.model_pred, self.frustum_opts)
     end
+    render.disable_texture("shadow_map")
 
     -- Preserve scene_rt.a (linear depth/occlusion mask) across all transparent underwater passes
     render.set_color_mask(true, true, true, false)
@@ -198,7 +305,9 @@ function update(self)
     render.draw(self.bubble_pred)
 
     -- 6. 3D Ocean Surface (animated waves, Kelvin wakes, Fresnel, Snell's window from below)
+    render.enable_texture("shadow_map", self.shadow_rt, graphics.BUFFER_TYPE_COLOR0_BIT)
     render.draw(self.water_pred)
+    render.disable_texture("shadow_map")
 
     -- 7. Breach & water-entry spray plumes (drawn above ocean surface)
     render.draw(self.splash_pred)
@@ -284,6 +393,9 @@ function update(self)
     render.disable_state(graphics.STATE_DEPTH_TEST)
     render.disable_state(graphics.STATE_CULL_FACE)
     render.draw(self.gui_pred, self.gui_opts)
+
+    -- Compute next frame's shadow matrix so scripts push matching shadow_r0..r2 via go.set before next Pass 0
+    update_shadow_matrix(self)
 end
 
 function on_message(self, message_id, message)

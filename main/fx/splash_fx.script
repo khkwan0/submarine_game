@@ -1,10 +1,26 @@
-go.property("max_particles", 120)
+go.property("max_particles", 260)
+
+local GRAVITY_FPS2 = 32.2
 
 function init(self)
     self.active = {}
     self.free = {}
-    self.col_vec = vmath.vector4(0.92, 0.97, 1.0, 0.8)
-    _G.last_splash = nil
+    self.col_vec = vmath.vector4(0.94, 0.98, 1.0, 0.8)
+    self.ripple_budget = 0
+    _G.splash_ripples = {}
+end
+
+local function queue_ripple(x, z, energy)
+    local q = _G.splash_ripples
+    if not q then
+        q = {}
+        _G.splash_ripples = q
+    end
+    q[#q + 1] = {
+        x = x,
+        z = z,
+        energy = math.max(0.08, energy or 0.4),
+    }
 end
 
 local function acquire_drop(self, pos, scale)
@@ -30,9 +46,9 @@ local function acquire_drop(self, pos, scale)
         age = 0.0,
         max_age = 1.5,
         start_size = 1.0,
-        end_size = 2.5,
+        end_size = 1.0,
         peak_alpha = 0.8,
-        gravity = 9.81,
+        ripple = 0.3,
     }
 end
 
@@ -45,63 +61,133 @@ local function release_drop(self, idx)
     self.free[#self.free + 1] = p
 end
 
+local function launch_drop(self, pos, vel, start_size, end_size, max_age, peak_alpha, ripple)
+    local p = acquire_drop(self, pos, start_size)
+    if not p then
+        return
+    end
+    p.pos.x, p.pos.y, p.pos.z = pos.x, pos.y, pos.z
+    p.vel.x, p.vel.y, p.vel.z = vel.x, vel.y, vel.z
+    p.age = 0.0
+    p.max_age = max_age
+    p.start_size = start_size
+    p.end_size = end_size
+    p.peak_alpha = peak_alpha
+    p.ripple = ripple
+    self.active[#self.active + 1] = p
+end
+
 local function spawn_splash(self, origin, obj_size, speed, kind)
-    -- Scale splash energy with both object size and speed
     local size_f = math.max(0.5, obj_size or 1.2)
     local speed_f = math.max(2.0, speed or 15.0)
-    -- Normalize energy: torpedo (1.2, 36) -> ~1.6; submarine (10.5, 14) -> ~4.4
     local energy = math.sqrt(size_f) * (0.45 + speed_f / 28.0)
+    queue_ripple(origin.x, origin.z, math.min(7.5, 1.1 + energy * 0.85))
 
-    -- Publish expanding surface foam ring to water_surface.script
-    _G.last_splash = {
-        x = origin.x,
-        z = origin.z,
-        energy = energy,
-        size = size_f,
-        seq = ((_G.last_splash and _G.last_splash.seq) or 0) + 1,
-    }
-
-    local count = math.min(64, math.max(18, math.floor(16 + energy * 11)))
+    local count = math.min(72, math.max(22, math.floor(18 + energy * 12)))
     local is_entry = (kind == "entry")
 
     for i = 1, count do
-        local ang = (i / count) * math.pi * 2.0 + (math.random() - 0.5) * 0.45
-        local is_plume = (i <= count * 0.35) -- inner tall vertical jet/plume vs outer crown spray
-        local ring_r = size_f * (is_plume and (0.10 + math.random() * 0.25) or (0.35 + math.random() * 0.55))
+        local ang = (i / count) * math.pi * 2.0 + (math.random() - 0.5) * 0.55
+        local is_sheet = (i <= count * 0.28)
+        local ring_r = size_f * (is_sheet and (0.08 + math.random() * 0.22) or (0.28 + math.random() * 0.62))
         local spawn_pos = vmath.vector3(
             origin.x + math.cos(ang) * ring_r,
-            origin.y + (math.random() * 0.4 * size_f),
+            origin.y + 0.15 + math.random() * 0.35,
             origin.z + math.sin(ang) * ring_r
         )
 
-        local start_size = (0.35 + math.random() * 0.55) * (0.55 + size_f * 0.38)
-        local end_size = start_size * (2.2 + math.random() * 1.4)
-        local p = acquire_drop(self, spawn_pos, start_size)
-        if p then
-            p.pos.x, p.pos.y, p.pos.z = spawn_pos.x, spawn_pos.y, spawn_pos.z
+        local up_v, out_v, start_size, end_size, alpha, ripple
+        if is_sheet then
+            local jet = is_entry and 1.18 or 1.0
+            up_v = (14.0 + math.random() * 16.0) * (0.55 + energy * 0.12) * jet
+            out_v = (3.0 + math.random() * 6.0) * (0.6 + energy * 0.08)
+            start_size = (1.6 + math.random() * 1.8) * (0.7 + size_f * 0.12)
+            end_size = start_size * (0.72 + math.random() * 0.18)
+            alpha = 0.78
+            ripple = 0.22 + energy * 0.04
+        else
+            up_v = (9.0 + math.random() * 14.0) * (0.55 + energy * 0.10)
+            out_v = (8.0 + math.random() * 14.0) * (0.55 + energy * 0.10)
+            start_size = (0.55 + math.random() * 0.85) * (0.75 + size_f * 0.08)
+            end_size = start_size * (0.55 + math.random() * 0.2)
+            alpha = 0.9
+            ripple = 0.12 + energy * 0.03
+        end
 
-            local up_v, out_v
-            if is_plume then
-                -- Central high-shooting water column (stronger on entry cavity collapse)
-                local jet_mult = is_entry and 1.25 or 1.0
-                up_v = (4.5 + math.random() * 5.0) * energy * jet_mult
-                out_v = (0.6 + math.random() * 1.6) * energy
-            else
-                -- Outward crown splash & mist collar
-                up_v = (2.2 + math.random() * 3.4) * energy
-                out_v = (2.4 + math.random() * 3.8) * energy
+        launch_drop(
+            self,
+            spawn_pos,
+            vmath.vector3(math.cos(ang) * out_v, up_v, math.sin(ang) * out_v),
+            start_size,
+            end_size,
+            0.7 + math.random() * 1.1,
+            alpha,
+            ripple
+        )
+    end
+end
+
+local function spawn_hull_slap(self, contacts)
+    if not contacts then
+        return
+    end
+    for i = 1, #contacts do
+        local c = contacts[i]
+        local speed = math.max(4.0, c.speed or 12.0)
+        local strength = math.min(1.8, 0.45 + speed / 22.0)
+        local side = c.side or 0.0
+        local ox = c.out_x or 0.0
+        local oz = c.out_z or 1.0
+        local olen = math.sqrt(ox * ox + oz * oz)
+        if olen < 0.001 then
+            ox, oz, olen = 0.0, 1.0, 1.0
+        end
+        ox, oz = ox / olen, oz / olen
+        if math.abs(side) < 0.1 then
+            -- Centerline hits throw spray to both sides.
+            ox, oz = -oz, ox
+        end
+
+        queue_ripple(c.x, c.z, math.min(8.0, 1.6 + strength * 2.4))
+
+        local drops = 7 + math.floor(strength * 5.0)
+        for n = 1, drops do
+            local sheet = (n <= 2)
+            local spread = (math.random() - 0.5) * 1.15
+            local dir_x = ox * math.cos(spread) - oz * math.sin(spread)
+            local dir_z = ox * math.sin(spread) + oz * math.cos(spread)
+            if math.abs(side) < 0.1 and (n % 2 == 0) then
+                dir_x, dir_z = -dir_x, -dir_z
             end
-
-            p.vel.x = math.cos(ang) * out_v
-            p.vel.y = up_v
-            p.vel.z = math.sin(ang) * out_v
-            p.age = 0.0
-            p.max_age = (0.9 + math.random() * 0.9) * math.min(2.2, 0.75 + energy * 0.25)
-            p.start_size = start_size
-            p.end_size = end_size
-            p.peak_alpha = is_plume and 0.85 or 0.72
-            p.gravity = is_plume and 9.81 or 7.5
-            self.active[#self.active + 1] = p
+            local spawn_pos = vmath.vector3(
+                c.x + dir_x * (0.4 + math.random() * 1.6),
+                0.2 + math.random() * 0.5,
+                c.z + dir_z * (0.4 + math.random() * 1.6)
+            )
+            local up_v = (12.0 + math.random() * 18.0) * strength * (sheet and 1.15 or 0.92)
+            local out_v = (8.0 + math.random() * 16.0) * strength
+            local start_size, end_size, alpha, ripple
+            if sheet then
+                start_size = 2.4 + math.random() * 3.2 * strength
+                end_size = start_size * 0.7
+                alpha = 0.7
+                ripple = 0.28
+            else
+                start_size = 0.7 + math.random() * 1.3
+                end_size = start_size * 0.58
+                alpha = 0.92
+                ripple = 0.16 + strength * 0.08
+            end
+            launch_drop(
+                self,
+                spawn_pos,
+                vmath.vector3(dir_x * out_v, up_v, dir_z * out_v),
+                start_size,
+                end_size,
+                0.65 + math.random() * 0.95,
+                alpha,
+                ripple
+            )
         end
     end
 end
@@ -109,46 +195,45 @@ end
 function on_message(self, message_id, message, sender)
     if message_id == hash("splash") then
         spawn_splash(self, message.pos, message.size, message.speed, message.kind)
+    elseif message_id == hash("hull_slap") then
+        spawn_hull_slap(self, message.contacts)
     end
 end
 
 function update(self, dt)
     if _G.paused then return end
 
-    local surface_y = 0.0 -- Sea level = y:0 everywhere
-    local air_drag = math.exp(-0.85 * dt)
+    self.ripple_budget = 6
+    local air_drag = math.exp(-0.55 * dt)
     local i = #self.active
     while i >= 1 do
         local p = self.active[i]
         p.age = p.age + dt
-        if p.age >= p.max_age then
+        p.vel.x = p.vel.x * air_drag
+        p.vel.z = p.vel.z * air_drag
+        p.vel.y = p.vel.y - GRAVITY_FPS2 * dt
+
+        p.pos.x = p.pos.x + p.vel.x * dt
+        p.pos.y = p.pos.y + p.vel.y * dt
+        p.pos.z = p.pos.z + p.vel.z * dt
+
+        local hit_water = (p.pos.y <= 0.0 and p.vel.y < 0.0)
+        if hit_water or p.age >= p.max_age then
+            if hit_water and self.ripple_budget > 0 then
+                queue_ripple(p.pos.x, p.pos.z, p.ripple or 0.2)
+                self.ripple_budget = self.ripple_budget - 1
+            end
             release_drop(self, i)
         else
-            p.vel.x = p.vel.x * air_drag
-            p.vel.z = p.vel.z * air_drag
-            p.vel.y = p.vel.y - p.gravity * dt
-
-            p.pos.x = p.pos.x + p.vel.x * dt
-            p.pos.y = p.pos.y + p.vel.y * dt
-            p.pos.z = p.pos.z + p.vel.z * dt
-
-            -- When falling mist hits the ocean surface, spread out slightly as surface foam
-            if p.pos.y < surface_y - 0.2 then
-                p.pos.y = surface_y - 0.2
-                p.vel.y = 0.0
-                p.vel.x = p.vel.x * 0.85
-                p.vel.z = p.vel.z * 0.85
-            end
-
             go.set_position(p.pos, p.id)
 
             local t = p.age / p.max_age
-            local sz = p.start_size + (p.end_size - p.start_size) * math.sqrt(t)
+            local sz = p.start_size + (p.end_size - p.start_size) * t
             go.set_scale(sz, p.id)
 
-            local fade_in = math.min(1.0, t / 0.10)
-            local fade_out = 1.0 - math.max(0.0, (t - 0.25) / 0.75)
-            self.col_vec.w = p.peak_alpha * fade_in * fade_out * fade_out
+            local fade_in = math.min(1.0, t / 0.06)
+            local fade_out = 1.0 - math.max(0.0, (t - 0.45) / 0.55)
+            self.col_vec.w = p.peak_alpha * fade_in * fade_out
             go.set(p.model_url, "splash_color", self.col_vec)
         end
         i = i - 1

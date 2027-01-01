@@ -2,10 +2,10 @@ name: "tomahawk"
 scale_along_z: 0
 embedded_instances {
   id: "tomahawk"
-  children: "fuselage"
   children: "booster"
   children: "casing_port"
   children: "casing_stbd"
+  children: "fuselage"
   children: "wing_port"
   children: "wing_stbd"
   data: "components {\n"
@@ -37,22 +37,6 @@ embedded_instances {
   "  component: \"/main/weapons/tomahawk/tomahawk_ignition.sound\"\n"
   "}\n"
   ""
-  position {
-    x: 0.0
-    y: 0.0
-    z: 0.0
-  }
-  rotation {
-    x: 0.0
-    y: 0.0
-    z: 0.0
-    w: 1.0
-  }
-  scale3 {
-    x: 1.0
-    y: 1.0
-    z: 1.0
-  }
 }
 embedded_instances {
   id: "fuselage"
@@ -61,8 +45,6 @@ embedded_instances {
   "  component: \"/main/weapons/tomahawk/tomahawk_fuselage.model\"\n"
   "}\n"
   ""
-  position { x: 0.0 y: 0.0 z: 0.0 }
-  rotation { x: 0.0 y: 0.0 z: 0.0 w: 1.0 }
 }
 embedded_instances {
   id: "booster"
@@ -71,8 +53,6 @@ embedded_instances {
   "  component: \"/main/weapons/tomahawk/tomahawk_booster.model\"\n"
   "}\n"
   ""
-  position { x: 0.0 y: 0.0 z: 0.0 }
-  rotation { x: 0.0 y: 0.0 z: 0.0 w: 1.0 }
 }
 embedded_instances {
   id: "casing_port"
@@ -81,8 +61,6 @@ embedded_instances {
   "  component: \"/main/weapons/tomahawk/tomahawk_casing_port.model\"\n"
   "}\n"
   ""
-  position { x: 0.0 y: 0.0 z: 0.0 }
-  rotation { x: 0.0 y: 0.0 z: 0.0 w: 1.0 }
 }
 embedded_instances {
   id: "casing_stbd"
@@ -91,8 +69,6 @@ embedded_instances {
   "  component: \"/main/weapons/tomahawk/tomahawk_casing_stbd.model\"\n"
   "}\n"
   ""
-  position { x: 0.0 y: 0.0 z: 0.0 }
-  rotation { x: 0.0 y: 0.0 z: 0.0 w: 1.0 }
 }
 embedded_instances {
   id: "wing_port"
@@ -106,7 +82,6 @@ embedded_instances {
     y: 0.097921
     z: -0.325911
   }
-  rotation { x: 0.0 y: 0.0 z: 0.0 w: 1.0 }
 }
 embedded_instances {
   id: "wing_stbd"
@@ -120,5 +95,4 @@ embedded_instances {
     y: 0.097921
     z: -0.325911
   }
-  rotation { x: 0.0 y: 0.0 z: 0.0 w: 1.0 }
 }

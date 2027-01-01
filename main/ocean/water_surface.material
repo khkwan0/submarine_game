@@ -25,6 +25,246 @@ vertex_constants {
     w: 2.0
   }
 }
+vertex_constants {
+  name: "splash_r0"
+  type: CONSTANT_TYPE_USER
+  value {
+    x: 0.0
+    y: 0.0
+    z: -99.0
+    w: 0.0
+  }
+}
+vertex_constants {
+  name: "splash_r1"
+  type: CONSTANT_TYPE_USER
+  value {
+    x: 0.0
+    y: 0.0
+    z: -99.0
+    w: 0.0
+  }
+}
+vertex_constants {
+  name: "splash_r2"
+  type: CONSTANT_TYPE_USER
+  value {
+    x: 0.0
+    y: 0.0
+    z: -99.0
+    w: 0.0
+  }
+}
+vertex_constants {
+  name: "splash_r3"
+  type: CONSTANT_TYPE_USER
+  value {
+    x: 0.0
+    y: 0.0
+    z: -99.0
+    w: 0.0
+  }
+}
+vertex_constants {
+  name: "splash_r4"
+  type: CONSTANT_TYPE_USER
+  value {
+    x: 0.0
+    y: 0.0
+    z: -99.0
+    w: 0.0
+  }
+}
+vertex_constants {
+  name: "splash_r5"
+  type: CONSTANT_TYPE_USER
+  value {
+    x: 0.0
+    y: 0.0
+    z: -99.0
+    w: 0.0
+  }
+}
+vertex_constants {
+  name: "splash_r6"
+  type: CONSTANT_TYPE_USER
+  value {
+    x: 0.0
+    y: 0.0
+    z: -99.0
+    w: 0.0
+  }
+}
+vertex_constants {
+  name: "splash_r7"
+  type: CONSTANT_TYPE_USER
+  value {
+    x: 0.0
+    y: 0.0
+    z: -99.0
+    w: 0.0
+  }
+}
+vertex_constants {
+  name: "wake_s0"
+  type: CONSTANT_TYPE_USER
+  value {
+    x: 0.0
+    y: 0.0
+    z: -99.0
+    w: 0.0
+  }
+}
+vertex_constants {
+  name: "wake_s1"
+  type: CONSTANT_TYPE_USER
+  value {
+    x: 0.0
+    y: 0.0
+    z: -99.0
+    w: 0.0
+  }
+}
+vertex_constants {
+  name: "wake_s2"
+  type: CONSTANT_TYPE_USER
+  value {
+    x: 0.0
+    y: 0.0
+    z: -99.0
+    w: 0.0
+  }
+}
+vertex_constants {
+  name: "wake_s3"
+  type: CONSTANT_TYPE_USER
+  value {
+    x: 0.0
+    y: 0.0
+    z: -99.0
+    w: 0.0
+  }
+}
+vertex_constants {
+  name: "wake_s4"
+  type: CONSTANT_TYPE_USER
+  value {
+    x: 0.0
+    y: 0.0
+    z: -99.0
+    w: 0.0
+  }
+}
+vertex_constants {
+  name: "wake_s5"
+  type: CONSTANT_TYPE_USER
+  value {
+    x: 0.0
+    y: 0.0
+    z: -99.0
+    w: 0.0
+  }
+}
+vertex_constants {
+  name: "wake_s6"
+  type: CONSTANT_TYPE_USER
+  value {
+    x: 0.0
+    y: 0.0
+    z: -99.0
+    w: 0.0
+  }
+}
+vertex_constants {
+  name: "wake_s7"
+  type: CONSTANT_TYPE_USER
+  value {
+    x: 0.0
+    y: 0.0
+    z: -99.0
+    w: 0.0
+  }
+}
+vertex_constants {
+  name: "wake_s8"
+  type: CONSTANT_TYPE_USER
+  value {
+    x: 0.0
+    y: 0.0
+    z: -99.0
+    w: 0.0
+  }
+}
+vertex_constants {
+  name: "wake_s9"
+  type: CONSTANT_TYPE_USER
+  value {
+    x: 0.0
+    y: 0.0
+    z: -99.0
+    w: 0.0
+  }
+}
+vertex_constants {
+  name: "wake_s10"
+  type: CONSTANT_TYPE_USER
+  value {
+    x: 0.0
+    y: 0.0
+    z: -99.0
+    w: 0.0
+  }
+}
+vertex_constants {
+  name: "wake_s11"
+  type: CONSTANT_TYPE_USER
+  value {
+    x: 0.0
+    y: 0.0
+    z: -99.0
+    w: 0.0
+  }
+}
+vertex_constants {
+  name: "wake_s12"
+  type: CONSTANT_TYPE_USER
+  value {
+    x: 0.0
+    y: 0.0
+    z: -99.0
+    w: 0.0
+  }
+}
+vertex_constants {
+  name: "wake_s13"
+  type: CONSTANT_TYPE_USER
+  value {
+    x: 0.0
+    y: 0.0
+    z: -99.0
+    w: 0.0
+  }
+}
+vertex_constants {
+  name: "wake_s14"
+  type: CONSTANT_TYPE_USER
+  value {
+    x: 0.0
+    y: 0.0
+    z: -99.0
+    w: 0.0
+  }
+}
+vertex_constants {
+  name: "wake_s15"
+  type: CONSTANT_TYPE_USER
+  value {
+    x: 0.0
+    y: 0.0
+    z: -99.0
+    w: 0.0
+  }
+}
 fragment_constants {
   name: "time"
   type: CONSTANT_TYPE_USER
@@ -46,7 +286,7 @@ fragment_constants {
   }
 }
 fragment_constants {
-  name: "wake_sub"
+  name: "wake0"
   type: CONSTANT_TYPE_USER
   value {
     x: 0.0
@@ -56,37 +296,117 @@ fragment_constants {
   }
 }
 fragment_constants {
-  name: "wake_sub_p"
+  name: "wake0_p"
   type: CONSTANT_TYPE_USER
   value {
-    x: 45.0
-    y: 20.0
-    z: 10.5
-    w: 138.0
+    x: 80.0
+    y: 0.0
+    z: 1.0
+    w: 1.0
   }
 }
 fragment_constants {
-  name: "wake_torp"
+  name: "wake0_q"
   type: CONSTANT_TYPE_USER
   value {
-    x: 35.0
-    y: -1313.6
+    x: 0.0
+    y: 1.0
     z: 0.0
     w: 1.0
   }
 }
 fragment_constants {
-  name: "wake_torp_p"
+  name: "wake1"
   type: CONSTANT_TYPE_USER
   value {
-    x: 33.0
-    y: 65.0
-    z: 1.0
-    w: 3.0
+    x: 0.0
+    y: 0.0
+    z: 0.0
+    w: 1.0
   }
 }
 fragment_constants {
-  name: "splash_ring"
+  name: "wake1_p"
+  type: CONSTANT_TYPE_USER
+  value {
+    x: 80.0
+    y: 0.0
+    z: 1.0
+    w: 1.0
+  }
+}
+fragment_constants {
+  name: "wake1_q"
+  type: CONSTANT_TYPE_USER
+  value {
+    x: 0.0
+    y: 1.0
+    z: 0.0
+    w: 1.0
+  }
+}
+fragment_constants {
+  name: "wake2"
+  type: CONSTANT_TYPE_USER
+  value {
+    x: 0.0
+    y: 0.0
+    z: 0.0
+    w: 1.0
+  }
+}
+fragment_constants {
+  name: "wake2_p"
+  type: CONSTANT_TYPE_USER
+  value {
+    x: 80.0
+    y: 0.0
+    z: 1.0
+    w: 1.0
+  }
+}
+fragment_constants {
+  name: "wake2_q"
+  type: CONSTANT_TYPE_USER
+  value {
+    x: 0.0
+    y: 1.0
+    z: 0.0
+    w: 1.0
+  }
+}
+fragment_constants {
+  name: "wake3"
+  type: CONSTANT_TYPE_USER
+  value {
+    x: 0.0
+    y: 0.0
+    z: 0.0
+    w: 1.0
+  }
+}
+fragment_constants {
+  name: "wake3_p"
+  type: CONSTANT_TYPE_USER
+  value {
+    x: 80.0
+    y: 0.0
+    z: 1.0
+    w: 1.0
+  }
+}
+fragment_constants {
+  name: "wake3_q"
+  type: CONSTANT_TYPE_USER
+  value {
+    x: 0.0
+    y: 1.0
+    z: 0.0
+    w: 1.0
+  }
+}
+fragment_constants {
+  name: "wake_s0"
   type: CONSTANT_TYPE_USER
   value {
     x: 0.0
@@ -94,4 +414,271 @@ fragment_constants {
     z: -99.0
     w: 0.0
   }
+}
+fragment_constants {
+  name: "wake_s1"
+  type: CONSTANT_TYPE_USER
+  value {
+    x: 0.0
+    y: 0.0
+    z: -99.0
+    w: 0.0
+  }
+}
+fragment_constants {
+  name: "wake_s2"
+  type: CONSTANT_TYPE_USER
+  value {
+    x: 0.0
+    y: 0.0
+    z: -99.0
+    w: 0.0
+  }
+}
+fragment_constants {
+  name: "wake_s3"
+  type: CONSTANT_TYPE_USER
+  value {
+    x: 0.0
+    y: 0.0
+    z: -99.0
+    w: 0.0
+  }
+}
+fragment_constants {
+  name: "wake_s4"
+  type: CONSTANT_TYPE_USER
+  value {
+    x: 0.0
+    y: 0.0
+    z: -99.0
+    w: 0.0
+  }
+}
+fragment_constants {
+  name: "wake_s5"
+  type: CONSTANT_TYPE_USER
+  value {
+    x: 0.0
+    y: 0.0
+    z: -99.0
+    w: 0.0
+  }
+}
+fragment_constants {
+  name: "wake_s6"
+  type: CONSTANT_TYPE_USER
+  value {
+    x: 0.0
+    y: 0.0
+    z: -99.0
+    w: 0.0
+  }
+}
+fragment_constants {
+  name: "wake_s7"
+  type: CONSTANT_TYPE_USER
+  value {
+    x: 0.0
+    y: 0.0
+    z: -99.0
+    w: 0.0
+  }
+}
+fragment_constants {
+  name: "wake_s8"
+  type: CONSTANT_TYPE_USER
+  value {
+    x: 0.0
+    y: 0.0
+    z: -99.0
+    w: 0.0
+  }
+}
+fragment_constants {
+  name: "wake_s9"
+  type: CONSTANT_TYPE_USER
+  value {
+    x: 0.0
+    y: 0.0
+    z: -99.0
+    w: 0.0
+  }
+}
+fragment_constants {
+  name: "wake_s10"
+  type: CONSTANT_TYPE_USER
+  value {
+    x: 0.0
+    y: 0.0
+    z: -99.0
+    w: 0.0
+  }
+}
+fragment_constants {
+  name: "wake_s11"
+  type: CONSTANT_TYPE_USER
+  value {
+    x: 0.0
+    y: 0.0
+    z: -99.0
+    w: 0.0
+  }
+}
+fragment_constants {
+  name: "wake_s12"
+  type: CONSTANT_TYPE_USER
+  value {
+    x: 0.0
+    y: 0.0
+    z: -99.0
+    w: 0.0
+  }
+}
+fragment_constants {
+  name: "wake_s13"
+  type: CONSTANT_TYPE_USER
+  value {
+    x: 0.0
+    y: 0.0
+    z: -99.0
+    w: 0.0
+  }
+}
+fragment_constants {
+  name: "wake_s14"
+  type: CONSTANT_TYPE_USER
+  value {
+    x: 0.0
+    y: 0.0
+    z: -99.0
+    w: 0.0
+  }
+}
+fragment_constants {
+  name: "wake_s15"
+  type: CONSTANT_TYPE_USER
+  value {
+    x: 0.0
+    y: 0.0
+    z: -99.0
+    w: 0.0
+  }
+}
+fragment_constants {
+  name: "splash_r0"
+  type: CONSTANT_TYPE_USER
+  value {
+    x: 0.0
+    y: 0.0
+    z: -99.0
+    w: 0.0
+  }
+}
+fragment_constants {
+  name: "splash_r1"
+  type: CONSTANT_TYPE_USER
+  value {
+    x: 0.0
+    y: 0.0
+    z: -99.0
+    w: 0.0
+  }
+}
+fragment_constants {
+  name: "splash_r2"
+  type: CONSTANT_TYPE_USER
+  value {
+    x: 0.0
+    y: 0.0
+    z: -99.0
+    w: 0.0
+  }
+}
+fragment_constants {
+  name: "splash_r3"
+  type: CONSTANT_TYPE_USER
+  value {
+    x: 0.0
+    y: 0.0
+    z: -99.0
+    w: 0.0
+  }
+}
+fragment_constants {
+  name: "splash_r4"
+  type: CONSTANT_TYPE_USER
+  value {
+    x: 0.0
+    y: 0.0
+    z: -99.0
+    w: 0.0
+  }
+}
+fragment_constants {
+  name: "splash_r5"
+  type: CONSTANT_TYPE_USER
+  value {
+    x: 0.0
+    y: 0.0
+    z: -99.0
+    w: 0.0
+  }
+}
+fragment_constants {
+  name: "splash_r6"
+  type: CONSTANT_TYPE_USER
+  value {
+    x: 0.0
+    y: 0.0
+    z: -99.0
+    w: 0.0
+  }
+}
+fragment_constants {
+  name: "splash_r7"
+  type: CONSTANT_TYPE_USER
+  value {
+    x: 0.0
+    y: 0.0
+    z: -99.0
+    w: 0.0
+  }
+}
+fragment_constants {
+  name: "shadow_r0"
+  type: CONSTANT_TYPE_USER
+  value {
+    x: 0.0
+    y: 0.0
+    z: 0.0
+    w: 0.0
+  }
+}
+fragment_constants {
+  name: "shadow_r1"
+  type: CONSTANT_TYPE_USER
+  value {
+    x: 0.0
+    y: 0.0
+    z: 0.0
+    w: 0.0
+  }
+}
+fragment_constants {
+  name: "shadow_r2"
+  type: CONSTANT_TYPE_USER
+  value {
+    x: 0.0
+    y: 0.0
+    z: 0.0
+    w: 0.0
+  }
+}
+samplers {
+  name: "shadow_map"
+  wrap_u: WRAP_MODE_CLAMP_TO_EDGE
+  wrap_v: WRAP_MODE_CLAMP_TO_EDGE
+  filter_min: FILTER_MODE_MIN_NEAREST
+  filter_mag: FILTER_MODE_MAG_NEAREST
 }

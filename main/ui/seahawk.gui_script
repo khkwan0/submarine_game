@@ -1,0 +1,73 @@
+-- Seahawk (MH-60R) flight HUD GUI script
+local registry = require("main.core.registry")
+
+local function is_seahawk_focused()
+    if _G.focus_kind ~= "reg" or not _G.focus_reg_id then
+        return false
+    end
+    local obj = registry.get(_G.focus_reg_id)
+    return obj ~= nil and obj.class == "mh60_seahawk"
+end
+
+function init(self)
+    local w = gui.get_width()
+    local h = gui.get_height()
+
+    self.root = gui.new_box_node(vmath.vector3(0, 0, 0), vmath.vector3(1, 1, 1))
+    gui.set_color(self.root, vmath.vector4(0, 0, 0, 0))
+    gui.set_enabled(self.root, false)
+
+    -- Top-center header bar
+    local hdr_bg = gui.new_box_node(vmath.vector3(w * 0.5, h - 24, 0), vmath.vector3(340, 26, 0))
+    gui.set_color(hdr_bg, vmath.vector4(0.05, 0.14, 0.20, 0.88))
+    gui.set_parent(hdr_bg, self.root)
+
+    local hdr_txt = gui.new_text_node(vmath.vector3(0, 0, 0), "MH-60R SEAHAWK  |  FLIGHT CONTROL")
+    gui.set_font(hdr_txt, "default")
+    gui.set_scale(hdr_txt, vmath.vector3(0.75, 0.75, 1))
+    gui.set_color(hdr_txt, vmath.vector4(0.75, 0.94, 1.0, 1.0))
+    gui.set_parent(hdr_txt, hdr_bg)
+
+    -- Telemetry readout box (top-left)
+    local tel_bg = gui.new_box_node(vmath.vector3(132, h - 56, 0), vmath.vector3(240, 86, 0))
+    gui.set_color(tel_bg, vmath.vector4(0.05, 0.14, 0.20, 0.84))
+    gui.set_parent(tel_bg, self.root)
+
+    self.tel_txt = gui.new_text_node(vmath.vector3(-106, 0, 0), "")
+    gui.set_font(self.tel_txt, "default")
+    gui.set_pivot(self.tel_txt, gui.PIVOT_W)
+    gui.set_scale(self.tel_txt, vmath.vector3(0.72, 0.72, 1))
+    gui.set_color(self.tel_txt, vmath.vector4(0.82, 0.98, 0.86, 1.0))
+    gui.set_parent(self.tel_txt, tel_bg)
+
+    -- Bottom control hints bar
+    local hint_bg = gui.new_box_node(vmath.vector3(w * 0.5, 32, 0), vmath.vector3(680, 30, 0))
+    gui.set_color(hint_bg, vmath.vector4(0.05, 0.14, 0.20, 0.86))
+    gui.set_parent(hint_bg, self.root)
+
+    local hint_txt = gui.new_text_node(vmath.vector3(0, 0, 0),
+        "W/S: PITCH+FWD/BACK   A/D: BANK+STRAFE   Q/E: YAW   SHIFT/CTRL: ALT   R: SUB")
+    gui.set_font(hint_txt, "default")
+    gui.set_scale(hint_txt, vmath.vector3(0.68, 0.68, 1))
+    gui.set_color(hint_txt, vmath.vector4(0.80, 0.92, 0.98, 0.95))
+    gui.set_parent(hint_txt, hint_bg)
+end
+
+function update(self, dt)
+    local active = is_seahawk_focused()
+    gui.set_enabled(self.root, active)
+    if not active then
+        return
+    end
+    local hud = _G.seahawk_hud
+    if hud then
+        gui.set_text(self.tel_txt, string.format(
+            "HDG: %03d deg\nALT: %d ft\nSPD: %.1f kts\nPITCH: %+.1f   ROLL: %+.1f",
+            math.floor((hud.hdg_deg or 0.0) + 0.5) % 360,
+            math.floor((hud.alt_ft or 0.0) + 0.5),
+            hud.spd_kts or 0.0,
+            hud.pitch_deg or 0.0,
+            hud.roll_deg or 0.0
+        ))
+    end
+end

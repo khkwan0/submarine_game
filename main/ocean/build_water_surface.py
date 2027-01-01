@@ -2,7 +2,7 @@
 """Regenerate the camera-centered ocean disc used by water_surface.model.
 
 The mesh is a radial grid: dense near the camera so Gerstner swell can
-silhouette, coarser toward the 2450 ft horizon. Rest pose stays at y = 0;
+silhouette, coarser toward the 24500 ft horizon. Rest pose stays at y = 0;
 runtime waves are applied in water_surface.vp.
 
 Run:
@@ -16,15 +16,20 @@ import struct
 
 OUT_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "water_surface.glb")
 
-RADIUS_FT = 2450.0
-SEGMENTS = 128
+RADIUS_FT = 24500.0
+SEGMENTS = 1024
 # Radial bands: (end_radius_ft, spacing_ft). Near-camera rings stay tight
 # enough to carry sea-state swell; far rings only need the long primary swell.
+# Keep mid-range spacing under ~1/4 of the sea-state swell so a distance band
+# cannot beat against the ring spacing. water_surface.vp/.fp mirror these bands.
 RADIAL_BANDS = (
     (240.0, 6.0),
     (700.0, 12.0),
-    (1450.0, 26.0),
-    (RADIUS_FT, 50.0),
+    (1800.0, 18.0),
+    (4500.0, 22.0),
+    (9000.0, 32.0),
+    (16000.0, 56.0),
+    (RADIUS_FT, 90.0),
 )
 
 

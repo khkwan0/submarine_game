@@ -1,1 +1,5 @@
 script: "/main/core/underwater.render_script"
+materials {
+  name: "shadow"
+  material: "/main/fx/shadow.material"
+}

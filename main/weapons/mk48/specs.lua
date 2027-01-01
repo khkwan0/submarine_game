@@ -3,6 +3,17 @@ local M = {
     class = "mk48",
     name = "Mk 48 ADCAP",
 
+    -- Near-surface wake. Heading 0 faces +Z.
+    wake = {
+        enabled = true,
+        beam_ft = 1.15,
+        half_len_ft = 3.0,
+        foam = 0.90,
+        persist_sec = 7.0,
+        screws = 1,
+        heading = "plus_z",
+    },
+
     -- Radiated acoustic Source Levels (dB re 1 uPa @ 1 m)
     acoustics = {
         broadband_db = 148.0,

@@ -1,0 +1,10 @@
+mesh: "/assets/ships/ford/ford_side_decals.glb"
+name: "ford_side_decals"
+materials {
+  name: "default"
+  material: "/main/ships/ford/ford_decal.material"
+  textures {
+    sampler: "tex0"
+    texture: "/assets/ships/ford/ford_decals.png"
+  }
+}

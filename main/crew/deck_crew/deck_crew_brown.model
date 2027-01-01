@@ -1,0 +1,13 @@
+mesh: "/assets/crew/deck_crew/deck_crew_brown.glb"
+name: "deck_crew_brown"
+skeleton: "/assets/crew/deck_crew/deck_crew_brown.glb"
+animations: "/assets/crew/deck_crew/deck_crew_brown.glb"
+default_animation: "idle"
+materials {
+  name: "default"
+  material: "/builtins/materials/model_skinned.material"
+  textures {
+    sampler: "tex0"
+    texture: "/assets/crew/deck_crew/deck_crew_palette_brown.png"
+  }
+}

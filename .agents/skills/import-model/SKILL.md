@@ -41,6 +41,8 @@ Follow this workflow whenever adding a new `.glb`, re-exporting an updated `.glb
    - Every expected `<prefix>_<part>.glb` is regenerated cleanly with non-zero vertices and expected bounding boxes.
    - Missing optional nodes warn clearly rather than silently overwriting good files with empty meshes.
    - Print extracted pivot / muzzle / tube coordinates if Defold `.collection` or `specs.lua` values depend on them.
+   - Ford markings are authored in `ford_v2.blend` by `assets/ships/ford/apply_ford_markings.py`, which also exports `assets/ships/ford/ford.glb`. `split_ford.py` imports `ford_deck_marks` into the palette, preserves `ford_side_decals` UVs, and extracts the embedded atlas to `ford_decals.png`. Keep `specs.catapults` aligned with the catapult layout printed by the splitter.
+   - `apply_ford_markings.py` also calls `ford_anchors.ensure_bow_anchors()`. That restores `ford_lower_hull` from the hidden `ford_lower_hull_basis`, subdivides the bow cheek, cuts the hawse seats, pipes, and upper openings, and rebuilds `ford_bow_anchors`. `split_ford.py` merges `ford_bow_anchors` into `ford_body.glb`. Do not export the hidden basis.
 
 ## 3. Sync Defold References & Invariants
 1. If pivots, part names, or bounds changed, update the matching `.model`, `.collection`, `specs.lua`, and class `.script` files under `main/<category>/<class>/`.

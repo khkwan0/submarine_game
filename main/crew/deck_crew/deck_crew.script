@@ -1,0 +1,13 @@
+-- Plays a looping skeletal animation on a flight deck crewman #model.
+go.property("anim", hash("idle"))
+go.property("speed", 1.0)
+
+function init(self)
+    local anim = self.anim
+    if anim then
+        model.play_anim("#model", anim, go.PLAYBACK_LOOP_FORWARD, {
+            blend_duration = 0.2,
+            playback_rate = self.speed,
+        })
+    end
+end

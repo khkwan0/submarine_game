@@ -1,0 +1,10 @@
+mesh: "/assets/ships/ford/ford_elevator_1.glb"
+name: "ford_elevator_1"
+materials {
+  name: "default"
+  material: "/main/ships/ford/ford.material"
+  textures {
+    sampler: "tex0"
+    texture: "/assets/ships/ford/ford_palette.png"
+  }
+}

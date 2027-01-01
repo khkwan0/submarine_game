@@ -1,0 +1,464 @@
+-- USS Gerald R. Ford (CVN-78) carrier script
+-- Drives the 3 aircraft elevators (2 starboard forward, 1 port aft), 4 counter-rotating
+-- propellers, and syncs hull/uniforms with world_object.
+local world_object = require("main.core.world_object")
+
+go.property("auto_cycle", false)
+go.property("elevator_travel_y", 9.6)       -- flight deck (19.8) -> hangar deck (10.2)
+go.property("elevator_transit_sec", 8.0)    -- seconds for a full raise or lower
+go.property("prop_power", 0.75)             -- 0..1.5 shaft power (drives spin & prop_distort wash)
+go.property("prop_spin_speed", 6.5)         -- rad/s at 1.0 power
+go.property("rudder_deg", 0.0)              -- ordered rudder angle in degrees (-35..+35, + = starboard turn)
+go.property("max_rudder_deg", 35.0)
+go.property("rudder_slew_dps", 12.0)        -- rudder hydraulic slew rate (deg/s)
+
+local MODEL_SCALE = 3.28084 -- meters -> feet (matches ford scale3 in main.collection)
+local FLIGHT_DECK_Y = 19.8 * MODEL_SCALE -- 64.96 ft above waterline
+
+-- Exact top flight-deck perimeter from assets/ships/ford/ford.glb (ship-local feet, -Z bow / +Z stern / +X stbd)
+local FLIGHT_DECK_POLY = {
+    { -141.08, -170.60 },
+    { -141.08, -144.36 },
+    { -120.73,  131.23 },
+    { -108.27,  301.84 },
+    {  -70.54,  301.84 },
+    {  -70.54,  387.14 },
+    { -108.27,  387.14 },
+    {  -86.94,  439.63 },
+    {  -70.54,  546.26 },
+    {   90.22,  546.26 },
+    {  106.63,  479.00 },
+    {  114.83,  436.35 },
+    {  114.83,  328.08 },
+    {  114.83,  242.78 },
+    {  114.83,   59.06 },
+    {   72.18,   59.06 },
+    {   72.18,  -26.25 },
+    {  114.83,  -26.25 },
+    {  114.83,  -91.86 },
+    {   72.18,  -91.86 },
+    {   72.18, -177.17 },
+    {  114.83, -177.17 },
+    {  114.83, -216.54 },
+    {  103.35, -255.91 },
+    {   70.54, -314.96 },
+    {   62.34, -367.45 },
+    {   55.12, -459.32 },
+    {   48.56, -546.26 },
+    {  -48.56, -546.26 },
+    {  -55.12, -459.32 },
+    {  -62.34, -367.45 },
+    {  -70.54, -314.96 },
+    { -106.63, -242.78 },
+}
+
+-- Elevator platform footprints in ship-local feet (matched to ford_elevator_1/2/3 in ford.glb)
+local ELEVATOR_RECTS_FT = {
+    { xmin =   71.50, xmax =  114.83, zmin = -177.17, zmax =  -91.86 },
+    { xmin =   71.50, xmax =  114.83, zmin =  -26.25, zmax =   59.06 },
+    { xmin = -108.27, xmax =  -69.80, zmin =  301.84, zmax =  387.14 },
+}
+
+-- Island superstructure exclusion box in ship-local feet
+local ISLAND_AABB_FT = {
+    xmin = 65.0, xmax = 127.0,
+    ymin = 60.0, ymax = 222.0,
+    zmin = 232.0, zmax = 341.0,
+}
+
+local ELEVATOR_SPECS = {
+    { id = "ford_elevator_1", go_url = "/ford_elevator_1", model_url = "/ford_elevator_1#model", base = vmath.vector3( 28.395, 19.8, -41.0), hold_init = 2.0 },
+    { id = "ford_elevator_2", go_url = "/ford_elevator_2", model_url = "/ford_elevator_2#model", base = vmath.vector3( 28.395, 19.8,   5.0), hold_init = 9.0 },
+    { id = "ford_elevator_3", go_url = "/ford_elevator_3", model_url = "/ford_elevator_3#model", base = vmath.vector3(-27.145, 19.8, 105.0), hold_init = 16.0 },
+}
+
+local PROP_SPECS = {
+    { id = "ford_prop_port_out", go_url = "/ford_prop_port_out", model_url = "/ford_prop_port_out#model", dir =  1.0, phase = 0.0 },
+    { id = "ford_prop_port_in",  go_url = "/ford_prop_port_in",  model_url = "/ford_prop_port_in#model",  dir =  1.0, phase = 0.7 },
+    { id = "ford_prop_stbd_in",  go_url = "/ford_prop_stbd_in",  model_url = "/ford_prop_stbd_in#model",  dir = -1.0, phase = 1.4 },
+    { id = "ford_prop_stbd_out", go_url = "/ford_prop_stbd_out", model_url = "/ford_prop_stbd_out#model", dir = -1.0, phase = 2.1 },
+}
+
+local RUDDER_SPECS = {
+    { id = "ford_rudder_port", go_url = "/ford_rudder_port", model_url = "/ford_rudder_port#model" },
+    { id = "ford_rudder_stbd", go_url = "/ford_rudder_stbd", model_url = "/ford_rudder_stbd#model" },
+}
+
+local function smoothstep(t)
+    t = math.max(0.0, math.min(1.0, t))
+    return t * t * (3.0 - 2.0 * t)
+end
+
+local function point_in_poly(px, pz, poly)
+    local inside = false
+    local j = #poly
+    for i = 1, #poly do
+        local xi, zi = poly[i][1], poly[i][2]
+        local xj, zj = poly[j][1], poly[j][2]
+        if (zi > pz) ~= (zj > pz) then
+            local x_int = (xj - xi) * (pz - zi) / (zj - zi) + xi
+            if px < x_int then
+                inside = not inside
+            end
+        end
+        j = i
+    end
+    return inside
+end
+
+local function make_deck_query(self)
+    return function(lx, lz)
+        if lx < -142.0 or lx > 116.0 or lz < -548.0 or lz > 548.0 then
+            return nil
+        end
+        if self.elevators then
+            for i, rect in ipairs(ELEVATOR_RECTS_FT) do
+                if lx >= rect.xmin and lx <= rect.xmax and lz >= rect.zmin and lz <= rect.zmax then
+                    local el = self.elevators[i]
+                    if el then
+                        local y_off = -smoothstep(el.progress) * self.elevator_travel_y
+                        return (el.base.y + y_off) * MODEL_SCALE
+                    end
+                    return FLIGHT_DECK_Y
+                end
+            end
+        end
+        if point_in_poly(lx, lz, FLIGHT_DECK_POLY) then
+            return FLIGHT_DECK_Y
+        end
+        return nil
+    end
+end
+
+local function child_model_url(instances, id, fallback)
+    if instances and instances[hash("/" .. id)] then
+        return msg.url(nil, instances[hash("/" .. id)], "model")
+    end
+    return fallback
+end
+
+local function bind_parts(self, instances)
+    self.part_models = {
+        "#model",
+        child_model_url(instances, "ford_deck_marks", "/ford_deck_marks#model"),
+        child_model_url(instances, "ford_side_decals", "/ford_side_decals#model"),
+    }
+    self.elevators = {}
+    for i, spec in ipairs(ELEVATOR_SPECS) do
+        local gid = (instances and instances[hash("/" .. spec.id)]) or spec.go_url
+        local murl = (instances and instances[hash("/" .. spec.id)])
+            and msg.url(nil, instances[hash("/" .. spec.id)], "model")
+            or spec.model_url
+        self.part_models[#self.part_models + 1] = murl
+        self.elevators[i] = {
+            go_url = gid,
+            model_url = murl,
+            base = vmath.vector3(spec.base.x, spec.base.y, spec.base.z),
+            progress = 0.0,     -- 0 = flight deck (up), 1 = hangar deck (down)
+            target = 0.0,
+            hold_timer = spec.hold_init,
+        }
+        go.set_position(self.elevators[i].base, gid)
+    end
+
+    self.props = {}
+    for i, spec in ipairs(PROP_SPECS) do
+        local gid = (instances and instances[hash("/" .. spec.id)]) or spec.go_url
+        local murl = (instances and instances[hash("/" .. spec.id)])
+            and msg.url(nil, instances[hash("/" .. spec.id)], "model")
+            or spec.model_url
+        self.part_models[#self.part_models + 1] = murl
+        self.props[i] = {
+            go_url = gid,
+            model_url = murl,
+            dir = spec.dir,
+            angle = spec.phase,
+        }
+    end
+
+    self.rudders = {}
+    for i, spec in ipairs(RUDDER_SPECS) do
+        local gid = (instances and instances[hash("/" .. spec.id)]) or spec.go_url
+        local murl = (instances and instances[hash("/" .. spec.id)])
+            and msg.url(nil, instances[hash("/" .. spec.id)], "model")
+            or spec.model_url
+        self.part_models[#self.part_models + 1] = murl
+        self.rudders[i] = {
+            go_url = gid,
+            model_url = murl,
+        }
+    end
+end
+
+-- Model bow is local -Z. Compass heading 0 faces world +Z (same as the submarine),
+-- so the hull is yawed by 180° - heading_deg.
+local function apply_heading_rotation(self)
+    go.set_rotation(vmath.quat_rotation_y(math.pi - math.rad(self.heading_deg or 0.0)))
+end
+
+local function adopt_spawn_heading(self)
+    if self.spawn_heading_adopted then
+        return
+    end
+    local entry = world_object.get_entry(self)
+    if entry and entry.heading_deg ~= nil then
+        self.heading_deg = (tonumber(entry.heading_deg) or 0.0) % 360.0
+        self.spawn_heading_adopted = true
+        _G.ford_heading_deg = self.heading_deg
+        apply_heading_rotation(self)
+    end
+end
+
+local function publish_elevator_state(self)
+    local out = {}
+    for i, el in ipairs(self.elevators) do
+        local state = "moving"
+        if el.progress <= 0.001 and el.target <= 0.001 then
+            state = "up"
+        elseif el.progress >= 0.999 and el.target >= 0.999 then
+            state = "down"
+        end
+        out[i] = {
+            state = state,
+            target = (el.target > 0.5) and "down" or "up",
+            progress = el.progress,
+        }
+    end
+    _G.ford_elevators = out
+end
+
+local function command_elevator(self, index, state)
+    local lo, hi = 1, #self.elevators
+    if index and index >= 1 and index <= #self.elevators then
+        lo, hi = index, index
+    end
+    for i = lo, hi do
+        local el = self.elevators[i]
+        if state == "up" then
+            el.target = 0.0
+        elseif state == "down" then
+            el.target = 1.0
+        else
+            el.target = (el.target < 0.5) and 1.0 or 0.0
+        end
+    end
+    publish_elevator_state(self)
+end
+
+function init(self)
+    self.cur_prop_power = self.prop_power
+    self.cur_speed_kts = self.prop_power * 20.0
+    self.heading_deg = 0.0
+    self.cur_rudder_deg = self.rudder_deg
+    self.target_rudder_deg = self.rudder_deg
+    self.manual_rudder = false
+    self.prev_yaw_rad = nil
+    _G.ford_bell = _G.ford_bell or self.prop_power
+    _G.ford_rudder_order = _G.ford_rudder_order or 0.0
+    _G.ford_rudder_deg = self.cur_rudder_deg
+    _G.ford_rudder_angle_norm = -self.cur_rudder_deg / math.max(1.0, self.max_rudder_deg)
+    _G.ford_speed_kts = self.cur_speed_kts
+    _G.ford_heading_deg = self.heading_deg
+    _G.ford_turn_rate_dps = 0.0
+    self.get_deck_y = make_deck_query(self)
+    local entry = world_object.init(self, {
+        id = "ford",
+        class = "ford",
+        kind = "SHIP",
+        faction = "friendly",
+        role = "friendly_ship",
+        posture = "passive",
+        apply_level_pos = false,
+    })
+    if entry then
+        entry.get_deck_y = self.get_deck_y
+        entry.deck_obstacle_aabb = ISLAND_AABB_FT
+    end
+    local p = go.get_position()
+    _G.ford_x = p.x
+    _G.ford_z = p.z
+    bind_parts(self, nil)
+    publish_elevator_state(self)
+    adopt_spawn_heading(self)
+    apply_heading_rotation(self)
+end
+
+function update(self, dt)
+    adopt_spawn_heading(self)
+    if self.part_models then
+        world_object.apply_underwater_uniforms(self.part_models)
+    end
+
+    local destroyed = world_object.is_destroyed(self)
+    if _G.ford_bell ~= nil then
+        self.prop_power = math.max(-0.5, math.min(1.5, tonumber(_G.ford_bell) or 0.0))
+    end
+    if _G.ford_rudder_order ~= nil then
+        self.manual_rudder = true
+        -- _G.ford_rudder_order matches the shared rudder slider (+ = left/port, - = right/starboard),
+        -- while target_rudder_deg is + = starboard turn / - = port turn.
+        self.target_rudder_deg = math.max(-self.max_rudder_deg, math.min(self.max_rudder_deg, -(tonumber(_G.ford_rudder_order) or 0.0) * self.max_rudder_deg))
+    end
+    local eff_power = destroyed and 0.0 or (self.prop_power * world_object.speed_multiplier(self))
+    local turn_rate_dps = 0.0
+
+    if not _G.paused then
+        -- Smooth shaft spool / ship inertia toward ordered bell
+        local ease = 1.0 - math.exp(-1.2 * dt)
+        self.cur_prop_power = self.cur_prop_power + (eff_power - self.cur_prop_power) * ease
+        self.cur_speed_kts = destroyed and 0.0 or (self.cur_prop_power * 20.0)
+
+        -- Spin all 4 counter-rotating propellers as a function of Ford's actual speed
+        if math.abs(self.cur_speed_kts) > 0.01 then
+            local speed_norm = self.cur_speed_kts / 20.0
+            local dtheta = self.prop_spin_speed * speed_norm * dt
+            for _, p in ipairs(self.props) do
+                p.angle = (p.angle + dtheta * p.dir) % (math.pi * 2.0)
+                go.set_rotation(vmath.quat_rotation_z(p.angle), p.go_url)
+            end
+        end
+
+        -- Pivot twin rudders around local Y rudder stock axis
+        if not destroyed then
+            local desired_deg = self.manual_rudder and self.target_rudder_deg or 0.0
+            local rdiff = desired_deg - self.cur_rudder_deg
+            local rstep = self.rudder_slew_dps * dt
+            if math.abs(rdiff) <= rstep then
+                self.cur_rudder_deg = desired_deg
+            else
+                self.cur_rudder_deg = self.cur_rudder_deg + (rdiff > 0 and rstep or -rstep)
+            end
+            if self.rudders then
+                local rquat = vmath.quat_rotation_y(math.rad(self.cur_rudder_deg))
+                for _, r in ipairs(self.rudders) do
+                    go.set_rotation(rquat, r.go_url)
+                end
+            end
+
+            -- Integrate heading and world position
+            local spd_eff = math.max(-1.0, math.min(1.5, self.cur_speed_kts / 20.0))
+            turn_rate_dps = self.cur_rudder_deg * spd_eff * 0.18
+            self.heading_deg = (self.heading_deg + turn_rate_dps * dt) % 360.0
+            apply_heading_rotation(self)
+
+            local fwd_rad = math.rad(self.heading_deg)
+            local speed_fps = self.cur_speed_kts * 1.68781
+            local pos = go.get_position()
+            -- Heading 0 faces +Z, matching the submarine and HUD compass.
+            pos.x = pos.x - math.sin(fwd_rad) * speed_fps * dt
+            pos.z = pos.z + math.cos(fwd_rad) * speed_fps * dt
+            go.set_position(pos)
+        end
+
+        if not destroyed then
+            local rate = 1.0 / math.max(0.5, self.elevator_transit_sec)
+            for _, el in ipairs(self.elevators) do
+                local diff = el.target - el.progress
+                if math.abs(diff) > 0.0005 then
+                    local step = rate * dt
+                    if math.abs(diff) <= step then
+                        el.progress = el.target
+                        el.hold_timer = 10.0
+                    else
+                        el.progress = el.progress + (diff > 0 and step or -step)
+                    end
+                    local y_off = -smoothstep(el.progress) * self.elevator_travel_y
+                    go.set_position(vmath.vector3(el.base.x, el.base.y + y_off, el.base.z), el.go_url)
+                elseif self.auto_cycle then
+                    el.hold_timer = el.hold_timer - dt
+                    if el.hold_timer <= 0.0 then
+                        el.target = (el.target < 0.5) and 1.0 or 0.0
+                    end
+                end
+            end
+            publish_elevator_state(self)
+        end
+    end
+
+    local pos = go.get_position()
+    _G.ford_x = pos.x
+    _G.ford_z = pos.z
+    _G.ford_speed_kts = self.cur_speed_kts
+    _G.ford_heading_deg = self.heading_deg
+    _G.ford_rudder_deg = self.cur_rudder_deg
+    _G.ford_rudder_angle_norm = -self.cur_rudder_deg / math.max(1.0, self.max_rudder_deg)
+    _G.ford_turn_rate_dps = turn_rate_dps
+
+    local spd_abs = math.abs(self.cur_speed_kts or 0.0)
+    local cav = 0.0
+    if spd_abs > 8.0 then
+        cav = math.min(1.0, (spd_abs - 8.0) / 16.0)
+    end
+    world_object.sync(self, {
+        speed_kts = self.cur_speed_kts,
+        heading_deg = self.heading_deg,
+        turn_rate_dps = turn_rate_dps,
+        cavitation = cav,
+    })
+    local entry = world_object.get_entry(self)
+    if entry then
+        entry.x, entry.y, entry.z = pos.x, pos.y, pos.z
+        entry.get_deck_y = self.get_deck_y
+        entry.deck_obstacle_aabb = ISLAND_AABB_FT
+    end
+
+    msg.post("/camera", "sync_ford_pos", { pos = pos })
+end
+
+function on_message(self, message_id, message, sender)
+    if message_id == hash("spawn_init") then
+        if message and message.id then
+            self.obj_id = message.id
+            world_object.init(self, {
+                id = message.id,
+                class = "ford",
+                kind = "SHIP",
+                faction = "friendly",
+                role = "friendly_ship",
+                posture = message.posture or "passive",
+                apply_level_pos = false,
+            })
+        end
+        if message and message.heading_deg ~= nil then
+            self.heading_deg = (tonumber(message.heading_deg) or 0.0) % 360.0
+            self.spawn_heading_adopted = true
+            _G.ford_heading_deg = self.heading_deg
+            apply_heading_rotation(self)
+        end
+        if message and message.instances then
+            bind_parts(self, message.instances)
+            publish_elevator_state(self)
+        end
+    elseif message_id == hash("set_elevator") then
+        self.auto_cycle = false
+        local idx = message and message.index or 0
+        local st = message and message.state or "toggle"
+        command_elevator(self, idx, st)
+    elseif message_id == hash("toggle_elevator") then
+        self.auto_cycle = false
+        local idx = message and message.index or 0
+        command_elevator(self, idx, "toggle")
+    elseif message_id == hash("set_auto_cycle") then
+        self.auto_cycle = not (message and message.enabled == false)
+    elseif message_id == hash("set_prop_power") then
+        self.prop_power = math.max(-1.0, math.min(1.5, tonumber(message and message.power) or 0.0))
+    elseif message_id == hash("set_rudder") then
+        if message and message.angle_deg ~= nil then
+            self.manual_rudder = true
+            self.target_rudder_deg = math.max(-self.max_rudder_deg, math.min(self.max_rudder_deg, tonumber(message.angle_deg) or 0.0))
+        elseif message and message.rudder ~= nil then
+            self.manual_rudder = true
+            local frac = math.max(-1.0, math.min(1.0, tonumber(message.rudder) or 0.0))
+            self.target_rudder_deg = frac * self.max_rudder_deg
+        else
+            self.manual_rudder = false
+            self.target_rudder_deg = 0.0
+        end
+    elseif message_id == hash("damage") then
+        world_object.damage(self, message and message.amount or 0.0)
+    end
+end
+
+function final(self)
+    world_object.final(self)
+end

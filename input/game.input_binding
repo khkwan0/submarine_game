@@ -7,6 +7,10 @@ mouse_trigger {
   action: "camera_orbit"
 }
 mouse_trigger {
+  input: MOUSE_BUTTON_2
+  action: "camera_pan"
+}
+mouse_trigger {
   input: MOUSE_WHEEL_UP
   action: "zoom_in"
 }
@@ -28,6 +32,10 @@ key_trigger {
 }
 key_trigger {
   input: KEY_LCTRL
+  action: "move_down"
+}
+key_trigger {
+  input: KEY_RCTRL
   action: "show_outline"
 }
 key_trigger {
@@ -37,6 +45,14 @@ key_trigger {
 key_trigger {
   input: KEY_R
   action: "reset_sub_camera"
+}
+key_trigger {
+  input: KEY_C
+  action: "free_cam_down"
+}
+key_trigger {
+  input: KEY_I
+  action: "toggle_invert_look"
 }
 key_trigger {
   input: KEY_1
@@ -101,6 +117,26 @@ key_trigger {
 key_trigger {
   input: KEY_E
   action: "match_speed"
+}
+key_trigger {
+  input: KEY_W
+  action: "move_forward"
+}
+key_trigger {
+  input: KEY_S
+  action: "move_backward"
+}
+key_trigger {
+  input: KEY_A
+  action: "move_left"
+}
+key_trigger {
+  input: KEY_D
+  action: "move_right"
+}
+key_trigger {
+  input: KEY_Q
+  action: "yaw_left"
 }
 key_trigger {
   input: KEY_UP

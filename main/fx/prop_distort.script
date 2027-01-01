@@ -15,6 +15,22 @@ local CLASS_PROP_OFFSETS = {
     yasen = -138.0,
 }
 
+-- Multi-shaft vessels (e.g. 4-screw aircraft carriers): local offsets in world feet (+Z = stern)
+local CLASS_MULTI_PROPS = {
+    ford = {
+        radius = 11.5,
+        min_length = 42.0,
+        max_length = 155.0,
+        max_dist = 1800.0,
+        props = {
+            { offset = vmath.vector3(-38.06, -29.53, 468.50), dir =  1.0 }, -- port outboard
+            { offset = vmath.vector3(-19.03, -29.53, 493.11), dir =  1.0 }, -- port inboard
+            { offset = vmath.vector3( 19.03, -29.53, 493.11), dir = -1.0 }, -- stbd inboard
+            { offset = vmath.vector3( 38.06, -29.53, 468.50), dir = -1.0 }, -- stbd outboard
+        },
+    },
+}
+
 function init(self)
     -- Disable the legacy self #model; we drive one pooled cylinder per active SUB via #factory
     msg.post("#model", "disable")
@@ -124,6 +140,101 @@ local function update_sub_distort(self, id, entry, cam_pos, dt)
     go.set(inst.model_url, "distort_params", PARAMS_VEC)
 end
 
+local function update_multi_prop_distort(self, id, entry, cfg, cam_pos, dt, seen)
+    local destroyed = world_object.is_destroyed(id)
+    local go_url = entry.go_id or ("/" .. id)
+
+    local ok_p, ship_pos = pcall(go.get_world_position, go_url)
+    local ok_r, ship_rot = pcall(go.get_world_rotation, go_url)
+    if not ok_p or not ship_pos or not ok_r or not ship_rot then
+        return
+    end
+
+    local spin = 0.0
+    if not destroyed then
+        local spd = math.abs(entry.speed_kts or 0.0)
+        spin = math.min(1.5, spd / 20.0)
+    end
+    local abs_spin = math.abs(spin)
+    local max_dist_sq = (cfg.max_dist or 1800.0) * (cfg.max_dist or 1800.0)
+    local radius = cfg.radius or self.rotor_radius
+    local min_len = cfg.min_length or self.min_length
+    local max_len = cfg.max_length or self.max_length
+
+    for pi, pspec in ipairs(cfg.props) do
+        local key = id .. "_p" .. pi
+        seen[key] = true
+        local inst = self.instances[key]
+        local world_pos = ship_pos + vmath.rotate(ship_rot, pspec.offset)
+
+        local dx = world_pos.x - cam_pos.x
+        local dy = world_pos.y - cam_pos.y
+        local dz = world_pos.z - cam_pos.z
+        local dist_sq = dx * dx + dy * dy + dz * dz
+
+        local target_intensity = 0.0
+        if dist_sq <= max_dist_sq and abs_spin > 0.02 then
+            target_intensity = math.min(1.6, abs_spin / 0.67)
+        end
+
+        if not inst then
+            if target_intensity >= 0.02 then
+                local cyl_id = factory.create("#factory", world_pos)
+                if cyl_id then
+                    inst = {
+                        id = cyl_id,
+                        model_url = msg.url(nil, cyl_id, "model"),
+                        phase = math.random() * 6.283185,
+                        intensity = 0.0,
+                        enabled = true,
+                    }
+                    self.instances[key] = inst
+                end
+            end
+        end
+
+        if inst then
+            local ease = 1.0 - math.exp(-4.0 * dt)
+            inst.intensity = inst.intensity + (target_intensity - inst.intensity) * ease
+
+            if inst.intensity < 0.02 or dist_sq > max_dist_sq then
+                if inst.enabled then
+                    msg.post(inst.model_url, "disable")
+                    inst.enabled = false
+                end
+            else
+                if not inst.enabled then
+                    msg.post(inst.model_url, "enable")
+                    inst.enabled = true
+                end
+
+                local spin_dir = pspec.dir * ((spin >= 0.0) and 1.0 or -1.0)
+                inst.phase = inst.phase + dt * (2.4 + abs_spin * 7.5)
+
+                go.set_position(world_pos, inst.id)
+                go.set_rotation(ship_rot, inst.id)
+
+                local length = min_len + (max_len - min_len) * math.min(inst.intensity, 1.4)
+                local cam_rel = vmath.rotate(vmath.conj(ship_rot), cam_pos - world_pos)
+                local radial_sq = cam_rel.x * cam_rel.x + cam_rel.y * cam_rel.y
+                local pad_r = radius + 3.0
+                if cam_rel.z > 4.0 and cam_rel.z < length + 4.0 and radial_sq < pad_r * pad_r then
+                    length = math.max(6.0, cam_rel.z - 4.0)
+                end
+
+                go.set_scale(vmath.vector3(radius, radius, length), inst.id)
+
+                PARAMS_VEC.x = inst.phase
+                PARAMS_VEC.y = inst.intensity
+                PARAMS_VEC.z = spin_dir
+                PARAMS_VEC.w = abs_spin
+
+                go.set(inst.model_url, "distort_params", PARAMS_VEC)
+            end
+        end
+    end
+end
+
 local function hide_all_distort(self)
     for _, inst in pairs(self.instances) do
         if inst.enabled then
@@ -149,9 +260,14 @@ function update(self, dt)
 
     if all then
         for id, entry in pairs(all) do
-            if entry and entry.kind == "SUB" then
-                seen[id] = true
-                update_sub_distort(self, id, entry, cam_pos, dt)
+            if entry then
+                local multi_cfg = CLASS_MULTI_PROPS[entry.class]
+                if multi_cfg then
+                    update_multi_prop_distort(self, id, entry, multi_cfg, cam_pos, dt, seen)
+                elseif entry.kind == "SUB" then
+                    seen[id] = true
+                    update_sub_distort(self, id, entry, cam_pos, dt)
+                end
             end
         end
     end

@@ -52,6 +52,29 @@ local level = {
             heading_deg = 0.0,
             throttle = 0.33, -- Start at Ahead 1/3 so Step 3 speed progression is clear
         },
+        {
+            id = "ford",
+            class = "ford",
+            name = "USS Gerald R. Ford (CVN-78)",
+            faction = "friendly",
+            role = "friendly_ship",
+            posture = "passive",
+            pos = { x = 0.0, y = 0.0, z = -220.0 },
+            heading_deg = 0.0,
+            throttle = 0.0,
+        },
+        {
+            -- MH-60R Seahawk Maritime parked on CVN-78 flight deck (deck Y=64.96 ft + main tire 5.84 ft = 70.80 ft)
+            id = "ford_seahawk_1",
+            class = "mh60_seahawk",
+            name = "MH-60R Seahawk",
+            faction = "friendly",
+            role = "ai",
+            posture = "passive",
+            pos = { x = 39.37, y = 70.80, z = -377.48 },
+            heading_deg = 155.0,
+            rotor_power = 0.85,
+        },
     },
 
     events = {

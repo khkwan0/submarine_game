@@ -1,14 +1,43 @@
-uniform highp mat4 mtx_world;
-uniform highp mat4 mtx_worldview;
-uniform highp mat4 mtx_proj;
-uniform highp vec4 time; // x: elapsed, y: surface_y, z: quality detail, w: sea_state 0..6
+#version 140
 
-attribute highp vec4 position;
-attribute highp vec2 texcoord0;
+uniform vertex_inputs
+{
+    highp mat4 mtx_world;
+    highp mat4 mtx_worldview;
+    highp mat4 mtx_proj;
+    highp vec4 time; // x: elapsed, y: surface_y, z: quality detail, w: sea_state 0..6
+    highp vec4 splash_r0;
+    highp vec4 splash_r1;
+    highp vec4 splash_r2;
+    highp vec4 splash_r3;
+    highp vec4 splash_r4;
+    highp vec4 splash_r5;
+    highp vec4 splash_r6;
+    highp vec4 splash_r7;
+    highp vec4 wake_s0;
+    highp vec4 wake_s1;
+    highp vec4 wake_s2;
+    highp vec4 wake_s3;
+    highp vec4 wake_s4;
+    highp vec4 wake_s5;
+    highp vec4 wake_s6;
+    highp vec4 wake_s7;
+    highp vec4 wake_s8;
+    highp vec4 wake_s9;
+    highp vec4 wake_s10;
+    highp vec4 wake_s11;
+    highp vec4 wake_s12;
+    highp vec4 wake_s13;
+    highp vec4 wake_s14;
+    highp vec4 wake_s15;
+};
 
-varying highp vec3 var_world_pos;
-varying highp vec4 var_view_pos;
-varying highp vec2 var_texcoord0;
+in highp vec4 position;
+in highp vec2 texcoord0;
+
+out highp vec3 var_world_pos;
+out highp vec4 var_view_pos;
+out highp vec2 var_texcoord0;
 
 highp float hash21(highp vec2 p)
 {
@@ -53,6 +82,26 @@ highp vec2 sea_domain(highp vec2 p, highp float t, highp float lp)
     ) * amp;
 }
 
+// Mirror build_water_surface.py radial bands and SEGMENTS = 1024.
+highp float mesh_spacing(highp float radius_ft)
+{
+    highp float radial = 6.0;
+    radial = mix(radial, 12.0, smoothstep(200.0, 280.0, radius_ft));
+    radial = mix(radial, 18.0, smoothstep(640.0, 760.0, radius_ft));
+    radial = mix(radial, 22.0, smoothstep(1700.0, 1900.0, radius_ft));
+    radial = mix(radial, 32.0, smoothstep(4300.0, 4700.0, radius_ft));
+    radial = mix(radial, 56.0, smoothstep(8600.0, 9400.0, radius_ft));
+    radial = mix(radial, 90.0, smoothstep(15400.0, 16600.0, radius_ft));
+    highp float angular = radius_ft * 0.0061359; // 2 * sin(pi / 1024)
+    return max(radial, angular);
+}
+
+highp float mesh_wave_fade(highp float wavelength, highp float radius_ft)
+{
+    highp float samples = wavelength / max(mesh_spacing(radius_ft), 0.001);
+    return smoothstep(2.4, 4.0, samples);
+}
+
 void gerstner_add(highp vec2 p, highp vec2 dir, highp float amp, highp float wavelength, highp float phase_off, highp float t, highp float steep, inout highp vec3 disp)
 {
     highp float k = 6.2831853 / max(wavelength, 1.0);
@@ -70,7 +119,7 @@ void gerstner_add(highp vec2 p, highp vec2 dir, highp float amp, highp float wav
 void swell_train(highp vec2 p, highp vec2 world_xz, highp float t, highp float hs, highp float lp, highp float steep, highp float dist_cam, highp vec2 dir, highp float amp_k, highp float wl_k, highp float min_wl, highp vec2 env_drift, highp vec2 phase_drift, highp float fade_k, inout highp vec3 disp)
 {
     highp float wavelength = max(lp * wl_k, min_wl);
-    highp float fade = 1.0 / (1.0 + dist_cam * fade_k);
+    highp float fade = (1.0 / (1.0 + dist_cam * fade_k)) * mesh_wave_fade(wavelength, dist_cam);
     highp float env = 0.10 + 0.90 * vnoise(world_xz * 0.0029 + env_drift + vec2(t * 0.009, -t * 0.007));
     highp float phase_off = (vnoise(p * 0.0037 + phase_drift + vec2(-t * 0.006, t * 0.008)) - 0.5) * 9.2;
     gerstner_add(p, dir, amp_k * hs * env * fade, wavelength, phase_off, t, steep, disp);
@@ -93,13 +142,82 @@ highp vec3 sea_displace(highp vec2 world_xz, highp float t, highp float sea_stat
     return disp;
 }
 
+highp float splash_height(highp vec2 p, highp vec4 ring, highp float t)
+{
+    highp float energy = ring.w;
+    highp float age = t - ring.z;
+    if (energy < 0.02 || age < 0.0 || age > 7.0) {
+        return 0.0;
+    }
+    highp vec2 d = p - ring.xy;
+    highp float r = length(d);
+    highp float fade = (1.0 - smoothstep(0.2, 7.0, age)) * exp(-age * 0.20);
+    highp float speed = 16.0 + min(energy, 8.0) * 1.7;
+    highp float rad = age * speed;
+    highp float width = 3.6 + age * 1.9 + energy * 0.4;
+    highp float env = exp(-((r - rad) * (r - rad)) / max(width * width, 0.4));
+    highp float k = 6.2831853 / (18.0 + energy * 1.5);
+    highp float amp = energy * 0.46 * fade;
+    highp float h = amp * env * sin((r - rad) * k);
+    highp float core_r = 6.0 + energy * 1.9 + age * 4.2;
+    highp float core = exp(-(r * r) / max(core_r * core_r, 1.0));
+    h += -energy * 0.42 * fade * core * sin(age * 7.2) * exp(-age * 1.25);
+    return h;
+}
+
+highp float wake_stamp_height(highp vec2 p, highp vec4 stamp, highp float t)
+{
+    highp float energy = stamp.w;
+    highp float age = t - stamp.z;
+    if (energy < 0.02 || age < 0.0 || age > 36.0) {
+        return 0.0;
+    }
+    highp float life = 10.0 + energy * 6.5;
+    if (age > life) {
+        return 0.0;
+    }
+    highp vec2 d = p - stamp.xy;
+    highp float r2 = dot(d, d);
+    highp float fade = (1.0 - smoothstep(life * 0.18, life, age)) * exp(-age * 0.045);
+    highp float rad = (5.5 + energy * 7.5) + age * (1.15 + energy * 0.55);
+    highp float env = exp(-r2 / max(rad * rad, 0.6));
+    // Low churned mound that settles as the stamp ages.
+    return energy * 0.42 * fade * env * (0.65 + 0.35 * sin(age * 2.4 + r2 * 0.02));
+}
+
 void main()
 {
     highp vec4 wp = mtx_world * vec4(position.xyz, 1.0);
     highp float dist_cam = length(position.xz);
     highp vec3 disp = sea_displace(wp.xz, time.x, time.w, dist_cam);
     wp.xyz += disp;
-
+    highp float ripple = 0.0;
+    ripple += splash_height(wp.xz, splash_r0, time.x);
+    ripple += splash_height(wp.xz, splash_r1, time.x);
+    ripple += splash_height(wp.xz, splash_r2, time.x);
+    ripple += splash_height(wp.xz, splash_r3, time.x);
+    ripple += splash_height(wp.xz, splash_r4, time.x);
+    ripple += splash_height(wp.xz, splash_r5, time.x);
+    ripple += splash_height(wp.xz, splash_r6, time.x);
+    ripple += splash_height(wp.xz, splash_r7, time.x);
+    ripple += wake_stamp_height(wp.xz, wake_s0, time.x);
+    ripple += wake_stamp_height(wp.xz, wake_s1, time.x);
+    ripple += wake_stamp_height(wp.xz, wake_s2, time.x);
+    ripple += wake_stamp_height(wp.xz, wake_s3, time.x);
+    ripple += wake_stamp_height(wp.xz, wake_s4, time.x);
+    ripple += wake_stamp_height(wp.xz, wake_s5, time.x);
+    ripple += wake_stamp_height(wp.xz, wake_s6, time.x);
+    ripple += wake_stamp_height(wp.xz, wake_s7, time.x);
+    ripple += wake_stamp_height(wp.xz, wake_s8, time.x);
+    ripple += wake_stamp_height(wp.xz, wake_s9, time.x);
+    ripple += wake_stamp_height(wp.xz, wake_s10, time.x);
+    ripple += wake_stamp_height(wp.xz, wake_s11, time.x);
+    ripple += wake_stamp_height(wp.xz, wake_s12, time.x);
+    ripple += wake_stamp_height(wp.xz, wake_s13, time.x);
+    ripple += wake_stamp_height(wp.xz, wake_s14, time.x);
+    ripple += wake_stamp_height(wp.xz, wake_s15, time.x);
+    disp.y += ripple;
+    wp.y += ripple;
     highp vec4 vp = mtx_worldview * vec4(position.xyz + disp, 1.0);
     var_world_pos = wp.xyz;
     var_view_pos = vp;

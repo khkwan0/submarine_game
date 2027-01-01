@@ -1,0 +1,511 @@
+-- MH-60R Seahawk Maritime ASW helicopter class script
+local world_object = require("main.core.world_object")
+local registry = require("main.core.registry")
+local specs = require("main.aircraft.mh60_seahawk.specs")
+
+local GRAVITY_FPS2 = 32.174
+local TIRE_REST_OFFSET_Y = 5.84 -- mh60_body lowest wheel (-1.78 m * 3.28084 ft/m)
+local SEA_REST_Y = TIRE_REST_OFFSET_Y
+local KTS_TO_FPS = 1.68781
+local IDLE_ROTOR_POWER = 0.25
+local DESCENT_ROTOR_POWER = 0.90
+local BOOST_ROTOR_POWER = 1.35
+
+-- Ford model bow is local -Z, yawed by (180° - heading) so heading 0 faces +Z.
+-- Transform world XZ offset (dx, dz) into ship-local XZ.
+local function world_to_ship_local(dx, dz, heading_deg)
+    local h = math.rad(heading_deg or 0.0)
+    local c, s = math.cos(h), math.sin(h)
+    return -dx * c - dz * s, dx * s - dz * c
+end
+
+-- Transform ship-local XZ (lx, lz) into world XZ offset
+local function ship_local_to_world(lx, lz, heading_deg)
+    local h = math.rad(heading_deg or 0.0)
+    local c, s = math.cos(h), math.sin(h)
+    return -lx * c + lz * s, -lx * s - lz * c
+end
+
+-- Exact instantaneous world horizontal velocity of a point at world offset (rx, rz) on a moving/turning ship
+local function ship_point_velocity_fps(carrier, rx, rz)
+    local h = math.rad(carrier.heading_deg or 0.0)
+    local ship_fps = (carrier.speed_kts or 0.0) * KTS_TO_FPS
+    local omega_rad = math.rad(carrier.turn_rate_dps or 0.0)
+    local vx = -math.sin(h) * ship_fps - rz * omega_rad
+    local vz = math.cos(h) * ship_fps + rx * omega_rad
+    return vx, vz
+end
+
+local function get_carrier_pos(carrier)
+    if carrier.x and carrier.z then
+        return carrier.x, carrier.y or 0.0, carrier.z
+    end
+    if carrier.go_id then
+        local ok, p = pcall(go.get_position, carrier.go_id)
+        if ok and p then
+            return p.x, p.y, p.z
+        end
+    end
+    return nil, nil, nil
+end
+
+-- Find any active ship whose deck surface covers world (wx, wz); returns carrier, deck_rest_y, lx, lz
+local function find_deck_under(wx, wz)
+    local best_carrier, best_rest_y, best_lx, best_lz = nil, nil, nil, nil
+    for _, obj in pairs(registry.all()) do
+        if not obj.destroyed and obj.get_deck_y then
+            local cx, cy, cz = get_carrier_pos(obj)
+            if cx then
+                local lx, lz = world_to_ship_local(wx - cx, wz - cz, obj.heading_deg)
+                local deck_y = obj.get_deck_y(lx, lz)
+                if deck_y ~= nil then
+                    local rest_y = cy + deck_y + TIRE_REST_OFFSET_Y
+                    if best_rest_y == nil or rest_y > best_rest_y then
+                        best_carrier = obj
+                        best_rest_y = rest_y
+                        best_lx = lx
+                        best_lz = lz
+                    end
+                end
+            end
+        end
+    end
+    return best_carrier, best_rest_y, best_lx, best_lz
+end
+
+local function resolve_default_children(self)
+    self.part_models = {
+        msg.url("body#model"),
+        msg.url("main_rotor#model"),
+        msg.url("tail_rotor#model"),
+    }
+    self.decal_models = {
+        msg.url("decals#model"),
+    }
+    self.main_rotor_url = msg.url("main_rotor")
+    self.tail_rotor_url = msg.url("tail_rotor")
+end
+
+local function set_rotors_power(self, power, immediate)
+    local payload = { power = power, immediate = immediate or false }
+    if self.main_rotor_url then
+        pcall(msg.post, self.main_rotor_url, "set_rotor_power", payload)
+    end
+    if self.tail_rotor_url then
+        pcall(msg.post, self.tail_rotor_url, "set_rotor_power", payload)
+    end
+end
+
+function init(self)
+    resolve_default_children(self)
+    msg.post(".", "acquire_input_focus")
+    self.posture = "patrol"
+    self.rotors_stopped = false
+    self.target_rotor_power = 1.0
+    self.yaw_deg = 0.0
+    self.yaw_rate = 0.0
+    self.pitch_deg = 0.0
+    self.roll_deg = 0.0
+    self.vel = vmath.vector3(0.0, 0.0, 0.0)
+    self.on_deck = false
+    self.deck_carrier_id = nil
+    self.deck_local_x = 0.0
+    self.deck_local_z = 0.0
+    self.deck_local_yaw_deg = 0.0
+    self.input = {
+        fwd = 0, back = 0, left = 0, right = 0,
+        yaw_l = 0, yaw_r = 0, up = 0, down = 0,
+    }
+    world_object.init(self, {
+        class = "mh60_seahawk",
+        kind = specs.kind or "AIR",
+        faction = "friendly",
+        role = "ai",
+        posture = self.posture,
+        apply_level_pos = false,
+    })
+end
+
+local function clear_input(self)
+    self.input.fwd = 0
+    self.input.back = 0
+    self.input.left = 0
+    self.input.right = 0
+    self.input.yaw_l = 0
+    self.input.yaw_r = 0
+    self.input.up = 0
+    self.input.down = 0
+end
+
+local function is_focused(self)
+    return _G.focus_kind == "reg" and _G.focus_reg_id == self.obj_id
+end
+
+function on_input(self, action_id, action)
+    if _G.free_look or not is_focused(self) then
+        return false
+    end
+    local val = action.released and 0 or 1
+    if action_id == hash("move_forward") then
+        self.input.fwd = val
+        return true
+    elseif action_id == hash("move_backward") then
+        self.input.back = val
+        return true
+    elseif action_id == hash("move_left") then
+        self.input.left = val
+        return true
+    elseif action_id == hash("move_right") then
+        self.input.right = val
+        return true
+    elseif action_id == hash("yaw_left") then
+        self.input.yaw_l = val
+        return true
+    elseif action_id == hash("match_speed") then
+        self.input.yaw_r = val
+        return true
+    elseif action_id == hash("fine_tune") then
+        self.input.up = val
+        return true
+    elseif action_id == hash("move_down") then
+        self.input.down = val
+        return true
+    end
+    return false
+end
+
+function update(self, dt)
+    world_object.apply_underwater_uniforms(self.part_models, self.decal_models)
+
+    if _G.paused then
+        return
+    end
+
+    if world_object.is_destroyed(self) then
+        if not self.rotors_stopped then
+            self.rotors_stopped = true
+            set_rotors_power(self, 0.0, false)
+        end
+        world_object.sync(self, { speed_kts = 0.0, posture = self.posture })
+        return
+    end
+
+    local focused = is_focused(self)
+    if not focused then
+        clear_input(self)
+    end
+
+    local fwd_in = self.input.fwd - self.input.back
+    local strafe_in = self.input.right - self.input.left
+    local yaw_in = self.input.yaw_r - self.input.yaw_l
+    local climb_in = self.input.up - self.input.down
+
+    local pos = go.get_position()
+    local prev_pos = vmath.vector3(pos.x, pos.y, pos.z)
+
+    -- Check if currently landed on a carrier deck, or starting on deck at spawn
+    local landed_carrier = nil
+    if self.on_deck then
+        if climb_in > 0 then
+            -- Liftoff: release deck lock while preserving the inherited carrier velocity in self.vel
+            self.on_deck = false
+            self.deck_carrier_id = nil
+        else
+            local c = self.deck_carrier_id and registry.get(self.deck_carrier_id) or nil
+            if c and not c.destroyed and c.get_deck_y then
+                landed_carrier = c
+            else
+                self.on_deck = false
+                self.deck_carrier_id = nil
+            end
+        end
+    else
+        -- Catch initial spawn or resting contact directly on a deck
+        local c, rest_y, lx, lz = find_deck_under(pos.x, pos.z)
+        if c and pos.y <= rest_y + 0.5 and pos.y >= rest_y - 2.0 and climb_in <= 0 then
+            self.on_deck = true
+            self.deck_carrier_id = c.id
+            self.deck_local_x = lx
+            self.deck_local_z = lz
+            self.deck_local_yaw_deg = (self.yaw_deg - (c.heading_deg or 0.0)) % 360.0
+            landed_carrier = c
+        end
+    end
+
+    if self.on_deck and landed_carrier then
+        local cx, cy, cz = get_carrier_pos(landed_carrier)
+        local deck_y = landed_carrier.get_deck_y(self.deck_local_x, self.deck_local_z)
+        if cx and deck_y ~= nil then
+            local chdg_deg = landed_carrier.heading_deg or 0.0
+            local rx, rz = ship_local_to_world(self.deck_local_x, self.deck_local_z, chdg_deg)
+            pos.x = cx + rx
+            pos.z = cz + rz
+            pos.y = cy + deck_y + TIRE_REST_OFFSET_Y
+
+            -- Inherit carrier heading rotation and instantaneous directional velocity vector
+            self.yaw_deg = (chdg_deg + self.deck_local_yaw_deg) % 360.0
+            self.yaw_rate = 0.0
+            local vx, vz = ship_point_velocity_fps(landed_carrier, rx, rz)
+            self.vel.x = vx
+            self.vel.y = 0.0
+            self.vel.z = vz
+
+            -- Level out smoothly on the flight deck
+            local tilt_t = math.min(1.0, 4.0 * dt)
+            self.pitch_deg = self.pitch_deg + (0.0 - self.pitch_deg) * tilt_t
+            self.roll_deg = self.roll_deg + (0.0 - self.roll_deg) * tilt_t
+
+            local yaw_q = vmath.quat_rotation_y(math.rad(-self.yaw_deg))
+            local rot = yaw_q
+                * vmath.quat_rotation_x(math.rad(self.pitch_deg))
+                * vmath.quat_rotation_z(math.rad(self.roll_deg))
+            go.set_rotation(rot)
+            go.set_position(pos)
+        else
+            self.on_deck = false
+            self.deck_carrier_id = nil
+        end
+    end
+
+    if not self.on_deck then
+        -- Eased yaw around up axis (Q/E)
+        local target_yaw_rate = yaw_in * 55.0
+        local yaw_t = math.min(1.0, 3.0 * dt)
+        self.yaw_rate = self.yaw_rate + (target_yaw_rate - self.yaw_rate) * yaw_t
+        self.yaw_deg = (self.yaw_deg + self.yaw_rate * dt) % 360.0
+
+        -- Smooth visual pitch (W forward nose-down, S back nose-up) and bank (A/D)
+        local target_pitch = -fwd_in * 18.0
+        local target_roll = -strafe_in * 22.0
+        local tilt_t = math.min(1.0, 2.8 * dt)
+        self.pitch_deg = self.pitch_deg + (target_pitch - self.pitch_deg) * tilt_t
+        self.roll_deg = self.roll_deg + (target_roll - self.roll_deg) * tilt_t
+
+        local yaw_q = vmath.quat_rotation_y(math.rad(-self.yaw_deg))
+        local rot = yaw_q
+            * vmath.quat_rotation_x(math.rad(self.pitch_deg))
+            * vmath.quat_rotation_z(math.rad(self.roll_deg))
+        go.set_rotation(rot)
+
+        -- Horizontal acceleration
+        local max_fps = (specs.max_speed_kts or 146.0) * KTS_TO_FPS
+        local horiz_dir = vmath.vector3(strafe_in, 0.0, -fwd_in)
+        if vmath.length_sqr(horiz_dir) > 1.0 then
+            horiz_dir = vmath.normalize(horiz_dir)
+        end
+        local world_horiz = vmath.rotate(yaw_q, horiz_dir) * max_fps
+        local accel_t = math.min(1.0, 1.8 * dt)
+        self.vel.x = self.vel.x + (world_horiz.x - self.vel.x) * accel_t
+        self.vel.z = self.vel.z + (world_horiz.z - self.vel.z) * accel_t
+
+        -- Vertical physics: Shift climbs, Ctrl drops under gravity, neutral hovers
+        if climb_in > 0 then
+            self.vel.y = self.vel.y + 52.0 * dt
+            if self.vel.y > 60.0 then self.vel.y = 60.0 end
+        elseif climb_in < 0 then
+            self.vel.y = self.vel.y - GRAVITY_FPS2 * dt
+            if self.vel.y < -120.0 then self.vel.y = -120.0 end
+        else
+            local damp = 45.0 * dt
+            if math.abs(self.vel.y) <= damp then
+                self.vel.y = 0.0
+            elseif self.vel.y > 0.0 then
+                self.vel.y = self.vel.y - damp
+            else
+                self.vel.y = self.vel.y + damp
+            end
+        end
+        pos = pos + self.vel * dt
+
+        -- Keep clear of carrier island superstructure
+        for _, obj in pairs(registry.all()) do
+            if not obj.destroyed and obj.deck_obstacle_aabb then
+                local cx, cy, cz = get_carrier_pos(obj)
+                if cx then
+                    local a = obj.deck_obstacle_aabb
+                    local ly = pos.y - cy
+                    if ly >= a.ymin and ly <= a.ymax then
+                        local lx, lz = world_to_ship_local(pos.x - cx, pos.z - cz, obj.heading_deg)
+                        if lx > a.xmin and lx < a.xmax and lz > a.zmin and lz < a.zmax then
+                            local dl = lx - a.xmin
+                            local dr = a.xmax - lx
+                            local df = lz - a.zmin
+                            local db = a.zmax - lz
+                            local m = math.min(dl, dr, df, db)
+                            if m == dl then
+                                lx = a.xmin
+                            elseif m == dr then
+                                lx = a.xmax
+                            elseif m == df then
+                                lz = a.zmin
+                            else
+                                lz = a.zmax
+                            end
+                            local rx, rz = ship_local_to_world(lx, lz, obj.heading_deg)
+                            pos.x = cx + rx
+                            pos.z = cz + rz
+                            local vx, vz = ship_point_velocity_fps(obj, rx, rz)
+                            self.vel.x, self.vel.z = vx, vz
+                        end
+                    end
+                end
+            end
+        end
+
+        -- Deck landing & hull-side collision check
+        local deck_carrier, deck_rest_y, lx, lz = find_deck_under(pos.x, pos.z)
+        if deck_carrier and deck_rest_y then
+            if prev_pos.y >= deck_rest_y - 2.0 then
+                -- Descending onto or skimming across the flight deck
+                if pos.y <= deck_rest_y then
+                    pos.y = deck_rest_y
+                    self.vel.y = 0.0
+                    if climb_in <= 0 then
+                        self.on_deck = true
+                        self.deck_carrier_id = deck_carrier.id
+                        self.deck_local_x = lx
+                        self.deck_local_z = lz
+                        self.deck_local_yaw_deg = (self.yaw_deg - (deck_carrier.heading_deg or 0.0)) % 360.0
+                        local chdg_deg = deck_carrier.heading_deg or 0.0
+                        local rx, rz = ship_local_to_world(lx, lz, chdg_deg)
+                        local vx, vz = ship_point_velocity_fps(deck_carrier, rx, rz)
+                        self.vel.x = vx
+                        self.vel.z = vz
+                    end
+                end
+            elseif pos.y < deck_rest_y then
+                -- Below deck level: block horizontal penetration into the ship hull sides
+                local cx, _, cz = get_carrier_pos(deck_carrier)
+                local prev_on = find_deck_under(prev_pos.x, prev_pos.z)
+                if not prev_on then
+                    pos.x = prev_pos.x
+                    pos.z = prev_pos.z
+                elseif cx then
+                    -- Carrier swept over a low-hovering helicopter: push clear to nearest deck side
+                    local out_lx = (lx >= 0.0) and 118.0 or -144.0
+                    local rx, rz = ship_local_to_world(out_lx, lz, deck_carrier.heading_deg)
+                    pos.x = cx + rx
+                    pos.z = cz + rz
+                end
+                if cx then
+                    local vx, vz = ship_point_velocity_fps(deck_carrier, pos.x - cx, pos.z - cz)
+                    self.vel.x, self.vel.z = vx, vz
+                else
+                    self.vel.x, self.vel.z = 0.0, 0.0
+                end
+            end
+        end
+
+        -- Sea surface floor
+        if pos.y < SEA_REST_Y then
+            pos.y = SEA_REST_Y
+            if self.vel.y < 0.0 then self.vel.y = 0.0 end
+        end
+
+        go.set_position(pos)
+    end
+
+    -- Landed idle is the slow rotor speed. Airborne Left Ctrl only eases RPM slightly.
+    local desired_power = 1.0
+    if self.on_deck then
+        desired_power = IDLE_ROTOR_POWER
+    elseif self.input.down == 1 then
+        desired_power = DESCENT_ROTOR_POWER
+    elseif self.input.up == 1 then
+        desired_power = BOOST_ROTOR_POWER
+    end
+    if desired_power ~= self.target_rotor_power then
+        self.target_rotor_power = desired_power
+        set_rotors_power(self, desired_power, false)
+    end
+
+    local spd_kts = math.sqrt(self.vel.x * self.vel.x + self.vel.z * self.vel.z) / KTS_TO_FPS
+    if focused then
+        _G.seahawk_hud = {
+            hdg_deg = self.yaw_deg,
+            alt_ft = pos.y,
+            spd_kts = spd_kts,
+            pitch_deg = self.pitch_deg,
+            roll_deg = self.roll_deg,
+        }
+        msg.post("/camera", "sync_reg_pos", { id = self.obj_id, pos = pos })
+    elseif _G.free_look and _G.free_look_lock_id == self.obj_id then
+        msg.post("/camera", "sync_reg_pos", { id = self.obj_id, pos = pos })
+    end
+
+    world_object.sync(self, {
+        heading_deg = self.yaw_deg,
+        speed_kts = spd_kts,
+        posture = self.posture,
+    })
+end
+
+function on_message(self, message_id, message)
+    if message_id == hash("spawn_init") and message then
+        if message.id then
+            world_object.final(self)
+            world_object.init(self, {
+                id = message.id,
+                class = "mh60_seahawk",
+                kind = specs.kind or "AIR",
+                faction = message.faction or "friendly",
+                role = "ai",
+                posture = message.posture or self.posture,
+                apply_level_pos = false,
+            })
+        end
+        if message.posture then
+            self.posture = message.posture
+        end
+        if message.heading_deg ~= nil then
+            self.yaw_deg = tonumber(message.heading_deg) or 0.0
+            go.set_rotation(vmath.quat_rotation_y(math.rad(-self.yaw_deg)))
+            if self.on_deck and self.deck_carrier_id then
+                local c = registry.get(self.deck_carrier_id)
+                if c then
+                    self.deck_local_yaw_deg = (self.yaw_deg - (c.heading_deg or 0.0)) % 360.0
+                end
+            end
+        end
+        if message.instances then
+            local ids = message.instances
+            local body_id = ids[hash("/body")]
+            local main_id = ids[hash("/main_rotor")]
+            local tail_id = ids[hash("/tail_rotor")]
+            local decal_id = ids[hash("/decals")]
+            self.part_models = {}
+            for _, gid in ipairs({ body_id, main_id, tail_id }) do
+                if gid then
+                    self.part_models[#self.part_models + 1] = msg.url(nil, gid, "model")
+                end
+            end
+            self.decal_models = {}
+            if decal_id then
+                self.decal_models[1] = msg.url(nil, decal_id, "model")
+            end
+            self.main_rotor_url = main_id
+            self.tail_rotor_url = tail_id
+        end
+        if message.rotor_power ~= nil then
+            local p = tonumber(message.rotor_power) or 0.0
+            self.target_rotor_power = p
+            set_rotors_power(self, p, true)
+        end
+    elseif message_id == hash("set_posture") and message and message.posture then
+        self.posture = message.posture
+    elseif message_id == hash("set_rotor_power") and message then
+        local p = tonumber(message.power) or 0.0
+        self.target_rotor_power = p
+        set_rotors_power(self, p, message.immediate)
+    elseif message_id == hash("damage") and message then
+        local destroyed = world_object.damage(self, message.amount or 0.0)
+        if destroyed and not self.rotors_stopped then
+            self.rotors_stopped = true
+            set_rotors_power(self, 0.0, false)
+        end
+    end
+end
+
+function final(self)
+    world_object.final(self)
+end

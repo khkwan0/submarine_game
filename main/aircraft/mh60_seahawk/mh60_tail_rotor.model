@@ -1,0 +1,10 @@
+mesh: "/assets/aircraft/mh60_seahawk/mh60_tail_rotor.glb"
+name: "mh60_tail_rotor"
+materials {
+  name: "default"
+  material: "/main/aircraft/mh60_seahawk/mh60_seahawk.material"
+  textures {
+    sampler: "tex0"
+    texture: "/assets/aircraft/mh60_seahawk/mh60_seahawk_palette.png"
+  }
+}

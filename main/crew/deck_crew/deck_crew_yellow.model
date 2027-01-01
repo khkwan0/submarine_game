@@ -1,0 +1,13 @@
+mesh: "/assets/crew/deck_crew/deck_crew_yellow.glb"
+name: "deck_crew_yellow"
+skeleton: "/assets/crew/deck_crew/deck_crew_yellow.glb"
+animations: "/assets/crew/deck_crew/deck_crew_yellow.glb"
+default_animation: "idle"
+materials {
+  name: "default"
+  material: "/builtins/materials/model_skinned.material"
+  textures {
+    sampler: "tex0"
+    texture: "/assets/crew/deck_crew/deck_crew_palette_yellow.png"
+  }
+}

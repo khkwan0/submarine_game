@@ -623,7 +623,7 @@ function M.init()
     -- Pool of compact 2-line telemetry labels over Geo-Plot contact blips
     state.geo_blip_labels = {}
     state.geo_targets = {}
-    for i = 1, 12 do
+    for i = 1, 16 do
         local lbl = gui.new_text_node(vmath.vector3(0, 0, 0), "")
         gui.set_font(lbl, "default")
         gui.set_scale(lbl, vmath.vector3(0.36, 0.36, 1.0))
@@ -691,17 +691,44 @@ function M.init()
     return state
 end
 
+local function format_dist_yd(dist_ft, is_est)
+    if not dist_ft then return "---yd" end
+    local yd = math.floor(math.max(0.0, dist_ft) / 3.0 + 0.5)
+    local prefix = is_est and "~" or ""
+    if yd >= 10000 then
+        return string.format("%s%.1fkyd", prefix, yd / 1000.0)
+    end
+    return string.format("%s%dyd", prefix, yd)
+end
+
 local function render_geo_plot(state)
     if not state.plot_tex_ready then return end
     local c = state.canvas
     reset_canvas(c)
 
-    local sub_x = _G.sub_x or 0.0
-    local sub_z = _G.sub_z or -220.0
-    local sub_hdg = (_G.heading_deg or 0.0) % 360.0
+    local is_ford_focus = (_G.focus_kind == "ford")
+    local focus_reg = (_G.focus_kind == "reg" and _G.focus_reg_id) and registry.get(_G.focus_reg_id) or nil
+    local is_sub_focus = (not focus_reg) and (not is_ford_focus)
+    local sub_x, sub_z, sub_hdg
+    if focus_reg and focus_reg.x and focus_reg.z then
+        sub_x = focus_reg.x
+        sub_z = focus_reg.z
+        sub_hdg = (focus_reg.heading_deg or 0.0) % 360.0
+    elseif is_ford_focus then
+        sub_x = _G.ford_x or 0.0
+        sub_z = _G.ford_z or 0.0
+        sub_hdg = (_G.ford_heading_deg or 0.0) % 360.0
+    else
+        sub_x = _G.sub_x or 0.0
+        sub_z = _G.sub_z or -220.0
+        sub_hdg = (_G.heading_deg or 0.0) % 360.0
+    end
     local scale_yd = PLOT_SCALES_YD[state.plot_scale_idx] or 5000
     local max_ft = scale_yd * 3.0
     local half = c.half
+    local blip_idx = 0
+    local px_to_ui = GEO_MAP_SZ / MAP_PX
+    local half_ui = GEO_MAP_SZ * 0.5
 
     -- Bathymetry seamount contours from level environment (terrain obstacles that can snag wire!)
     local lvl = _G.level
@@ -718,13 +745,53 @@ local function render_geo_plot(state)
         end
     end
 
-    -- Friendly escort ships (e.g. USS Ford)
+    -- Friendly escort ships & player sub (relative to centered object)
     for oid, obj in pairs(registry.all()) do
-        if oid ~= "submarine" and not obj.destroyed and obj.faction == "friendly" and obj.kind == "SHIP" and obj.x and obj.z then
+        local is_self
+        if focus_reg then
+            is_self = (oid == focus_reg.id)
+        elseif is_ford_focus then
+            is_self = (oid == "ford" or obj.class == "ford")
+        else
+            is_self = (oid == "submarine")
+        end
+        if not is_self and not obj.destroyed and obj.faction == "friendly" and obj.x and obj.z then
             local px, py = world_to_plot(c, obj.x, obj.z, sub_x, sub_z, max_ft)
             draw_dot_aa(c, px, py, 4.2, 65, 205, 255, 0.96)
             local hr = math.rad(obj.heading_deg or 0.0)
             draw_line_aa(c, px, py, px + math.sin(hr) * 16.0, py - math.cos(hr) * 16.0, 65, 205, 255, 0.90, 1.4, false)
+
+            -- Above-surface ships display name (if friendly), distance, bearing, heading, and speed on the Geo-Plot
+            if obj.kind == "SHIP" and state.geo_blip_labels and blip_idx < #state.geo_blip_labels then
+                blip_idx = blip_idx + 1
+                local lbl = state.geo_blip_labels[blip_idx]
+                local dx = obj.x - sub_x
+                local dz = obj.z - sub_z
+                local dist_ft = math.sqrt(dx * dx + dz * dz)
+                local brg_i = math.floor(((-math.deg(math.atan2(dx, dz))) % 360.0) + 0.5) % 360
+                local hdg_i = math.floor(((obj.heading_deg or 0.0) % 360.0) + 0.5) % 360
+                local spd_i = math.floor(math.abs(obj.speed_kts or 0.0) + 0.5)
+                local name_s = tostring(obj.name or string.upper(tostring(obj.class or oid)))
+                local txt = string.format("%s\n%s B%03d\nH%03d %dkt", name_s, format_dist_yd(dist_ft, false), brg_i, hdg_i, spd_i)
+
+                local dpx, dpy = px - half, py - half
+                local r_px = math.sqrt(dpx * dpx + dpy * dpy)
+                local lx, ly
+                if r_px > c.max_r and r_px > 0.001 then
+                    lx = (dpx / r_px) * c.max_r * px_to_ui
+                    ly = -(dpy / r_px) * c.max_r * px_to_ui
+                else
+                    lx = dpx * px_to_ui
+                    ly = -dpy * px_to_ui
+                end
+                local pad_x = clamp(#name_s * 1.9, 32.0, half_ui - 6.0)
+                local clx = clamp(lx, -half_ui + pad_x, half_ui - pad_x)
+                local cly = clamp(ly + 18.0, -half_ui + 18.0, half_ui - 18.0)
+                gui.set_position(lbl, vmath.vector3(clx, cly, 0))
+                gui.set_text(lbl, txt)
+                gui.set_color(lbl, vmath.vector4(65 / 255.0, 205 / 255.0, 1.0, 0.92))
+                gui.set_enabled(lbl, true)
+            end
         end
     end
 
@@ -742,9 +809,6 @@ local function render_geo_plot(state)
 
     -- Tracked TMA contacts (strictly what the submarine's sonar/fire control knows!)
     state.geo_targets = {}
-    local blip_idx = 0
-    local px_to_ui = GEO_MAP_SZ / MAP_PX
-    local half_ui = GEO_MAP_SZ * 0.5
     if _G.tma_contacts then
         for ck, tc in pairs(_G.tma_contacts) do
             if tc and tc.active then
@@ -824,7 +888,13 @@ local function render_geo_plot(state)
                     if state.geo_blip_labels and blip_idx < #state.geo_blip_labels then
                         blip_idx = blip_idx + 1
                         local lbl = state.geo_blip_labels[blip_idx]
-                        local brg_i = math.floor(((tc.bearing_deg or 0.0) % 360.0) + 0.5) % 360
+                        local reg_obj = registry.get(ck)
+                        local is_surface_ship = (reg_obj and reg_obj.kind == "SHIP") or (tc.kind == "SHIP")
+                        local brg_deg = tc.bearing_deg or 0.0
+                        if (not is_sub_focus) and tc.range_known and tc.datum_x and tc.datum_z then
+                            brg_deg = (-math.deg(math.atan2(tc.datum_x - sub_x, tc.datum_z - sub_z))) % 360.0
+                        end
+                        local brg_i = math.floor((brg_deg % 360.0) + 0.5) % 360
                         local hdg_s = (tc.course_known and tc.est_heading_rad)
                             and string.format("%03d", math.floor((math.deg(tc.est_heading_rad) % 360.0) + 0.5) % 360)
                             or "---"
@@ -835,12 +905,40 @@ local function render_geo_plot(state)
                         else
                             spd_s = "--kt"
                         end
-                        local dep_s = tc.depth_known
-                            and string.format("%dft", math.floor(math.abs(tc.datum_y or 400.0) + 0.5))
-                            or "---ft"
-                        local txt = string.format("B%03d H%s\n%s %s", brg_i, hdg_s, spd_s, dep_s)
-                        local clx = clamp(lx, -half_ui + 28.0, half_ui - 28.0)
-                        local cly = clamp(ly + 14.0, -half_ui + 14.0, half_ui - 14.0)
+                        local txt
+                        local pad_x = 32.0
+                        local pad_y = 14.0
+                        if is_surface_ship then
+                            local dist_s
+                            if tc.range_known then
+                                local r_ft = tc.range_ft
+                                if ((not is_sub_focus) or (not r_ft)) and tc.datum_x and tc.datum_z then
+                                    local ddx, ddz = tc.datum_x - sub_x, tc.datum_z - sub_z
+                                    r_ft = math.sqrt(ddx * ddx + ddz * ddz)
+                                end
+                                dist_s = format_dist_yd(r_ft, false)
+                            elseif tc.range_estimated then
+                                dist_s = format_dist_yd(tc.range_ft or tc.intercept_range_ft, true)
+                            else
+                                dist_s = "---yd"
+                            end
+                            local is_friendly = (reg_obj and reg_obj.faction == "friendly") or (tc.faction == "friendly")
+                            if is_friendly then
+                                local name_s = tostring((reg_obj and reg_obj.name) or tc.label or string.upper(tostring((reg_obj and reg_obj.class) or ck)))
+                                txt = string.format("%s\n%s B%03d\nH%s %s", name_s, dist_s, brg_i, hdg_s, spd_s)
+                                pad_x = clamp(#name_s * 1.9, 32.0, half_ui - 6.0)
+                                pad_y = 18.0
+                            else
+                                txt = string.format("%s B%03d\nH%s %s", dist_s, brg_i, hdg_s, spd_s)
+                            end
+                        else
+                            local dep_s = tc.depth_known
+                                and string.format("%dft", math.floor(math.abs(tc.datum_y or 400.0) + 0.5))
+                                or "---ft"
+                            txt = string.format("B%03d H%s\n%s %s", brg_i, hdg_s, spd_s, dep_s)
+                        end
+                        local clx = clamp(lx, -half_ui + pad_x, half_ui - pad_x)
+                        local cly = clamp(ly + pad_y, -half_ui + pad_y, half_ui - pad_y)
                         gui.set_position(lbl, vmath.vector3(clx, cly, 0))
                         gui.set_text(lbl, txt)
                         local a = is_focused and 1.0 or 0.82

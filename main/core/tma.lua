@@ -75,6 +75,28 @@ local DEFAULT_ACOUSTICS = {
     narrowband_freq_hz = 60.0,       -- characteristic tonal line frequency (Hz)
 }
 
+-- Default surface-ship radiated noise (dB re 1 uPa @ 1 m). Ships are loud hotel/machinery
+-- plants with open screws; class specs.acoustics override these values.
+local DEFAULT_SHIP_ACOUSTICS = {
+    propulsion = "diesel_electric",
+    base_broadband_db = 128.0,       -- generators / auxiliaries even at all-stop
+    flow_onset_kts = 5.0,
+    flow_base_db = 134.0,
+    flow_rate = 0.85,
+    reactor_pump_onset_kts = 999.0,  -- ship hotel load is in the broadband baseline
+    reactor_pump_db = 0.0,
+    reactor_pump_nb_db = 0.0,
+    cav_base_db = 140.0,
+    cav_span_db = 28.0,
+    cav_onset_kts = 8.0,             -- open-screw cavitation onset
+    cav_span_kts = 16.0,             -- cavitation reaches 1.0 this many knots above onset
+    snorkel_db = 138.0,
+    snorkel_nb_db = 130.0,
+    degradation_level = 0.0,
+    base_narrowband_db = 122.0,      -- strong machinery / blade-rate tonals
+    narrowband_freq_hz = 60.0,
+}
+
 -- Constant decibel cost of discrete acoustic cues (scaled by each vessel's sonar_array_mult)
 local MISTAKE_FIRST_DB = 8.0
 local MISTAKE_SUBSEQUENT_DB = 2.0
@@ -256,8 +278,8 @@ end
 --   Pillar 2: Mechanical Degradation (worn bearing / hull damage) & Human/Machinery Transients
 --   Pillar 3: Narrowband Tonals (steady pure frequencies from generators, AC, coolant pumps)
 function M.target_acoustic_breakdown(target, target_acoustics)
-    local a = target_acoustics or DEFAULT_ACOUSTICS
     local kind = target and target.kind or "SUB"
+    local a = target_acoustics or ((kind == "SHIP") and DEFAULT_SHIP_ACOUSTICS or DEFAULT_ACOUSTICS)
     if kind == "TORP" then
         return {
             broadband_db = 148.0, narrowband_db = 136.0,
@@ -276,6 +298,15 @@ function M.target_acoustic_breakdown(target, target_acoustics)
 
     local spd = math.abs((target and target.speed_kts) or 0.0)
     local cav = math.max(0.0, (target and target.cavitation) or 0.0)
+    -- Surface ships with open screws cavitate unless the class script published a live value
+    if kind == "SHIP" and cav <= 0.001 then
+        local ship_a = a
+        local onset = ship_a.cav_onset_kts or DEFAULT_SHIP_ACOUSTICS.cav_onset_kts
+        local span = ship_a.cav_span_kts or DEFAULT_SHIP_ACOUSTICS.cav_span_kts
+        if spd > onset then
+            cav = math.min(1.0, (spd - onset) / math.max(1.0, span))
+        end
+    end
     local trans = target and target.transient or nil
 
     local bb_db = a.base_broadband_db or DEFAULT_ACOUSTICS.base_broadband_db

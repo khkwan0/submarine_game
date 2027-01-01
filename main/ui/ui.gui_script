@@ -2,6 +2,7 @@ local quality = require("main.core.quality")
 local canyon = require("main.ocean.canyon")
 local registry = require("main.core.registry")
 local fire_control_hud = require("main.ui.fire_control_hud")
+local ford_hud = require("main.ui.ford_hud")
 local settings_ui = require("main.ui.settings_ui")
 
 local TRACK_HALF_H = 126.0
@@ -272,7 +273,8 @@ local function sync_pitch_handle(self)
 end
 
 local function update_rudder_label(self, order)
-    local deg = math.floor(math.abs(order) * 30.0 + 0.5)
+    local max_deg = (_G.focus_kind == "ford") and 35.0 or 30.0
+    local deg = math.floor(math.abs(order) * max_deg + 0.5)
     if deg < 2 then
         gui.set_text(self.rudder_label, "RUDDER: AMIDSHIPS")
     elseif order > 0 then
@@ -298,14 +300,18 @@ local function update_rudder_from_x(self, x, commit)
     if commit == false then
         self.pending_rudder_order = order
     else
-        _G.rudder_order = order
+        if _G.focus_kind == "ford" then
+            _G.ford_rudder_order = order
+        else
+            _G.rudder_order = order
+        end
         self.pending_rudder_order = nil
     end
     update_rudder_label(self, order)
 end
 
 local function sync_rudder_handle(self)
-    local order = _G.rudder_order or 0.0
+    local order = (_G.focus_kind == "ford") and (_G.ford_rudder_order or 0.0) or (_G.rudder_order or 0.0)
     local pos = gui.get_position(self.rudder_handle)
     pos.x = math.max(-RUDDER_HALF_W, math.min(RUDDER_HALF_W, -order * RUDDER_HALF_W))
     gui.set_position(self.rudder_handle, pos)
@@ -715,6 +721,105 @@ function init(self)
     gui.set_color(self.follow_label, vmath.vector4(1.0, 0.32, 0.28, 1.0))
     gui.set_parent(self.follow_label, self.follow_btn)
 
+    -- FREE LOOK [C] military-console push-button (visible across all HUDs)
+    do
+        local bw, bh = 136.0, 34.0
+        local fl_btn = gui.new_box_node(vmath.vector3(240.0, 134.0, 0), vmath.vector3(bw, bh, 0))
+        gui.set_color(fl_btn, vmath.vector4(0.06, 0.08, 0.09, 0.96))
+        gui.set_xanchor(fl_btn, gui.ANCHOR_NONE)
+        gui.set_yanchor(fl_btn, gui.ANCHOR_BOTTOM)
+        local well = gui.new_box_node(vmath.vector3(0, 0, 0), vmath.vector3(bw - 4, bh - 4, 0))
+        gui.set_color(well, vmath.vector4(0.02, 0.03, 0.04, 0.98))
+        gui.set_parent(well, fl_btn)
+        local face = gui.new_box_node(vmath.vector3(0, 1, 0), vmath.vector3(bw - 8, bh - 8, 0))
+        gui.set_color(face, vmath.vector4(0.14, 0.19, 0.21, 0.98))
+        gui.set_parent(face, well)
+        local bevel = gui.new_box_node(vmath.vector3(0, (bh - 8) * 0.5 - 1, 0), vmath.vector3(bw - 10, 2, 0))
+        gui.set_color(bevel, vmath.vector4(0.45, 0.54, 0.58, 0.45))
+        gui.set_parent(bevel, face)
+        local led = gui.new_box_node(vmath.vector3(0, (bh - 8) * 0.5 - 6, 0), vmath.vector3(22, 4, 0))
+        gui.set_color(led, vmath.vector4(0.08, 0.10, 0.11, 0.92))
+        gui.set_parent(led, face)
+        local lbl = gui.new_text_node(vmath.vector3(0, -4, 0), "FREE LOOK: OFF")
+        gui.set_font(lbl, "default")
+        gui.set_scale(lbl, vmath.vector3(0.70, 0.70, 1.0))
+        gui.set_color(lbl, vmath.vector4(0.84, 0.90, 0.92, 0.95))
+        gui.set_parent(lbl, face)
+        self.free_look_btn = fl_btn
+        self.free_look_led = led
+        self.free_look_lbl = lbl
+
+        -- Free-look center crosshair & lock indicator
+        local xh_root = gui.new_box_node(vmath.vector3(gui_w * 0.5, gui_h * 0.5, 0), vmath.vector3(1, 1, 0))
+        gui.set_color(xh_root, vmath.vector4(0, 0, 0, 0))
+        local xh_parts = {}
+        local gap, len, thick = 6.0, 12.0, 2.0
+        local function add_tick(x, y, w, h)
+            local b = gui.new_box_node(vmath.vector3(x, y, 0), vmath.vector3(w, h, 0))
+            gui.set_parent(b, xh_root)
+            xh_parts[#xh_parts + 1] = b
+        end
+        add_tick(-(gap + len * 0.5), 0, len, thick)
+        add_tick( (gap + len * 0.5), 0, len, thick)
+        add_tick(0, -(gap + len * 0.5), thick, len)
+        add_tick(0,  (gap + len * 0.5), thick, len)
+        add_tick(0, 0, 3, 3)
+        local xh_lbl = gui.new_text_node(vmath.vector3(0, -28, 0), "LMB: LOCK  |  RMB: LOOK")
+        gui.set_font(xh_lbl, "default")
+        gui.set_scale(xh_lbl, vmath.vector3(0.66, 0.66, 1.0))
+        gui.set_parent(xh_lbl, xh_root)
+        gui.set_enabled(xh_root, false)
+        self.free_xh_root = xh_root
+        self.free_xh_parts = xh_parts
+        self.free_xh_lbl = xh_lbl
+
+        -- Free-look camera speed indicator + slider
+        local spd_bg = gui.new_box_node(vmath.vector3(gui_w * 0.5, 118.0, 0), vmath.vector3(188.0, 38.0, 0))
+        gui.set_color(spd_bg, vmath.vector4(0.04, 0.07, 0.09, 0.90))
+        local spd_lbl = gui.new_text_node(vmath.vector3(0, 9.0, 0), "CAM SPD: 80 ft/s")
+        gui.set_font(spd_lbl, "default")
+        gui.set_scale(spd_lbl, vmath.vector3(0.66, 0.66, 1.0))
+        gui.set_color(spd_lbl, vmath.vector4(0.86, 0.94, 0.98, 0.95))
+        gui.set_parent(spd_lbl, spd_bg)
+        local spd_track = gui.new_box_node(vmath.vector3(0, -8.0, 0), vmath.vector3(156.0, 6.0, 0))
+        gui.set_color(spd_track, vmath.vector4(0.12, 0.18, 0.22, 0.96))
+        gui.set_parent(spd_track, spd_bg)
+        local spd_handle = gui.new_box_node(vmath.vector3(0, -8.0, 0), vmath.vector3(10.0, 14.0, 0))
+        gui.set_color(spd_handle, vmath.vector4(0.24, 0.86, 0.40, 1.00))
+        gui.set_parent(spd_handle, spd_bg)
+        gui.set_enabled(spd_bg, false)
+        self.free_spd_bg = spd_bg
+        self.free_spd_lbl = spd_lbl
+        self.free_spd_track = spd_track
+        self.free_spd_handle = spd_handle
+
+        -- INVERT LOOK [I] military-console push-button (visible across all HUDs)
+        local il_btn = gui.new_box_node(vmath.vector3(240.0, 172.0, 0), vmath.vector3(bw, bh, 0))
+        gui.set_color(il_btn, vmath.vector4(0.06, 0.08, 0.09, 0.96))
+        gui.set_xanchor(il_btn, gui.ANCHOR_NONE)
+        gui.set_yanchor(il_btn, gui.ANCHOR_BOTTOM)
+        local il_well = gui.new_box_node(vmath.vector3(0, 0, 0), vmath.vector3(bw - 4, bh - 4, 0))
+        gui.set_color(il_well, vmath.vector4(0.02, 0.03, 0.04, 0.98))
+        gui.set_parent(il_well, il_btn)
+        local il_face = gui.new_box_node(vmath.vector3(0, 1, 0), vmath.vector3(bw - 8, bh - 8, 0))
+        gui.set_color(il_face, vmath.vector4(0.14, 0.19, 0.21, 0.98))
+        gui.set_parent(il_face, il_well)
+        local il_bevel = gui.new_box_node(vmath.vector3(0, (bh - 8) * 0.5 - 1, 0), vmath.vector3(bw - 10, 2, 0))
+        gui.set_color(il_bevel, vmath.vector4(0.45, 0.54, 0.58, 0.45))
+        gui.set_parent(il_bevel, il_face)
+        local il_led = gui.new_box_node(vmath.vector3(0, (bh - 8) * 0.5 - 6, 0), vmath.vector3(22, 4, 0))
+        gui.set_color(il_led, vmath.vector4(0.08, 0.10, 0.11, 0.92))
+        gui.set_parent(il_led, il_face)
+        local il_lbl = gui.new_text_node(vmath.vector3(0, -4, 0), "INV LOOK: OFF")
+        gui.set_font(il_lbl, "default")
+        gui.set_scale(il_lbl, vmath.vector3(0.70, 0.70, 1.0))
+        gui.set_color(il_lbl, vmath.vector4(0.84, 0.90, 0.92, 0.95))
+        gui.set_parent(il_lbl, il_face)
+        self.invert_look_btn = il_btn
+        self.invert_look_led = il_led
+        self.invert_look_lbl = il_lbl
+    end
+
     -- TOWED SONAR ARRAY deploy / retract button + live status (RETRACTED / DEPLOYING / DEPLOYED / RETRACTING)
     self.towed_btn = gui.new_box_node(vmath.vector3(122.0, 46.0, 0), vmath.vector3(186.0, 36.0, 0))
     gui.set_color(self.towed_btn, vmath.vector4(0.08, 0.25, 0.38, 0.90))
@@ -1056,8 +1161,16 @@ function init(self)
     -- Move bottom & side controls tightly against the left/right margins
     gui.set_xanchor(self.follow_btn, gui.ANCHOR_NONE)
     gui.set_xanchor(self.reset_cam_btn, gui.ANCHOR_NONE)
-    gui.set_position(self.follow_btn, vmath.vector3(gui_w * 0.5 + 158.0, 44.0, 0))
-    gui.set_position(self.reset_cam_btn, vmath.vector3(gui_w * 0.5 + 158.0, 22.0, 0))
+    gui.set_position(self.follow_btn, vmath.vector3(gui_w * 0.5 + 260.0, 44.0, 0))
+    gui.set_position(self.reset_cam_btn, vmath.vector3(gui_w * 0.5 + 260.0, 22.0, 0))
+    if self.free_look_btn then
+        gui.set_position(self.free_look_btn, vmath.vector3(gui_w * 0.5 + 260.0, 68.0, 0))
+        gui.set_scale(self.free_look_btn, hud_s)
+    end
+    if self.invert_look_btn then
+        gui.set_position(self.invert_look_btn, vmath.vector3(gui_w * 0.5 + 260.0, 92.0, 0))
+        gui.set_scale(self.invert_look_btn, hud_s)
+    end
     -- Arrange individual mast buttons in 2 compact rows to the left of the decoy tubes
     local mast_layout = {
         { id = "radar",      row = 1, col = 1 },
@@ -1411,7 +1524,9 @@ function init(self)
         gui.set_parent(self.match_spd_bezel, self.geo_ind_bg)
         gui.set_position(self.match_spd_bezel, vmath.vector3(0.0, 64.0, 0.0))
         gui.set_scale(self.match_spd_bezel, vmath.vector3(0.58, 0.58, 1.0))
+        gui.set_enabled(self.match_spd_bezel, false)
     end
+    self.ford_hud = ford_hud.init()
     self.geo_ind_title = gui.new_text_node(vmath.vector3(0.0, 26.0, 0), "GEO")
     gui.set_font(self.geo_ind_title, "default")
     gui.set_scale(self.geo_ind_title, vmath.vector3(0.38, 0.38, 1.0))
@@ -1921,6 +2036,62 @@ function init(self)
 end
 
 function update(self, dt)
+    if self.free_look_btn then
+        gui.set_enabled(self.free_look_btn, true)
+        local fl_on = (_G.free_look == true)
+        gui.set_color(self.free_look_led, fl_on
+            and vmath.vector4(0.24, 0.86, 0.40, 1.00)
+            or vmath.vector4(0.08, 0.10, 0.11, 0.92))
+        gui.set_text(self.free_look_lbl, fl_on and "FREE LOOK: ON" or "FREE LOOK: OFF")
+        local lbl_col = fl_on
+            and vmath.vector4(0.92, 0.96, 0.98, 1.00)
+            or vmath.vector4(0.84, 0.90, 0.92, 0.95)
+        if self.pressed_label == self.free_look_lbl then
+            self.pressed_orig_color = lbl_col
+        else
+            gui.set_color(self.free_look_lbl, lbl_col)
+        end
+        if self.free_xh_root then
+            gui.set_enabled(self.free_xh_root, fl_on)
+            if fl_on then
+                local lock_name = _G.free_look_lock_name
+                local xh_col = lock_name
+                    and vmath.vector4(0.24, 0.96, 0.52, 0.95)
+                    or vmath.vector4(0.86, 0.94, 0.98, 0.78)
+                for i = 1, #self.free_xh_parts do
+                    gui.set_color(self.free_xh_parts[i], xh_col)
+                end
+                gui.set_color(self.free_xh_lbl, xh_col)
+                gui.set_text(self.free_xh_lbl, lock_name and ("LOCK: " .. lock_name) or "LMB: LOCK  |  RMB: LOOK")
+            end
+        end
+        if self.free_spd_bg then
+            gui.set_enabled(self.free_spd_bg, fl_on)
+            if fl_on then
+                local spd = math.max(5.0, math.min(800.0, _G.free_speed or 80.0))
+                local frac = (spd - 5.0) / (800.0 - 5.0)
+                local hx = -78.0 + frac * 156.0
+                gui.set_position(self.free_spd_handle, vmath.vector3(hx, -8.0, 0))
+                gui.set_text(self.free_spd_lbl, string.format("CAM SPD: %d ft/s", math.floor(spd + 0.5)))
+            end
+        end
+    end
+    if self.invert_look_btn then
+        gui.set_enabled(self.invert_look_btn, true)
+        local il_on = (_G.invert_camera_look == true)
+        gui.set_color(self.invert_look_led, il_on
+            and vmath.vector4(0.24, 0.86, 0.40, 1.00)
+            or vmath.vector4(0.08, 0.10, 0.11, 0.92))
+        gui.set_text(self.invert_look_lbl, il_on and "INV LOOK: ON" or "INV LOOK: OFF")
+        local il_col = il_on
+            and vmath.vector4(0.92, 0.96, 0.98, 1.00)
+            or vmath.vector4(0.84, 0.90, 0.92, 0.95)
+        if self.pressed_label == self.invert_look_lbl then
+            self.pressed_orig_color = il_col
+        else
+            gui.set_color(self.invert_look_lbl, il_col)
+        end
+    end
     if not _G.paused then
         if self.torp_tubes_label then
         local ammo = _G.player_torpedo_ammo or 0
@@ -2377,6 +2548,11 @@ function update(self, dt)
                 elseif fk ~= "enemy" and _G.enemy_sub_x and eid == "enemy_sub" then
                     lkey, lx, ly, lz = "enemy", _G.enemy_sub_x, _G.enemy_sub_y or -400.0, _G.enemy_sub_z
                 end
+            elseif lk == "reg" and _G.look_reg_id then
+                local robj = registry.get(_G.look_reg_id)
+                if robj and not robj.destroyed and robj.x and not (fk == "reg" and _G.focus_reg_id == _G.look_reg_id) then
+                    lkey, lx, ly, lz = _G.look_reg_id, robj.x, robj.y or 0.0, robj.z
+                end
             elseif lk == "torpedo" and _G.look_torpedo_id and _G.torpedo_positions and _G.torpedo_positions[_G.look_torpedo_id] then
                 if not (fk == "torpedo" and _G.look_torpedo_id == _G.active_torpedo) then
                     local tp = _G.torpedo_positions[_G.look_torpedo_id]
@@ -2663,10 +2839,14 @@ function update(self, dt)
     end
     if focus_kind ~= self.last_focus_kind then
         self.last_focus_kind = focus_kind
+        local is_ford = (focus_kind == "ford")
         gui.set_enabled(self.depth_track, is_sub)
         gui.set_enabled(self.pitch_track, is_sub)
-        gui.set_enabled(self.track, is_sub)
-        gui.set_enabled(self.rudder_track, is_sub)
+        gui.set_enabled(self.track, is_sub or is_ford)
+        gui.set_enabled(self.rudder_track, is_sub or is_ford)
+        if is_sub or is_ford then
+            sync_rudder_handle(self)
+        end
         if self.silo_panel then
             gui.set_enabled(self.silo_panel, is_sub)
         end
@@ -2687,11 +2867,27 @@ function update(self, dt)
         gui.set_enabled(self.torp_pad, focus_kind == "torpedo")
         gui.set_enabled(self.torp_ping_btn, focus_kind == "torpedo")
         local is_tomahawk = (focus_kind == "tomahawk")
+        local is_ford = (focus_kind == "ford")
+        local is_seahawk = false
+        if focus_kind == "reg" and _G.focus_reg_id then
+            local fobj = registry.get(_G.focus_reg_id)
+            is_seahawk = (fobj ~= nil and fobj.class == "mh60_seahawk")
+        end
+        local hide_shared = is_tomahawk or is_seahawk
         gui.set_enabled(gui.get_node("sonar_bg"), is_sub or focus_kind == "torpedo")
-        gui.set_enabled(self.follow_btn, not is_tomahawk)
-        gui.set_enabled(self.reset_cam_btn, not is_tomahawk)
-        if self.geo_ind_bg then gui.set_enabled(self.geo_ind_bg, not is_tomahawk) end
-        if self.leg_ind_bg then gui.set_enabled(self.leg_ind_bg, not is_tomahawk) end
+        gui.set_enabled(self.follow_btn, not hide_shared)
+        if self.free_look_btn then
+            gui.set_enabled(self.free_look_btn, true)
+        end
+        gui.set_enabled(self.reset_cam_btn, not hide_shared)
+        if self.geo_ind_bg then gui.set_enabled(self.geo_ind_bg, not hide_shared and not is_ford) end
+        if self.leg_ind_bg then gui.set_enabled(self.leg_ind_bg, not hide_shared and not is_ford) end
+        if self.match_spd_bezel then gui.set_enabled(self.match_spd_bezel, false) end
+        local hud_panel = gui.get_parent(self.hud_depth)
+        if hud_panel then gui.set_enabled(hud_panel, not is_seahawk) end
+        gui.set_enabled(self.hud_depth, not is_ford and not is_seahawk)
+        gui.set_enabled(self.hud_pressure, not is_ford and not is_seahawk)
+        gui.set_enabled(self.compass_label, not is_seahawk)
         gui.set_enabled(self.ping_btn, is_sub)
         gui.set_enabled(self.sonar_mode_btn, is_sub)
         gui.set_enabled(self.sub_auto_ping_btn, is_sub)
@@ -2826,6 +3022,7 @@ function update(self, dt)
         end
     end
     fire_control_hud.update(self.fc_hud, dt)
+    ford_hud.update(self.ford_hud, focus_kind == "ford")
     settings_ui.update(self.settings_ui)
 
     -- Highlight active W/A/S/D direction on torpedo disc
@@ -3153,16 +3350,20 @@ function update(self, dt)
             end
             apply_blow_cover(self)
         end
-        if (not blowing) and (not self.dragging_rudder) then
+    end
+
+    if is_sub or focus_kind == "ford" then
+        local is_ford_focus = (focus_kind == "ford")
+        if (is_ford_focus or not blowing) and (not self.dragging_rudder) then
             sync_rudder_handle(self)
         end
         if self.cur_rudder_line then
-            local rn = _G.rudder_angle_norm or 0.0
+            local rn = is_ford_focus and (_G.ford_rudder_angle_norm or 0.0) or (_G.rudder_angle_norm or 0.0)
             local rx = math.max(-RUDDER_HALF_W, math.min(RUDDER_HALF_W, -rn * RUDDER_HALF_W))
             gui.set_position(self.cur_rudder_line, vmath.vector3(rx, 0, 0))
         end
         if self.rot_label then
-            local rot = _G.turn_rate_dps or 0.0
+            local rot = is_ford_focus and (_G.ford_turn_rate_dps or 0.0) or (_G.turn_rate_dps or 0.0)
             if math.abs(rot) < 0.05 then
                 gui.set_text(self.rot_label, "ROT: 0.0°/s")
                 gui.set_color(self.rot_label, vmath.vector4(0.68, 0.80, 0.86, 0.88))
@@ -3196,6 +3397,12 @@ function update(self, dt)
         speed_kts = 0.0
         hdg = 0.0
         tr = 0.0
+    elseif focus_kind == "ford" then
+        depth = 0.0
+        pressure = 1.0
+        speed_kts = _G.ford_speed_kts or 0.0
+        hdg = (_G.ford_heading_deg or 0.0) % 360.0
+        tr = _G.ford_turn_rate_dps or 0.0
     elseif focus_kind == "tomahawk" then
         local tm = _G.active_tomahawk
         local ty = (tm and tm.pos and tm.pos.y) or 0.0
@@ -3219,6 +3426,12 @@ function update(self, dt)
         local sail_ft = math.max(0, math.floor((depth - 11.0) * 3.28084 + 0.5))
         local keel_ft = math.floor((depth + 5.2) * 3.28084 + 0.5)
         gui.set_text(self.hud_depth, string.format("DEPTH: %d ft (S:%d K:%d)", depth_ft, sail_ft, keel_ft))
+    elseif focus_kind == "ford" then
+        depth = 0.0
+        pressure = 1.0
+        speed_kts = _G.ford_speed_kts or 0.0
+        hdg = (_G.ford_heading_deg or 0.0) % 360.0
+        tr = _G.ford_turn_rate_dps or 0.0
     elseif focus_kind == "tomahawk" then
         local ty = (_G.active_tomahawk and _G.active_tomahawk.pos and _G.active_tomahawk.pos.y) or 0.0
         if ty >= 0.0 then
@@ -3308,6 +3521,34 @@ function update(self, dt)
     end
     live_slots[#live_slots + 1] = "FRD"
     live_ids[#live_slots] = "ford"
+    local extra_objs = {}
+    for oid, obj in pairs(registry.all()) do
+        if not obj.destroyed and obj.go_id
+            and obj.role ~= "player"
+            and obj.id ~= "ford"
+            and obj.class ~= "ford"
+            and not (obj.faction == "hostile" and obj.kind == "SUB")
+            and obj.kind ~= "TORPEDO"
+            and obj.kind ~= "DECOY" then
+            extra_objs[#extra_objs + 1] = obj
+        end
+    end
+    table.sort(extra_objs, function(a, b) return tostring(a.id) < tostring(b.id) end)
+    local extra_kinds = {}
+    for idx = 1, #extra_objs do
+        local eo = extra_objs[idx]
+        local short
+        if eo.class == "mh60_seahawk" or eo.kind == "AIR" then
+            short = "HEL"
+        elseif eo.kind == "SHIP" then
+            short = "SHP"
+        else
+            short = tostring(eo.class or eo.id):sub(1, 3):upper()
+        end
+        live_slots[#live_slots + 1] = short
+        live_ids[#live_slots] = eo.id
+        extra_kinds[#live_slots] = "reg"
+    end
     for idx = 1, #tlist do
         live_slots[#live_slots + 1] = string.format("TP%d", idx)
         live_ids[#live_slots] = tlist[idx].id
@@ -3319,6 +3560,7 @@ function update(self, dt)
     end
     local active_slot_kind = _G.look_kind or _G.focus_kind
     local active_enemy_id = _G.look_kind and _G.look_enemy_id or _G.focus_enemy_id
+    local active_reg_id = _G.look_kind and _G.look_reg_id or _G.focus_reg_id
     for i = 1, #self.target_btns do
         local tb = self.target_btns[i]
         if tb.slot and tb.slot >= 1 and tb.slot <= 9 then
@@ -3330,6 +3572,8 @@ function update(self, dt)
             elseif lbl and (lbl == "ENM" or lbl:sub(1, 2) == "EN") and active_slot_kind == "enemy" then
                 is_selected = (active_enemy_id == nil) or (tid == active_enemy_id)
             elseif lbl == "FRD" and active_slot_kind == "ford" then is_selected = true
+            elseif extra_kinds[tb.slot] == "reg" and active_slot_kind == "reg" then
+                is_selected = (tid == active_reg_id)
             elseif lbl and lbl:sub(1, 2) == "TP" and active_slot_kind == "torpedo" then is_selected = true
             elseif lbl and active_slot_kind == "decoy" then is_selected = true
             end
@@ -3555,7 +3799,14 @@ function update(self, dt)
             local need_t = (snap and snap.leg_turn_deg) or 25.0
             local blade_tag = focused_tr.blade_rate_kts and string.format(" | BLADE ~%dkt", math.floor(focused_tr.blade_rate_kts + 0.5)) or ""
             local tgt_baf_tag = focused_tr.in_target_baffles and " | IN TGT BAFFLES" or ""
-            if (focused_tr.doppler_notice_ttl or 0.0) > 0.0 then
+            local is_friendly_tr = (focused_tr.color_kind == "friendly") or (focused_tr.faction == "friendly") or (focused_tr.stage == "friendly")
+            if is_friendly_tr then
+                local yd = math.floor((focused_tr.range_ft or 0.0) / 3.0 + 0.5)
+                local baf_tag = focused_tr.in_baffles and " [BAFFLES]" or ""
+                gui.set_text(self.passive_label, string.format("TRK %s | BRG %03d ~%dyd%s [FRIENDLY] | %s",
+                    focused_tr.label or "CONTACT", brg, yd, baf_tag, layer_tag))
+                gui.set_color(self.passive_label, vmath.vector4(0.30, 0.92, 1.0, 0.96))
+            elseif (focused_tr.doppler_notice_ttl or 0.0) > 0.0 then
                 gui.set_text(self.passive_label, string.format("TRK %s | DOPPLER SHIFT - TGT MANEUVERED (LEG %d/3)%s | %s",
                     focused_tr.label, math.min(3, legs), tgt_baf_tag, layer_tag))
                 gui.set_color(self.passive_label, vmath.vector4(1.0, 0.45, 0.25, 0.98))
@@ -3811,8 +4062,17 @@ function update(self, dt)
                     local eff_hold = focused_tr.eff_leg_hold_sec or need_hold
                     local dopp_ttl = focused_tr.doppler_notice_ttl or 0.0
                     local leg_ready = (legs == 0) or (abs_d >= need_turn)
+                    local friendly_focus = (focused_tr.color_kind == "friendly") or (focused_tr.faction == "friendly") or (focused_tr.stage == "friendly")
 
-                    if dopp_ttl > 0.0 then
+                    if friendly_focus then
+                        gui.set_color(self.leg_ind_bg, vmath.vector4(1.0, 1.0, 1.0, 1.0))
+                        gui.set_text(self.leg_ind_title, "FRIENDLY")
+                        gui.set_color(self.leg_ind_title, vmath.vector4(0.30, 0.92, 1.0, 0.96))
+                        gui.set_color(self.leg_ind_hdg_line, vmath.vector4(0.30, 0.92, 1.0, 0.96))
+                        gui.set_text(self.leg_ind_label, "TRACKING")
+                        gui.set_color(self.leg_ind_label, vmath.vector4(0.30, 0.92, 1.0, 0.96))
+                        gui.set_enabled(self.leg_ind_hold_bg, false)
+                    elseif dopp_ttl > 0.0 then
                         gui.set_color(self.leg_ind_bg, vmath.vector4(1.0, 0.80, 0.72, 1.0))
                         gui.set_text(self.leg_ind_title, "DOPPLER")
                         gui.set_color(self.leg_ind_title, vmath.vector4(1.0, 0.45, 0.25, 1.0))
@@ -4179,6 +4439,9 @@ function on_input(self, action_id, action)
     if fire_control_hud.on_input(self.fc_hud, action_id, action) then
         return true
     end
+    if ford_hud.on_input(self.ford_hud, action_id, action, _G.focus_kind == "ford") then
+        return true
+    end
     local function try_engage_match_speed()
         local cid = _G.focused_contact_id
         local tc = cid and _G.tma_contacts and _G.tma_contacts[cid] or nil
@@ -4199,7 +4462,7 @@ function on_input(self, action_id, action)
             self.rule_alert_ttl = 3.0
         end
     end
-    if action_id == hash("match_speed") and action.pressed and (_G.focus_kind == "sub" or _G.focus_kind == nil) then
+    if action_id == hash("match_speed") and action.pressed and not _G.free_look and (_G.focus_kind == "sub" or _G.focus_kind == nil) then
         try_engage_match_speed()
         return true
     end
@@ -4238,12 +4501,11 @@ function on_input(self, action_id, action)
                 if snap and snap.traces then
                     for i = 1, #snap.traces do
                         local tr = snap.traces[i]
-                        if tr.faction ~= "friendly" then
-                            local d = math.abs((tr.rel_bearing_deg or 0.0) - click_rel)
-                            if d < best_diff then
-                                best_diff = d
-                                best_id = tr.id
-                            end
+                        local d = math.abs((tr.rel_bearing_deg or 0.0) - click_rel)
+                        if d > 180.0 then d = 360.0 - d end
+                        if d < best_diff then
+                            best_diff = d
+                            best_id = tr.id
                         end
                     end
                 end
@@ -4388,7 +4650,15 @@ function on_input(self, action_id, action)
                     end
                 end
             end
-            if gui.pick_node(self.follow_btn, action.x, action.y) then
+            if self.invert_look_btn and gui.pick_node(self.invert_look_btn, action.x, action.y) then
+                flash_label(self, self.invert_look_lbl)
+                msg.post("/camera", "toggle_invert_look")
+                return true
+            elseif self.free_look_btn and gui.pick_node(self.free_look_btn, action.x, action.y) then
+                flash_label(self, self.free_look_lbl)
+                msg.post("/camera", "toggle_free_look")
+                return true
+            elseif gui.pick_node(self.follow_btn, action.x, action.y) then
                 msg.post("/camera", "toggle_auto_follow")
                 local on = not (_G.auto_follow or false)
                 gui.set_color(self.follow_label, on and vmath.vector4(0.30, 1.0, 0.45, 1.0) or vmath.vector4(1.0, 0.32, 0.28, 1.0))
@@ -4405,10 +4675,10 @@ function on_input(self, action_id, action)
                 self.dragging_torp_pad = true
                 update_torp_pad(self, action.x, action.y)
                 return true
-            elseif (_G.focus_kind == "sub" or _G.focus_kind == nil) and self.match_spd_btn and gui.pick_node(self.match_spd_btn, action.x, action.y) then
+            elseif false and (_G.focus_kind == "sub" or _G.focus_kind == nil) and self.match_spd_btn and gui.pick_node(self.match_spd_btn, action.x, action.y) then
                 try_engage_match_speed()
                 return true
-            elseif (_G.emergency_blow_active == true) and (
+            elseif (_G.focus_kind == "sub" or _G.focus_kind == nil) and (_G.emergency_blow_active == true) and (
                     (self.rpm_track and (gui.pick_node(self.rpm_handle, action.x, action.y) or gui.pick_node(self.rpm_track, action.x, action.y)))
                     or gui.pick_node(self.handle, action.x, action.y) or gui.pick_node(self.track, action.x, action.y)
                     or (self.pitch_handle and (gui.pick_node(self.pitch_handle, action.x, action.y) or gui.pick_node(self.pitch_track, action.x, action.y)))
@@ -4416,7 +4686,7 @@ function on_input(self, action_id, action)
                     or gui.pick_node(self.rudder_handle, action.x, action.y) or gui.pick_node(self.rudder_track, action.x, action.y)
                 ) then
                 return true
-            elseif pitch_controls_locked() and self.pitch_handle and (gui.pick_node(self.pitch_handle, action.x, action.y) or gui.pick_node(self.pitch_track, action.x, action.y)) then
+            elseif (_G.focus_kind == "sub" or _G.focus_kind == nil) and pitch_controls_locked() and self.pitch_handle and (gui.pick_node(self.pitch_handle, action.x, action.y) or gui.pick_node(self.pitch_track, action.x, action.y)) then
                 if self.depth_order_msg then
                     local lock_ft = math.floor((_G.planes_min_depth_ft or 60.0) + 0.5)
                     gui.set_text(self.depth_order_msg, string.format("PLANES LOCKED — BALLAST BELOW %d FT", lock_ft))
@@ -4434,7 +4704,7 @@ function on_input(self, action_id, action)
                 self.rpm_drag_last_y = action.y
                 self.rpm_drag_handle_y = handle_pos.y
                 return true
-            elseif gui.pick_node(self.handle, action.x, action.y) or gui.pick_node(self.track, action.x, action.y) then
+            elseif (_G.focus_kind == "sub" or _G.focus_kind == nil or _G.focus_kind == "ford") and (gui.pick_node(self.handle, action.x, action.y) or gui.pick_node(self.track, action.x, action.y)) then
                 self.dragging_throttle = true
                 self.match_speed_contact_id = nil
                 self.match_speed_last_kts = nil
@@ -4540,7 +4810,7 @@ function on_input(self, action_id, action)
                 local handle_pos = gui.get_position(self.pitch_handle)
                 self.drag_offset = handle_pos.y - (action.y - track_pos.y)
                 return true
-            elseif gui.pick_node(self.depth_handle, action.x, action.y) or gui.pick_node(self.depth_track, action.x, action.y) then
+            elseif (_G.focus_kind == "sub" or _G.focus_kind == nil) and (gui.pick_node(self.depth_handle, action.x, action.y) or gui.pick_node(self.depth_track, action.x, action.y)) then
                 self.dragging_depth = true
                 local track_pos = gui.get_position(self.depth_track)
                 local handle_pos = gui.get_position(self.depth_handle)
@@ -4548,18 +4818,18 @@ function on_input(self, action_id, action)
                 self.depth_drag_last_y = action.y
                 self.depth_drag_handle_y = handle_pos.y
                 return true
-            elseif gui.pick_node(self.rudder_handle, action.x, action.y) or gui.pick_node(self.rudder_track, action.x, action.y) then
+            elseif (_G.focus_kind == "sub" or _G.focus_kind == nil or _G.focus_kind == "ford") and (gui.pick_node(self.rudder_handle, action.x, action.y) or gui.pick_node(self.rudder_track, action.x, action.y)) then
                 self.dragging_rudder = true
                 local track_pos = gui.get_position(self.rudder_track)
                 local handle_pos = gui.get_position(self.rudder_handle)
                 self.drag_offset = handle_pos.x - (action.x - track_pos.x)
                 return true
-            elseif gui.pick_node(self.timer_toggle_btn, action.x, action.y) then
+            elseif (_G.focus_kind == "sub" or _G.focus_kind == nil) and gui.pick_node(self.timer_toggle_btn, action.x, action.y) then
                 flash_label(self, self.timer_toggle_label)
                 self.timer_running = not self.timer_running
                 gui.set_text(self.timer_toggle_label, self.timer_running and "STOP" or "START")
                 return true
-            elseif gui.pick_node(self.timer_mark_btn, action.x, action.y) then
+            elseif (_G.focus_kind == "sub" or _G.focus_kind == nil) and gui.pick_node(self.timer_mark_btn, action.x, action.y) then
                 flash_label(self, self.timer_mark_label)
                 self.timer_elapsed = 0.0
                 self.timer_dist_nm = 0.0
@@ -4674,7 +4944,11 @@ function on_input(self, action_id, action)
             elseif self.dragging_throttle then
                 self.dragging_throttle = false
                 if self.pending_bell_val ~= nil then
-                    _G.throttle = self.pending_bell_val
+                    if _G.focus_kind == "ford" then
+                        _G.ford_bell = self.pending_bell_val
+                    else
+                        _G.throttle = self.pending_bell_val
+                    end
                     self.pending_bell_val = nil
                     sync_rpm_handle(self)
                 end
@@ -4682,7 +4956,11 @@ function on_input(self, action_id, action)
             elseif self.dragging_rpm then
                 self.dragging_rpm = false
                 if self.pending_rpm_val ~= nil then
-                    _G.throttle = self.pending_rpm_val
+                    if _G.focus_kind == "ford" then
+                        _G.ford_bell = self.pending_rpm_val
+                    else
+                        _G.throttle = self.pending_rpm_val
+                    end
                     self.pending_rpm_val = nil
                     sync_throttle_handle(self, true, false)
                 end
@@ -4706,7 +4984,11 @@ function on_input(self, action_id, action)
             elseif self.dragging_rudder then
                 self.dragging_rudder = false
                 if self.pending_rudder_order ~= nil then
-                    _G.rudder_order = self.pending_rudder_order
+                    if _G.focus_kind == "ford" then
+                        _G.ford_rudder_order = self.pending_rudder_order
+                    else
+                        _G.rudder_order = self.pending_rudder_order
+                    end
                     self.pending_rudder_order = nil
                 end
                 return true

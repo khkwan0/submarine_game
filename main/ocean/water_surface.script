@@ -1,15 +1,16 @@
 local quality = require("main.core.quality")
+local surface_wake = require("main.core.surface_wake")
 
 function init(self)
     self.elapsed = 0.0
     self.t_vec = vmath.vector4(0, 0.0, 1.35, 2.0)
     self.cp_vec = vmath.vector4(0, 0, 0, 0)
-    self.wake_sub = vmath.vector4(0, 0, 0, 1)
-    self.wake_sub_p = vmath.vector4(45.0, 20.0, 10.5, 138.0)
-    self.wake_torp = vmath.vector4(35.0, -1313.6, 0, 1)
-    self.wake_torp_p = vmath.vector4(33.0, 65.0, 1.0, 3.0)
-    self.splash_ring = vmath.vector4(0, 0, -99.0, 0)
-    self.last_splash_seq = 0
+    self.wake_state = surface_wake.new_state()
+    self.splash_rings = {}
+    for i = 1, 8 do
+        self.splash_rings[i] = vmath.vector4(0, 0, -99.0, 0)
+    end
+    self.splash_next = 1
 end
 
 function update(self, dt)
@@ -33,42 +34,36 @@ function update(self, dt)
     self.cp_vec.x, self.cp_vec.y, self.cp_vec.z = cp.x, cp.y, cp.z
     self.cp_vec.w = _G.show_outline or 0.0
 
-    -- Submarine wake pose & parameters (exact Virginia world dimensions: ~10.5 ft half-beam, ~138 ft half-length)
-    local sub_hdg_rad = math.rad(_G.heading_deg or 0.0)
-    self.wake_sub.x = _G.sub_x or 0.0
-    self.wake_sub.y = _G.sub_z or -220.0
-    self.wake_sub.z = -math.sin(sub_hdg_rad)
-    self.wake_sub.w = math.cos(sub_hdg_rad)
-    self.wake_sub_p.x = _G.depth_m or 45.0
-    self.wake_sub_p.y = (_G.current_throttle or 0.0) * 20.0
-    self.wake_sub_p.z = 10.5
-    self.wake_sub_p.w = 138.0
+    surface_wake.step(self.wake_state, dt, self.elapsed, cp.x, cp.z)
 
-    -- Torpedo wake pose & parameters (size ~1.0 yd beam, 3.0 yd half-length)
-    local torp_hdg_rad = math.rad(_G.torpedo_heading_deg or 0.0)
-    self.wake_torp.x = _G.torpedo_x or 35.0
-    self.wake_torp.y = _G.torpedo_z or -1313.6
-    self.wake_torp.z = -math.sin(torp_hdg_rad)
-    self.wake_torp.w = math.cos(torp_hdg_rad)
-    self.wake_torp_p.x = _G.torpedo_depth_m or 33.0
-    self.wake_torp_p.y = _G.torpedo_speed_kts or 65.0
-    self.wake_torp_p.z = 1.15
-    self.wake_torp_p.w = 3.0
-
-    local ls = _G.last_splash
-    if ls and ls.seq ~= self.last_splash_seq then
-        self.last_splash_seq = ls.seq
-        self.splash_ring.x = ls.x
-        self.splash_ring.y = ls.z
-        self.splash_ring.z = self.elapsed
-        self.splash_ring.w = ls.energy
+    local ripples = _G.splash_ripples
+    if ripples and #ripples > 0 then
+        for i = 1, #ripples do
+            local hit = ripples[i]
+            local ring = self.splash_rings[self.splash_next]
+            ring.x = hit.x
+            ring.y = hit.z
+            ring.z = self.elapsed
+            ring.w = hit.energy or 0.4
+            self.splash_next = (self.splash_next % 8) + 1
+        end
+        _G.splash_ripples = {}
     end
 
     go.set("#model", "time", self.t_vec)
     go.set("#model", "cam_pos", self.cp_vec)
-    go.set("#model", "wake_sub", self.wake_sub)
-    go.set("#model", "wake_sub_p", self.wake_sub_p)
-    go.set("#model", "wake_torp", self.wake_torp)
-    go.set("#model", "wake_torp_p", self.wake_torp_p)
-    go.set("#model", "splash_ring", self.splash_ring)
+    surface_wake.push(self.wake_state, "#model")
+    go.set("#model", "splash_r0", self.splash_rings[1])
+    go.set("#model", "splash_r1", self.splash_rings[2])
+    go.set("#model", "splash_r2", self.splash_rings[3])
+    go.set("#model", "splash_r3", self.splash_rings[4])
+    go.set("#model", "splash_r4", self.splash_rings[5])
+    go.set("#model", "splash_r5", self.splash_rings[6])
+    go.set("#model", "splash_r6", self.splash_rings[7])
+    go.set("#model", "splash_r7", self.splash_rings[8])
+    if _G.shadow_r0 then
+        go.set("#model", "shadow_r0", _G.shadow_r0)
+        go.set("#model", "shadow_r1", _G.shadow_r1)
+        go.set("#model", "shadow_r2", _G.shadow_r2)
+    end
 end

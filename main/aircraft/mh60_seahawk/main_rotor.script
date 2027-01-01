@@ -1,0 +1,30 @@
+-- MH-60R Seahawk main rotor assembly spin script
+-- Spins `main_rotor_shaft` + hub + 4 blades around local +Y (CCW viewed from above).
+
+go.property("spin_speed", 18.0) -- rad/s (~258 RPM real-world; tuned to avoid 60 Hz strobing)
+go.property("spool_rate", 1.8)
+
+function init(self)
+    self.base_rot = go.get_rotation()
+    self.angle = 0.0
+    self.power = 1.0
+    self.target_power = 1.0
+end
+
+function update(self, dt)
+    if _G.paused then return end
+    local t = 1.0 - math.exp(-self.spool_rate * dt)
+    self.power = self.power + (self.target_power - self.power) * t
+    if math.abs(self.power) < 1e-4 then return end
+    self.angle = (self.angle + self.spin_speed * self.power * dt) % (math.pi * 2.0)
+    go.set_rotation(self.base_rot * vmath.quat_rotation_y(self.angle))
+end
+
+function on_message(self, message_id, message)
+    if message_id == hash("set_rotor_power") and message then
+        self.target_power = math.max(0.0, math.min(1.5, tonumber(message.power) or 0.0))
+        if message.immediate then
+            self.power = self.target_power
+        end
+    end
+end

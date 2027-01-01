@@ -1,0 +1,10 @@
+mesh: "/assets/ships/ford/ford_prop_stbd_in.glb"
+name: "ford_prop_stbd_in"
+materials {
+  name: "default"
+  material: "/main/ships/ford/ford.material"
+  textures {
+    sampler: "tex0"
+    texture: "/assets/ships/ford/ford_palette.png"
+  }
+}

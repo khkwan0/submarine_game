@@ -3,6 +3,17 @@ local M = {
     name = "Yasen-class SSN",
     nationality = "Russia",
 
+    -- Surface wake (half-beam / half-length in feet). Heading 0 faces +Z.
+    wake = {
+        enabled = true,
+        beam_ft = 11.2,
+        half_len_ft = 142.0,
+        foam = 1.0,
+        persist_sec = 14.0,
+        screws = 1,
+        heading = "plus_z",
+    },
+
     -- Kinematics & Propulsion
     top_speed_fps = 33.756,       -- ~20 kts in ft/s
     inertia = 0.60,

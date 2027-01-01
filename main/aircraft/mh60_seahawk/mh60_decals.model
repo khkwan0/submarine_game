@@ -1,0 +1,10 @@
+mesh: "/assets/aircraft/mh60_seahawk/mh60_decals.glb"
+name: "mh60_decals"
+materials {
+  name: "default"
+  material: "/main/submarines/virginia/decal.material"
+  textures {
+    sampler: "tex0"
+    texture: "/assets/aircraft/mh60_seahawk/mh60r_decals.png"
+  }
+}

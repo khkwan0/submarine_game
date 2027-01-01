@@ -1,6 +1,10 @@
-mesh: "/assets/ships/ford/ford.glb"
-name: "ford"
+mesh: "/assets/ships/ford/ford_body.glb"
+name: "ford_body"
 materials {
   name: "default"
-  material: "/main/submarines/virginia/submarine.material"
+  material: "/main/ships/ford/ford.material"
+  textures {
+    sampler: "tex0"
+    texture: "/assets/ships/ford/ford_palette.png"
+  }
 }

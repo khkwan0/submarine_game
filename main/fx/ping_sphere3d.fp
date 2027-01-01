@@ -13,7 +13,7 @@ void main()
     }
 
     highp float cam_dist = length(var_position);
-    highp float dist_fade = smoothstep(2450.0, 550.0, cam_dist);
+    highp float dist_fade = smoothstep(24500.0, 5500.0, cam_dist);
 
     if (ping_frustum.w > 0.5) {
         // Directional camera-frustum spherical wavefront propagating along local +Z

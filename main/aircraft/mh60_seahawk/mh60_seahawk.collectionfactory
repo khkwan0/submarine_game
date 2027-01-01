@@ -1,0 +1,3 @@
+prototype: "/main/aircraft/mh60_seahawk/mh60_seahawk.collection"
+load_dynamically: false
+dynamic_prototype: false

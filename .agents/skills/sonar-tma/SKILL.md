@@ -45,10 +45,16 @@ Shared frustum geometry, FOV range scaling, digital receive beams, and main-lobe
 
 ## 3-Stage Silent Start & 3-Leg TMA
 Everyone starts silent at `0%` with no unfocused passive climb.
-- **Stage 1 (`waterfall`)**: bearing-only. Clicking a trace focuses the narrowband beam (capped at `focus_passive_cap`). Hold steady for `leg_hold_sec` to complete Leg 1; turn `>= leg_turn_deg` and straighten for Leg 2 and Leg 3. Blade Rate requires `leg_count >= 1` and `snr_bb_db >= blade_rate_min_snr_db`. Target turns `>= doppler_hdg_deg` or speed changes `>= doppler_spd_kts` trigger a Doppler 1-leg setback.
+- **Stage 1 (`waterfall`)**: bearing-only. Clicking any painted trace, including friendly ships and decoys, focuses the narrowband beam (capped at `focus_passive_cap`). Hold steady for `leg_hold_sec` to complete Leg 1; turn `>= leg_turn_deg` and straighten for Leg 2 and Leg 3. Blade Rate requires `leg_count >= 1` and `snr_bb_db >= blade_rate_min_snr_db`. Target turns `>= doppler_hdg_deg` or speed changes `>= doppler_spd_kts` trigger a Doppler 1-leg setback.
 - **Unfocused coasting**: the waterfall line stays alive, live estimates freeze, confidence decays at `0.25×` down to the Stage 1 floor, and Doppler setbacks still apply.
 - **Stage 2 (`bubble`, `[SNAP LOCK]`)**: Leg 2 or proximity floor `>= bubble_threshold`.
 - **Stage 3 (`solution`, `[SOL LOCK]`)**: Leg 3 or `>= solution_threshold`. Class ID at `class_reveal_threshold`. `100%` or a baffles sneak inside `baffle_id_range_ft` sets `signature_identified` and reveals the hull name.
+
+## Surface Contacts
+- Surface ships (`kind == "SHIP"`) radiate through `tma.target_acoustic_breakdown` using class `specs.acoustics`, or default ship acoustics when a class omits them: loud hotel machinery, low-speed flow, and open-screw cavitation (`cav_onset_kts` / `cav_span_kts`).
+- Detectable friendly ships paint known cyan waterfall traces with no TMA bubble, same idea as friendly decoys. Those traces are clickable and can be focused.
+- Detectable hostile or neutral ships enter player TMA as `SURFACE` contacts and paint normal waterfall traces.
+- Aircraft (`kind == "AIR"`) are not passive underwater contacts.
 
 ## Decoys
 Friendly decoys render as known friendly countermeasures. Hostile decoys ramp to `90%` as false submarine contacts for non-deployers. Virginia launch animation lives in the `virginia-model` skill.

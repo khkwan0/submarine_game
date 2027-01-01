@@ -6,7 +6,40 @@ varying highp vec3 var_normal;
 varying highp vec4 var_light;
 
 uniform highp sampler2D tex0;
+uniform highp sampler2D shadow_map;
+uniform highp vec4 shadow_r0;
+uniform highp vec4 shadow_r1;
+uniform highp vec4 shadow_r2;
 uniform highp vec4 ambient_light;
+
+highp float sample_shadow_depth(highp vec2 uv)
+{
+    highp vec2 rg = texture2D(shadow_map, uv).rg;
+    return rg.x + rg.y / 255.0;
+}
+
+highp float eval_shadow(highp vec3 world_pos, highp float ndl)
+{
+    if (dot(shadow_r2.xyz, shadow_r2.xyz) < 1e-12) {
+        return 1.0;
+    }
+    highp vec4 wp4 = vec4(world_pos, 1.0);
+    highp vec2 uv = vec2(dot(shadow_r0, wp4), dot(shadow_r1, wp4)) * 0.5 + 0.5;
+    highp float cur = dot(shadow_r2, wp4) * 0.5 + 0.5;
+    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || cur > 1.0 || cur < 0.0) {
+        return 1.0;
+    }
+    highp float bias = max(0.0008 * (1.0 - ndl), 0.0003);
+    highp float texel = 1.0 / 4096.0;
+    highp float lit = 0.0;
+    for (int y = -1; y <= 1; y++) {
+        for (int x = -1; x <= 1; x++) {
+            highp float d = sample_shadow_depth(uv + vec2(float(x), float(y)) * texel);
+            lit += (cur - bias <= d) ? 1.0 : 0.0;
+        }
+    }
+    return lit / 9.0;
+}
 uniform highp vec4 time;
 uniform highp vec4 cam_pos;
 uniform highp vec4 depth_light; // x: sunlight multiplier, y: caustics detail [0..1.35]
@@ -65,9 +98,10 @@ void main()
     highp float surface_y = time.y;
     if (var_world_pos.y >= surface_y) {
         // Above water (breaching): crisp open-air sunlight without underwater caustics
-        highp vec3 air_amb = mix(vec3(0.08, 0.16, 0.22), vec3(0.45, 0.62, 0.82), hemi);
-        highp vec3 air_diff = vec3(1.0, 0.96, 0.88) * ndl * 1.35;
-        highp float air_spec = pow(max(dot(N, H), 0.0001), 28.0) * 0.65 * smoothstep(0.0, 0.2, ndl);
+        highp vec3 air_amb = mix(vec3(0.14, 0.16, 0.18), vec3(0.36, 0.39, 0.42), hemi);
+        highp float shadow_f = eval_shadow(var_world_pos, ndl);
+        highp vec3 air_diff = vec3(1.0, 0.96, 0.88) * ndl * 1.35 * shadow_f;
+        highp float air_spec = pow(max(dot(N, H), 0.0001), 28.0) * 0.65 * smoothstep(0.0, 0.2, ndl) * shadow_f;
         final_color = hull_base * (air_amb + air_diff) + vec3(1.0, 0.97, 0.90) * air_spec;
     } else if (cam_pos.y >= surface_y) {
         // Above-water camera viewing underwater torpedo:
